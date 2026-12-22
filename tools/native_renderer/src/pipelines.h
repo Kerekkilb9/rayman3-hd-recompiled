@@ -472,3 +472,19 @@ constexpr PipelineEntry kLikelyPipelines[] = {
     {0, "sprite2dt4.vsh", "effect1.psh", 0x00010001, 0x30},
     {0, "sprite2dt4.vsh", "Glow.psh", 0x00010001, 0x30},
 };
+
+// Every pair of blend factors that the title's code sets (source | destination << 8, the same for alpha), found by
+// following the calls of its blend functions. Each likely pair of shaders is compiled with all of them.
+constexpr uint32_t kBlendModes[] = {
+    0x00010001,  // opaque
+    0x07060706,  // source alpha, inverse source alpha
+    0x01060106,  // source alpha, one
+    0x01010101,  // one, one
+    0x07010701,  // one, inverse source alpha
+    0x06010601,  // one, source alpha
+    0x00080008,  // destination color, zero
+    0x04080408,  // destination color, source color
+    0x04000400,  // zero, source color
+    0x010A010A,  // destination alpha, one
+    0x01000100,  // zero, one
+};

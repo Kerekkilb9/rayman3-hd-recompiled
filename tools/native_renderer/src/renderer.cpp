@@ -192,7 +192,7 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
   return RenderComparisonFunction::ALWAYS;
 }
 constexpr uint32_t kBufferCount = 2;
-constexpr double kWarmLimitMs = 30000.0;  // the game waits at most this long for its pipelines
+constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
 
 std::once_flag g_once;
 std::mutex g_mu;
@@ -812,15 +812,18 @@ struct Renderer final {
       adapter->GetDesc(&desc);
       adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
     }
+    const size_t table = std::size(kSeenPipelines) + std::size(kLikelyPipelines) + std::size(kBlendModes) + vs.size() * ps.size();
     char id[96];
     std::snprintf(id, sizeof(id), "%04x:%04x %016llx %zu", desc.VendorId, desc.DeviceId,
-                  static_cast<unsigned long long>(driver.QuadPart), std::size(kSeenPipelines) + std::size(kLikelyPipelines));
+                  static_cast<unsigned long long>(driver.QuadPart), table);
     return id;
   }
 
   // Creates all known pipelines before the first frame, so that none has to be compiled in the middle of the game. The
-  // first start with a driver version compiles the likely ones too, which takes some seconds; later starts find the
-  // results in the cache of the driver. The game waits for this at its first Present (SubmitFrame).
+  // first start with a driver version also compiles the likely ones, those with every blend mode of the title, and then
+  // each vertex shader with each pixel shader: a new depth or blend state costs little once the driver knows the
+  // shaders. Later starts find the results in the cache of the driver. The game waits for this at its first Present
+  // (SubmitFrame).
   void Prewarm() {
     const auto start = std::chrono::steady_clock::now();
     auto items = std::make_shared<std::vector<WarmItem>>();
@@ -850,8 +853,20 @@ struct Renderer final {
       std::fclose(f);
     }
     const bool first = driver != last;
-    if (first)
+    if (first) {
       for (const PipelineEntry& e : kLikelyPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, false);
+      const size_t pairs = items->size();
+      for (size_t i = 0; i < pairs; ++i) {
+        const WarmItem e = (*items)[i];
+        if (e.kind != 0) continue;
+        const char *v = EntryName(false, e.shader), *p = EntryName(true, e.pixel);
+        for (uint32_t bc : kBlendModes) add(0, v, p, bc, bc == 0x00010001 ? 0x36 : 0x32, false);
+      }
+      for (uint32_t v = 0; v <= kVsCount; ++v) {
+        add(1, EntryName(false, v), "-", 0x00010001, 0x36, false);
+        for (uint32_t p = 0; p <= kPsCount; ++p) add(0, EntryName(false, v), EntryName(true, p), 0x00010001, 0x36, false);
+      }
+    }
 
     warmTotal = int(items->size());
     warmLeft = warmTotal;

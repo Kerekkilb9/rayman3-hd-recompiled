@@ -50,8 +50,13 @@ Present, before the first movie:
 
 - `kSeenPipelines` in `src/pipelines.h`: combinations the title has used in the levels played so far,
 - `cache/native_renderer_pipelines.txt`: what this player has used in addition,
-- `kLikelyPipelines`: combinations that the names of the shaders suggest. They are compiled only at the first start with a
-  driver version, to fill the cache of the driver, and released again.
+- only at the first start with a driver version, to fill the cache of the driver, and released again:
+  - `kLikelyPipelines`: combinations that the names of the shaders suggest,
+  - each of these pairs of shaders with every blend mode that the title's code sets (`kBlendModes`),
+  - every vertex shader with every pixel shader.
+
+Compiling at the loading screen of a level would need the materials of the level. The title has so few shaders and states
+that all of them can be compiled once instead.
 
 A combination that is in none of them is still compiled at its first draw and then added to the player's list. When a longer
 play session has added lines there, they belong into `kSeenPipelines`.
