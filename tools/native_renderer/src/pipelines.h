@@ -27,6 +27,7 @@ constexpr PipelineEntry kSeenPipelines[] = {
     {0, "1t_d_lighting.vsh", "C_NOOV.psh", 0x07060706, 0x32},
     {0, "1t_d_lighting.vsh", "C_PERSO.psh", 0x00010001, 0x36},
     {0, "1t_d_lighting.vsh", "T_PERSO.psh", 0x07060706, 0x32},
+    {0, "1T_D_SOFT.vsh", "C_NOOV_SOFT.psh", 0x00010001, 0x36},
     {0, "1T_D_SOFT.vsh", "C_NOOV_SOFT.psh", 0x01060106, 0x30},
     {0, "1T_D_SOFT.vsh", "C_NOOV_SOFT.psh", 0x01060106, 0x32},
     {0, "1T_D_SOFT.vsh", "C_NOOV_SOFT.psh", 0x07060706, 0x32},

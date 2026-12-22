@@ -158,7 +158,8 @@ ShaderId MakeId(bool pixel, int entry) {
     if (_stricmp(kGamePs[entry].name, "mlaa_edge.psh") == 0) id.role = 3;
     if (_stricmp(kGamePs[entry].name, "c_noov_soft.psh") == 0) id.role = 5;
     if (_stricmp(kGamePs[entry].name, "redcorrection.psh") == 0) id.role = 6;
-    id.skip = _stricmp(kGamePs[entry].name, "mlaa_weight.psh") == 0 || _stricmp(kGamePs[entry].name, "mlaa_blend.psh") == 0;
+    for (const char* replaced : {"mlaa_weight.psh", "mlaa_blend.psh", "copy.psh", "copy_depth.psh", "copysceneanddepth.psh"})
+      if (_stricmp(kGamePs[entry].name, replaced) == 0) id.skip = true;
   } else {
     id.skip = kGameVs[entry].extra != 0;
     const char* n = kGameVs[entry].name;
