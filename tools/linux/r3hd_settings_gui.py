@@ -40,6 +40,7 @@ TABS = (("display", "Display"), ("corrections", "Corrections"), ("controller", "
         ("advanced", "Troubleshooting"))
 LINUX_NOTES = {
     "discord_presence": "Windows only: no effect on Linux yet.",
+    "renderer": "Windows only: no effect on Linux yet.",
     "display_vsync": "On Linux it selects Vulkan FIFO presentation. Takes effect the next time the game starts.",
 }
 LINUX_REPLACES = {}

@@ -39,7 +39,7 @@ XEX_SHA256 = "77a4df54340aebcc79eb0f0053938c03b8efd2efdd3ffee26c00fdfef3c6e8ca" 
 # play.ps1 $settingParams: launcher parameter -> registry key (the parameter names are the play.ps1 variables).
 SETTING_PARAMS = {
     "Revisit": "revisit", "Pacing": "pacing", "Display": "display", "Cursor": "cursor", "SaveClock": "save_clock",
-    "GameLanguage": "game_language", "RenderScale": "render_scale", "LayerCoords": "layer_coords",
+    "GameLanguage": "game_language", "Renderer": "renderer", "RenderScale": "render_scale", "LayerCoords": "layer_coords",
     "TextureOrient": "texture_orient", "RedCorrection": "red_correction", "SkyClear": "sky_clear",
     "LitUvScroll": "lit_uv_scroll", "PowerSwirl": "power_swirl", "BeamColor": "beam_color", "LockonColor": "lockon_far_color", "CrownCutout": "crown_cutout", "VSync": "display_vsync", "FrameGen": "frame_gen", "FrameRateLimit": "frame_rate_limit", "WindowSize": "window_size", "ComboClose": "combo_close",
     "Diagnostics": "diagnostics", "GameplaySubtitles": "gameplay_subtitles", "SubtitleBackground": "subtitle_background", "HudToggle": "hud_toggle", "DiscordPresence": "discord_presence",
