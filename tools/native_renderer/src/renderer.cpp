@@ -2132,7 +2132,7 @@ struct Renderer final {
     const RenderCommandList* cmd = list.get();
     RenderCommandSemaphore* wait = acquire.get();
     RenderCommandSemaphore* signal = release[image].get();
-    DrainDebug("nagrywanie");
+    DrainDebug("recording");
     const auto t1 = std::chrono::steady_clock::now();
     queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
     swap->present(image, &signal, 1);
@@ -2156,7 +2156,7 @@ struct Renderer final {
     g_acc.frames++;
     g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
     g_acc.gpu += std::chrono::duration<double, std::milli>(t2 - t1).count();
-    DrainDebug("po klatce");
+    DrainDebug("after the frame");
     if (!shot.empty() && readback) {
       if (auto* p = static_cast<const unsigned char*>(readback->map())) {
         WriteBmp(shot, p, w, h, rowPixels * 4);
