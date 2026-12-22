@@ -77,6 +77,8 @@ Intel (`third_party/xegtao`).
 - **No history.** XeGTAO is made for a renderer with temporal anti-aliasing. Here the noise is the same in every frame,
   with three denoising passes instead of one.
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
+- **Cost.** High at 2560x1440 took 0.96 ms per frame on the test PC (GPU 0.81 -> 1.77 ms, 983 -> 492 FPS without a limit,
+  129 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms.
 
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
