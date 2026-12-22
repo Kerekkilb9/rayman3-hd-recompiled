@@ -92,8 +92,8 @@ own overlay (`play.ps1 -DevOverlay`). It uses XeGTAO by Intel (`third_party/xegt
   the plane through the pixel. In a test on six captured frames, shifted by a few pixels, 30 % of the shaded pixels changed
   by more than 3 of 255 before, and 5 % now.
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
-- **Cost.** With the denoiser of XeGTAO, High at 2560x1440 took 0.96 ms per frame on the test PC (GPU 0.81 -> 1.77 ms, 983 -> 492 FPS without a limit,
-  129 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms.
+- **Cost.** High at 2560x1440 takes 1.33 ms per frame on the test PC (GPU 0.87 -> 2.20 ms, 892 -> 393 FPS without a limit,
+  189 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms. With the denoiser of XeGTAO it was 0.96 ms.
 
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
