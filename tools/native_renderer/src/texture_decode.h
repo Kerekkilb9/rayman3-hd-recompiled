@@ -30,11 +30,17 @@ uint32_t TextureBytes(const XenosTextureInfo& t);
 // Copies the bytes of level 0 from guest memory. Has to happen at the draw; decoding them can wait.
 bool ReadTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector<uint8_t>& raw);
 
+// Runs fn(first, last) over all rows, in one go or in bands on several threads.
+using RowLoop = std::function<void(uint32_t rows, const std::function<void(uint32_t first, uint32_t last)>& fn)>;
+inline void AllRows(uint32_t rows, const std::function<void(uint32_t, uint32_t)>& fn) { fn(0, rows); }
+
 // Decodes what ReadTexture returned to RGBA8 (rows of width * 4 bytes, no padding). Any thread. The vectors can be used
 // again for the next texture, which saves the page faults of new ones; the same for BuildMips.
-void DecodeTexture(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, std::vector<uint8_t>& rgba);
+void DecodeTexture(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, std::vector<uint8_t>& rgba,
+                   const RowLoop& loop = AllRows);
 
 // Mip chain (levels 1..n) from level 0 in RGBA8. Any thread.
-void BuildMips(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba, std::vector<std::vector<uint8_t>>& levels);
+void BuildMips(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba, std::vector<std::vector<uint8_t>>& levels,
+               const RowLoop& loop = AllRows);
 
 }  // namespace r3plume

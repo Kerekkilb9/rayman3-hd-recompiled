@@ -104,6 +104,7 @@ struct D3D12DebugAtStartup {
 struct FrameCost {
   double pipeMs = 0, uploadMs = 0, decodeMs = 0;  // decodeMs: the part of uploadMs on the worker threads
   int pipes = 0, uploads = 0;
+  uint32_t largestW = 0, largestH = 0;  // the largest texture of the frame
 } g_cost;
 double MsSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -440,6 +441,9 @@ struct Renderer final {
   WorkerPool workers;
   std::unique_ptr<RenderBuffer> staging;  // texture uploads (Upload)
   uint64_t stagingSize = 0;
+  static constexpr uint64_t kStagingBytes = 64u << 20;  // made at the start; a larger one is dropped after its use
+  std::vector<uint8_t> largeDecoded;                // scratch memory for large textures (Upload)
+  std::vector<std::vector<uint8_t>> largeMips;
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = kGameVs (nullptr = none)
   std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = kGamePs (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
@@ -1339,29 +1343,57 @@ struct Renderer final {
         h = std::max(h / 2, 1u);
       }
     }
-    constexpr uint64_t kKeepBytes = 64u << 20;  // a larger one (level load) is replaced at the next upload
-    if (total > stagingSize || stagingSize > kKeepBytes) {
-      staging = device->createBuffer(RenderBufferDesc::UploadBuffer(total));
-      stagingSize = total;
+    if (total > stagingSize || stagingSize > kStagingBytes) {
+      stagingSize = std::max(total, kStagingBytes);
+      staging = device->createBuffer(RenderBufferDesc::UploadBuffer(stagingSize));
     }
     auto* dst = static_cast<uint8_t*>(staging->map());
-    workers.For(ups.size(), [&](size_t i) {
-      static thread_local std::vector<uint8_t> decoded;
-      static thread_local std::vector<std::vector<uint8_t>> mips;
+    // Decodes one texture, makes its mipmaps and copies all levels to the upload buffer.
+    auto prepare = [&](size_t i, std::vector<uint8_t>& decoded, std::vector<std::vector<uint8_t>>& mips,
+                       const RowLoop& loop) {
       const TextureUpload& u = ups[i];
-      if (!u.raw.empty()) DecodeTexture(u.guest, u.raw, decoded);
+      if (!u.raw.empty()) DecodeTexture(u.guest, u.raw, decoded, loop);
       const std::vector<uint8_t>& rgba = u.raw.empty() ? u.rgba : decoded;
-      if (u.mips) BuildMips(u.width, u.height, rgba, mips);
+      if (u.mips) BuildMips(u.width, u.height, rgba, mips, loop);
       for (size_t m = 0; m < levels[i].size(); ++m) {
         const Level& l = levels[i][m];
         const uint8_t* px = m ? mips[m - 1].data() : rgba.data();
         const size_t rowBytes = size_t((l.w + 63) & ~63u) * 4;
-        for (uint32_t y = 0; y < l.h; ++y)
-          std::memcpy(dst + l.offset + y * rowBytes, px + size_t(y) * l.w * 4, size_t(l.w) * 4);
+        loop(l.h, [&](uint32_t first, uint32_t last) {
+          for (uint32_t y = first; y < last; ++y)
+            std::memcpy(dst + l.offset + y * rowBytes, px + size_t(y) * l.w * 4, size_t(l.w) * 4);
+        });
       }
+    };
+    // Large textures one after another with their rows spread over the threads: one of them on a single thread took as
+    // long as all others together. The small ones side by side, a whole texture per thread.
+    const RowLoop bands = [&](uint32_t rows, const std::function<void(uint32_t, uint32_t)>& fn) {
+      constexpr uint32_t kBand = 32;
+      if (rows <= 2 * kBand) return fn(0, rows);
+      workers.For((rows + kBand - 1) / kBand, [&](size_t band) {
+        const uint32_t first = uint32_t(band) * kBand;
+        fn(first, std::min(first + kBand, rows));
+      });
+    };
+    std::vector<size_t> others;
+    uint32_t largestW = 0, largestH = 0;
+    for (size_t i = 0; i < ups.size(); ++i) {
+      if (uint64_t(ups[i].width) * ups[i].height > uint64_t(largestW) * largestH) {
+        largestW = ups[i].width;
+        largestH = ups[i].height;
+      }
+      if (uint64_t(ups[i].width) * ups[i].height >= 1024 * 1024) prepare(i, largeDecoded, largeMips, bands);
+      else others.push_back(i);
+    }
+    workers.For(others.size(), [&](size_t k) {
+      static thread_local std::vector<uint8_t> decoded;
+      static thread_local std::vector<std::vector<uint8_t>> mips;
+      prepare(others[k], decoded, mips, AllRows);
     });
     staging->unmap();
     g_cost.decodeMs = MsSince(start);
+    g_cost.largestW = largestW;
+    g_cost.largestH = largestH;
     for (size_t i = 0; i < ups.size(); ++i) {
       const auto& u = ups[i];
       const uint32_t count = uint32_t(levels[i].size());
@@ -1622,6 +1654,11 @@ struct Renderer final {
     search.rgba.resize(size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT * 4, 0);
     for (size_t i = 0; i < size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT; ++i) search.rgba[4 * i] = searchTexBytes[i];
     Upload({white, area, search});
+    // Touch the upload buffer now: the first level load would pay for the page faults otherwise.
+    auto* bytes = static_cast<uint8_t*>(staging->map());
+    constexpr size_t kPart = 1u << 20;
+    workers.For(size_t(stagingSize) / kPart, [&](size_t i) { if (i) std::memset(bytes + i * kPart, 0, kPart); });
+    staging->unmap();
     list->end();
     const RenderCommandList* cmd = list.get();
     queue->executeCommandLists(&cmd, 1, nullptr, 0, nullptr, 0, fence.get());
@@ -2147,9 +2184,9 @@ struct Renderer final {
         ++slowLogs;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms, of which decoding %.1f ms), GPU and screen %.1f ms\n",
+        std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms, of which decoding %.1f ms, largest %ux%u), GPU and screen %.1f ms\n",
                      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, cpuMs, g_cost.pipes, g_cost.pipeMs, g_cost.uploads,
-                     g_cost.uploadMs, g_cost.decodeMs, gpuMs);
+                     g_cost.uploadMs, g_cost.decodeMs, g_cost.largestW, g_cost.largestH, gpuMs);
         std::fflush(f);
       }
     }
