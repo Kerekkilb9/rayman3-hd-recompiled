@@ -6,7 +6,7 @@
 
 Texture2D<float> r3Depth : register(t0);
 
-cbuffer R3DepthCopy : register(b0) {
+cbuffer R3DepthCopy : register(b0, space1) {
     float4 r3Rect;
 };
 

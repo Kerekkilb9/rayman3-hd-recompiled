@@ -1,7 +1,7 @@
 // Substitute for vertex shaders that were not converted: position x matrix in c0-c3, TEXCOORD0, COLOR0.
 #include "shaders/r3_common.hlsli"
 
-cbuffer R3Draw : register(b0) {
+cbuffer R3Draw : register(b0, space1) {
     float4x4 matMVP : packoffset(c0);
     R3_HEADER
 };

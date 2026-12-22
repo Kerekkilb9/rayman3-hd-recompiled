@@ -20,6 +20,11 @@
 #include <rex/ui/presenter.h>
 #include <rex/ui/window.h>
 #include <rex/ui/windowed_app_context.h>
+#ifndef _WIN32
+#include <atomic>
+#include <dlfcn.h>
+#include <SDL3/SDL.h>
+#endif
 
 #include "renderer.h"
 
@@ -192,7 +197,22 @@ bool g_requested = false;
 std::chrono::steady_clock::time_point g_requestedAt{};
 std::shared_ptr<const OverlayFrame> g_latest;
 
+#ifndef _WIN32
+LinuxWindow g_native;
+SDL_Window* g_sdlWindow = nullptr;
+std::atomic<float> g_refreshRate{0.0f};
+
+void ReadRefreshRate() {  // UI thread
+  const SDL_DisplayMode* mode = g_sdlWindow ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_sdlWindow)) : nullptr;
+  g_refreshRate = mode ? mode->refresh_rate : 0.0f;
+}
+
+#endif
+
 void BuildOverlay() {  // UI thread
+#ifndef _WIN32
+  if (static int n = 0; n++ % 256 == 0) ReadRefreshRate();  // the window can move to another screen
+#endif
   std::shared_ptr<OverlayFrame> frame;
   if (g_imgui && g_drawer && g_window) {
     g_drawer->Take();
@@ -247,7 +267,23 @@ std::unique_ptr<rex::ui::ImmediateDrawer> CreateDrawer(rex::ui::Window* window, 
   g_window = window;
   g_context = &context;
   g_drawer = drawer.get();
+#ifdef _WIN32
   g_hwnd = window->GetNativeWindowHandle();
+#else
+  g_sdlWindow = static_cast<SDL_Window*>(window->GetNativeWindowHandle());  // sdk_patch.py
+  const SDL_PropertiesID p = SDL_GetWindowProperties(g_sdlWindow);
+  g_native.waylandDisplay = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr);
+  g_native.waylandSurface = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr);
+  if (void* display = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr)) {
+    // From libX11-xcb, which the runtime has loaded: this program does not need a library of the desktop by itself.
+    const auto connection = reinterpret_cast<void* (*)(void*)>(dlsym(RTLD_DEFAULT, "XGetXCBConnection"));
+    g_native.xcbConnection = connection ? connection(display) : nullptr;
+    g_native.xcbWindow = uint32_t(SDL_GetNumberProperty(p, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+  }
+  ReadRefreshRate();
+  if (g_native.waylandSurface || (g_native.xcbConnection && g_native.xcbWindow)) g_hwnd = &g_native;
+  else REXLOG_ERROR("R3PLUME no X11 or Wayland window");
+#endif
   return drawer;
 }
 
@@ -289,6 +325,33 @@ void* GameWindow() {
   std::lock_guard<std::mutex> l(g_mu);
   return g_hwnd;
 }
+
+#ifndef _WIN32
+LinuxWindow NativeWindow() {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_native;
+}
+
+bool WindowPixels(uint32_t& width, uint32_t& height) {
+  std::lock_guard<std::mutex> l(g_mu);
+  if (!g_window) return false;
+  width = g_window->GetActualPhysicalWidth();
+  height = g_window->GetActualPhysicalHeight();
+  return true;
+}
+
+float RefreshRate() { return g_refreshRate; }
+
+bool KeyHeld(int key) {
+  std::lock_guard<std::mutex> l(g_mu);
+  if (!g_window || !g_window->HasFocus()) return false;
+  int count = 0;
+  const bool* held = SDL_GetKeyboardState(&count);
+  const SDL_Scancode code = key == 0x11 ? SDL_SCANCODE_LCTRL : key == 0x78 ? SDL_SCANCODE_F9
+                            : key >= 'A' && key <= 'Z' ? SDL_Scancode(SDL_SCANCODE_A + key - 'A') : SDL_SCANCODE_UNKNOWN;
+  return held && code < count && (held[code] || (key == 0x11 && held[SDL_SCANCODE_RCTRL]));
+}
+#endif
 
 void SetSurface(uint32_t width, uint32_t height) { R3HDAspectUpdateSurface(width, height); }
 

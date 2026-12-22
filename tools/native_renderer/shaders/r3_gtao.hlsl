@@ -13,11 +13,17 @@
 #define VA_SATURATE saturate  // from vaShared.hlsl of the sample that XeGTAO comes with
 #include "third_party/xegtao/XeGTAO.h"
 
-cbuffer R3Gtao : register(b0) {  // AmbientOcclusion::Consts
-    GTAOConstants r3Gtao;
-    float4 r3Fog;  // fogParam of the title: x > 0 = on, y = start, z = end (view depth)
-    float4 r3Apply;  // x = exponent of the factor
+#include "shaders/r3_gpu.hlsli"
+
+struct R3GtaoConsts {  // AmbientOcclusion::Consts
+    GTAOConstants gtao;
+    float4 fog;  // fogParam of the title: x > 0 = on, y = start, z = end (view depth)
+    float4 apply;  // x = exponent of the factor
 };
+R3_PUSH_CONSTANTS(R3GtaoConsts, r3c);
+#define r3Gtao r3c.gtao
+#define r3Fog r3c.fog
+#define r3Apply r3c.apply
 
 #include "third_party/xegtao/XeGTAO.hlsli"
 
@@ -30,8 +36,8 @@ RWTexture2D<float> r3Depth1 : register(u3);
 RWTexture2D<float> r3Depth2 : register(u4);
 RWTexture2D<float> r3Depth3 : register(u5);
 RWTexture2D<float> r3Depth4 : register(u6);
-RWTexture2D<uint> r3TermOut : register(u2);
-RWTexture2D<unorm float> r3EdgesOut : register(u3);
+R3_IMAGE_FORMAT("r8ui") RWTexture2D<uint> r3TermOut : register(u2);
+R3_IMAGE_FORMAT("r8") RWTexture2D<unorm float> r3EdgesOut : register(u3);
 
 // The same noise in every frame (NoiseIndex 0 in XeGTAO): there is no temporal anti-aliasing here that would average it.
 // It is spread so evenly over neighboring pixels that the blur below removes it.

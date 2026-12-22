@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <memory>
 
+#include "gpu_backend.h"
 #include "plume_render_interface.h"
+#include "title_shaders.h"
 
 namespace r3plume {
 
@@ -42,14 +44,10 @@ struct SceneCamera {
 
 class AmbientOcclusion {
  public:
-  struct Blob {
-    const void* data;
-    size_t size;
-  };
   enum Pass { kDepth, kMedium, kHigh, kUltra, kBlur0, kBlur1, kBlur2, kBlur3, kPassCount };
   struct Shaders {
-    Blob cs[kPassCount];
-    Blob vs, ps;
+    ShaderCode cs[kPassCount];
+    ShaderCode vs, ps;
   };
   struct View {
     SceneCamera camera;
@@ -57,12 +55,9 @@ class AmbientOcclusion {
     float fog[3] = {};  // fogParam of the title: on, start, end
   };
 
-  // Plume returns an object even when the driver has rejected the pipeline; `valid` looks inside.
-  using ValidFn = bool (*)(const plume::RenderPipeline*);
-
   void Setup(plume::RenderDevice* dev, const Shaders& shaders, plume::RenderFormat colorFormat,
-             plume::RenderShaderFormat shaderFormat, ValidFn valid) {
-    valid_ = valid;
+             plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu) {
+    gpu_ = gpu;
     device_ = dev;
     shaders_ = shaders;
     colorFormat_ = colorFormat;
@@ -212,7 +207,7 @@ class AmbientOcclusion {
     for (int i = 0; i < kPassCount; ++i) {
       cs_[i] = device_->createShader(shaders_.cs[i].data, shaders_.cs[i].size, kEntry[i], shaderFormat_);
       pipe_[i] = device_->createComputePipeline(RenderComputePipelineDesc(layout_.get(), cs_[i].get(), 8, 8, 1));
-      if (!pipe_[i] || !valid_(pipe_[i].get())) return false;
+      if (!gpu_->Valid(pipe_[i].get())) return false;
     }
     vs_ = device_->createShader(shaders_.vs.data, shaders_.vs.size, "ApplyVS", shaderFormat_);
     ps_ = device_->createShader(shaders_.ps.data, shaders_.ps.size, "ApplyPS", shaderFormat_);
@@ -237,7 +232,7 @@ class AmbientOcclusion {
     pt.mipmapMode = RenderMipmapMode::NEAREST;
     pt.addressU = pt.addressV = pt.addressW = RenderTextureAddressMode::CLAMP;
     sampler_ = device_->createSampler(pt);
-    ready_ = applyPipe_ && valid_(applyPipe_.get()) && sampler_;
+    ready_ = gpu_->Valid(applyPipe_.get()) && sampler_;
     return ready_;
   }
 
@@ -291,7 +286,7 @@ class AmbientOcclusion {
                             Range(RangeType::READ_WRITE_TEXTURE, 6, 1), Range(RangeType::SAMPLER, 7, 1)};
   plume::RenderDevice* device_ = nullptr;
   Shaders shaders_{};
-  ValidFn valid_ = nullptr;
+  const GpuBackend* gpu_ = nullptr;
   plume::RenderFormat colorFormat_ = plume::RenderFormat::UNKNOWN;
   plume::RenderShaderFormat shaderFormat_ = plume::RenderShaderFormat::UNKNOWN;
   std::unique_ptr<plume::RenderPipelineLayout> layout_, applyLayout_;

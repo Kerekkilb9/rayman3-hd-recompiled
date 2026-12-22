@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetches the two dependencies of the native renderer at the commits pinned in config/build/toolchain.json:
 
-  external/plume  render API (Direct3D 12), MIT; plume_d3d12.patch is applied to it
+  external/plume  render API (Direct3D 12 and Vulkan), MIT; plume_d3d12.patch and plume_vulkan.patch are applied to it
   external/smaa   shader and lookup tables of the anti-aliasing, MIT
 
 An existing checkout is only accepted at its pin; it is never reset or deleted. May run again.
@@ -17,7 +17,10 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import r3hd_bootstrap as boot  # noqa: E402  (git helpers and refusals of the SDK checkout)
 
-PATCH, MARK = HERE / "plume_d3d12.patch", "lastCloseResult"
+PATCHES = [  # patch, file and text that show that it has been applied
+    ("plume_d3d12.patch", "plume_d3d12.h", "lastCloseResult"),
+    ("plume_vulkan.patch", "CMakeLists.txt", "PLUME_NATIVE_SURFACE_ENABLED"),
+]
 
 
 def fetch(pin: dict, check: bool):
@@ -49,13 +52,15 @@ def main() -> int:
         for name in ("plume", "smaa"):
             fetch(pins[name], check)
         plume = ROOT / pins["plume"]["path"]
-        if MARK not in (plume / "plume_d3d12.h").read_text(encoding="utf-8"):
+        for patch, file, mark in PATCHES:
+            if mark in (plume / file).read_text(encoding="utf-8"):
+                continue
             if check:
-                raise boot.Refusal("PLUME_NOT_PATCHED", PATCH.name)
-            r = subprocess.run(["git", "-C", str(plume), "apply", "--ignore-whitespace", str(PATCH)])
+                raise boot.Refusal("PLUME_NOT_PATCHED", f"{patch}: run python tools/native_renderer/fetch.py")
+            r = subprocess.run(["git", "-C", str(plume), "apply", "--ignore-whitespace", str(HERE / patch)])
             if r.returncode:
-                raise boot.Refusal("PLUME_PATCH", f"{PATCH.name} does not apply")
-            print("native renderer: patched", pins["plume"]["path"])
+                raise boot.Refusal("PLUME_PATCH", f"{patch} does not apply")
+            print("native renderer: applied", patch)
     except boot.Refusal as e:
         print(f"NATIVE_RENDERER_FETCH FAIL {e}")
         return 2

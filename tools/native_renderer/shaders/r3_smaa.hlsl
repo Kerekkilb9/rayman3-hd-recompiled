@@ -5,7 +5,7 @@
 //   WeightVS/WeightPS  blending weights (t0 edges, t1 AreaTex, t2 SearchTex) -> weight target
 //   BlendVS/BlendPS    blending of neighbors (t0 scene, t1 weights) -> picture
 
-cbuffer R3Smaa : register(b0) {
+cbuffer R3Smaa : register(b0, space1) {
     float4 r3SmaaMetrics;  // 1/width, 1/height, width, height of the scene
 };
 

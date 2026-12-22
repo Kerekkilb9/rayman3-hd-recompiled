@@ -5,7 +5,7 @@
     when it is asked for by name, never by "any".
   * IsPageReadable: QueryProtect also returns the old protection of a page that was decommitted.
   * vblank on request while V-Sync of the guest is off (sdk/r3_vblank.h).
-  * the application may bring its own renderer although the GPU backend has no presenter.
+  * the application may bring its own renderer although the GPU backend has no presenter; on Linux it gets the SDL window.
 
 Without the native renderer nothing uses these changes; with V-Sync on the vblank thread works as before.
 
@@ -52,6 +52,10 @@ EDITS = [
      "            MarkVblank();\n            m16vb::SignalVblank();\n"
      "            last_frame_time = chrono::Clock::QueryGuestTickCount();\n            r3_vblank::Done();\n          }\n"),
     ("src/graphics/CMakeLists.txt", "    plugin_main.cpp\n", "    plugin_main.cpp\n    r3_null_graphics.cpp\n"),
+    ("src/ui/window_sdl.cpp",
+     "                                SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);\n#else\n  return nullptr;\n",
+     "                                SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);\n#else\n"
+     "  return sdl_window_;  // for an application with its own renderer (app_bridge.cpp)\n"),
     ("src/ui/rex_app.cpp",
      "  } else if (!graphics_system) {\n",
      "  } else if (!graphics_system || !graphics_system->presenter()) {\n"),

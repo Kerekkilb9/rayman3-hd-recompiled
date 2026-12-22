@@ -1,13 +1,13 @@
 // See baked_occlusion.h.
 #include "baked_occlusion.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <thread>
+
+#include "platform.h"
 
 namespace r3plume {
 namespace {
@@ -80,15 +80,15 @@ constexpr double kSamePlace = 0.15;
 
 }  // namespace
 
-void BakedOcclusion::Setup(plume::RenderDevice* device, Blob vs, Blob ps, plume::RenderFormat colorFormat,
-                           plume::RenderShaderFormat shaderFormat, ValidFn valid, LogFn log, std::filesystem::path game,
+void BakedOcclusion::Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, plume::RenderFormat colorFormat,
+                           plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu, LogFn log, std::filesystem::path game,
                            std::filesystem::path cache) {
   device_ = device;
   vsBlob_ = vs;
   psBlob_ = ps;
   colorFormat_ = colorFormat;
   shaderFormat_ = shaderFormat;
-  valid_ = valid;
+  gpu_ = gpu;
   log_ = log;
   game_ = std::move(game);
   cache_ = std::move(cache);
@@ -97,7 +97,7 @@ void BakedOcclusion::Setup(plume::RenderDevice* device, Blob vs, Blob ps, plume:
 // ---- background ---------------------------------------------------------------------------------------------
 
 void BakedOcclusion::Work(std::shared_ptr<Job> job) {
-  const auto prepare = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); };  // the game comes first
+  const auto prepare = [] { platform::SetThreadPriority(platform::Priority::kLowest); };  // the game comes first
   prepare();
   char text[256];
   auto started = Clock::now();
@@ -331,7 +331,7 @@ bool BakedOcclusion::CreatePipeline() {
   linear.mipmapMode = RenderMipmapMode::NEAREST;
   linear.addressU = linear.addressV = linear.addressW = RenderTextureAddressMode::CLAMP;
   sampler_ = device_->createSampler(linear);
-  return pipe_ && valid_(pipe_.get()) && sampler_;
+  return gpu_->Valid(pipe_.get()) && sampler_;
 }
 
 void BakedOcclusion::Upload(plume::RenderCommandList* list) {

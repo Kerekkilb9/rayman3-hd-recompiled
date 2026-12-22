@@ -5,12 +5,12 @@
 // Cr, Cb, 1)).
 #include "shaders/r3_common.hlsli"
 
-cbuffer R3Draw : register(b0) {
+cbuffer R3Draw : register(b0, space1) {
     float4 binkScreen : packoffset(c0);  // x, y = width, height of the viewport; z = 1 (y down) or -1
     R3_HEADER
 };
 
-cbuffer R3PixelConsts : register(b1) {
+cbuffer R3PixelConsts : register(b1, space1) {
     float4 yuvR : packoffset(c0);
     float4 yuvG : packoffset(c1);
     float4 yuvB : packoffset(c2);

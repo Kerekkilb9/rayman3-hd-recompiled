@@ -1,4 +1,4 @@
-// The native renderer: draws the frames that guest_hooks.cpp collects, with Direct3D 12 through Plume.
+// The native renderer: draws the frames that guest_hooks.cpp collects, with Direct3D 12 or Vulkan through Plume.
 //
 // Vertices and pixels are computed by the title's own shaders, converted from the user's files to shader model 6
 // (port_game_shaders.py). Per draw: guest vertices in r3Verts (root SRV t8), constants in b0 (vertex) and b1 (pixel),
@@ -11,17 +11,16 @@
 #include "ambient_occlusion.h"
 #include "baked_occlusion.h"
 #include "frame_generation.h"
+#include "gpu_backend.h"
+#include "own_shaders.h"
+#include "platform.h"
 #include "renderer.h"
+#include "title_shaders.h"
 #include "worker_pool.h"
-
-// Before <windows.h>, which defines min / max.
-#include <rex/types.h>
 
 #include "app_bridge.h"
 
 #include <algorithm>
-
-#include <windows.h>
 
 #include <atomic>
 #include <chrono>
@@ -29,7 +28,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cwchar>
 #include <filesystem>
 #include <string>
 #include <memory>
@@ -40,79 +38,13 @@
 #include <vector>
 
 #include "plume_render_interface.h"
-#include "plume_d3d12.h"
-#include "shaders/r3vsFallback.hlsl.dxil.h"
-#include "shaders/r3psGeneric.hlsl.dxil.h"
-#include "shaders/r3PresentVert.hlsl.dxil.h"
-#include "shaders/r3PresentFrag.hlsl.dxil.h"
-#include "shaders/r3ShadowApply.hlsl.dxil.h"
-#include "shaders/r3BinkVs.hlsl.dxil.h"
-#include "shaders/r3BinkPs.hlsl.dxil.h"
-#include "shaders/r3ImguiVs.hlsl.dxil.h"
-#include "shaders/r3ImguiPs.hlsl.dxil.h"
-#include "shaders/r3DepthCopyVs.hlsl.dxil.h"
-#include "shaders/r3DepthCopyPs.hlsl.dxil.h"
-#include "shaders/r3SmaaEdgeVs.hlsl.dxil.h"
-#include "shaders/r3SmaaEdgePs.hlsl.dxil.h"
-#include "shaders/r3SmaaWeightVs.hlsl.dxil.h"
-#include "shaders/r3SmaaWeightPs.hlsl.dxil.h"
-#include "shaders/r3SmaaBlendVs.hlsl.dxil.h"
-#include "shaders/r3SmaaBlendPs.hlsl.dxil.h"
-#include "shaders/r3RedPs.hlsl.dxil.h"
-#include "shaders/r3FgFullVs.hlsl.dxil.h"
-#include "shaders/r3BakedAoPs.hlsl.dxil.h"
-#include "shaders/r3BakedAoVs.hlsl.dxil.h"
-#include "shaders/r3GtaoApplyPs.hlsl.dxil.h"
-#include "shaders/r3GtaoApplyVs.hlsl.dxil.h"
-#include "shaders/r3GtaoBlur0Cs.hlsl.dxil.h"
-#include "shaders/r3GtaoBlur1Cs.hlsl.dxil.h"
-#include "shaders/r3GtaoBlur2Cs.hlsl.dxil.h"
-#include "shaders/r3GtaoBlur3Cs.hlsl.dxil.h"
-#include "shaders/r3GtaoDepthCs.hlsl.dxil.h"
-#include "shaders/r3GtaoMainHighCs.hlsl.dxil.h"
-#include "shaders/r3GtaoMainMediumCs.hlsl.dxil.h"
-#include "shaders/r3GtaoMainUltraCs.hlsl.dxil.h"
-#include "shaders/r3FgLumaPs.hlsl.dxil.h"
-#include "shaders/r3FgDownPs.hlsl.dxil.h"
-#include "shaders/r3FgCutPs.hlsl.dxil.h"
-#include "shaders/r3FgCutSumPs.hlsl.dxil.h"
-#include "shaders/r3FgMatchPs.hlsl.dxil.h"
-#include "shaders/r3FgSmoothPs.hlsl.dxil.h"
-#include "shaders/r3FgSynthPs.hlsl.dxil.h"
 #include "smaa/Textures/AreaTex.h"
 #include "smaa/Textures/SearchTex.h"
-#include "game_blobs.inc"
-
-namespace plume {
-extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
-}
 
 namespace r3plume {
 namespace {
 
 using namespace plume;
-
-// --- Direct3D 12 diagnostics ----------------------------------------------------------------------------
-// R3HD_NATIVE_D3D12_DEBUG=1 turns on the validation layer and DRED (breadcrumbs, page faults). That has to happen
-// before the first D3D12 device of the process is created. The messages go to native_renderer.log.
-bool g_d3dDebug = false;
-struct D3D12DebugAtStartup {
-  D3D12DebugAtStartup() {
-    if (!std::getenv("R3HD_NATIVE_D3D12_DEBUG")) return;
-    g_d3dDebug = true;
-    ID3D12Debug* dbg = nullptr;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) {
-      dbg->EnableDebugLayer();
-      dbg->Release();
-    }
-    ID3D12DeviceRemovedExtendedDataSettings* dred = nullptr;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred)))) {
-      dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-      dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-      dred->Release();
-    }
-  }
-} g_d3dDebugAtStartup;
 
 // What took time in the current frame of the renderer thread (hitch log in Draw).
 struct FrameCost {
@@ -126,61 +58,33 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 
 // Pipelines this player has used that are not in pipelines.h. The list is in cache/ of the game home and can be deleted.
 std::filesystem::path PipelineListPath() {
-  wchar_t exe[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  const std::filesystem::path dir = std::filesystem::path(exe).parent_path(), cache = dir.parent_path() / "cache";
-  std::error_code ec;
-  return (dir.filename() == L"bin" && std::filesystem::is_directory(cache, ec) ? cache : dir) / "native_renderer_pipelines.txt";
+  return platform::CacheFolder() / "native_renderer_pipelines.txt";
 }
 
 FILE* DebugLog() {
-  static FILE* f = _wfopen(L"native_renderer.log", L"w");
+  static FILE* f = platform::Open("native_renderer.log", "w");
   return f;
 }
-
-#define R3_UCODE
-#include "game_shaders.inc"
-#undef R3_UCODE
-
-struct GameShader {
-  const char* name;
-  const unsigned char* ucode;
-  size_t ucodeSize;
-  const unsigned char* blob;  // nullptr = not converted (substitute used)
-  size_t blobSize;
-  uint32_t extra;  // vertex: 1 = skipped; pixel: mask of samplers
-};
-#define R3VS(n, uc, ucs, blob, bs, skip) GameShader{n, uc, ucs, blob, bs, skip}
-const GameShader kGameVs[] = {
-#include "game_shaders.inc"
-};
-#undef R3VS
-#define R3PS(n, uc, ucs, blob, bs, mask) GameShader{n, uc, ucs, blob, bs, mask}
-const GameShader kGamePs[] = {
-#include "game_shaders.inc"
-};
-#undef R3PS
-constexpr uint32_t kVsCount = sizeof(kGameVs) / sizeof(kGameVs[0]);
-constexpr uint32_t kPsCount = sizeof(kGamePs) / sizeof(kGamePs[0]);
 
 #include "pipelines.h"
 
 ShaderId MakeId(bool pixel, int entry) {
+  const TitleShaderSet& t = TitleShaders();
   ShaderId id;
   id.index = entry + 1;
   if (pixel) {
-    id.samplers = kGamePs[entry].blob ? kGamePs[entry].extra : 1u;
-    if (_stricmp(kGamePs[entry].name, "shadowmap.psh") == 0) id.role = 2;
-    if (_stricmp(kGamePs[entry].name, "mlaa_edge.psh") == 0) id.role = 3;
-    if (_stricmp(kGamePs[entry].name, "c_noov_soft.psh") == 0) id.role = 5;
-    if (_stricmp(kGamePs[entry].name, "redcorrection.psh") == 0) id.role = 6;
+    id.samplers = t.ps[entry].code.data ? t.ps[entry].extra : 1u;
+    if (SameName(t.ps[entry].name, "shadowmap.psh")) id.role = 2;
+    if (SameName(t.ps[entry].name, "mlaa_edge.psh")) id.role = 3;
+    if (SameName(t.ps[entry].name, "c_noov_soft.psh")) id.role = 5;
+    if (SameName(t.ps[entry].name, "redcorrection.psh")) id.role = 6;
     for (const char* replaced : {"mlaa_weight.psh", "mlaa_blend.psh", "copy.psh", "copy_depth.psh", "copysceneanddepth.psh"})
-      if (_stricmp(kGamePs[entry].name, replaced) == 0) id.skip = true;
+      if (SameName(t.ps[entry].name, replaced)) id.skip = true;
   } else {
-    id.skip = kGameVs[entry].extra != 0;
-    const char* n = kGameVs[entry].name;
-    if (_stricmp(n, "skinningshadow.vsh") == 0) id.role = 1;
-    if (_stricmp(n, "2T_2D.vsh") == 0 || _stricmp(n, "sprite2dt4.vsh") == 0 || _stricmp(n, "2dLine.vsh") == 0) id.role = 4;
+    id.skip = t.vs[entry].extra != 0;
+    const char* n = t.vs[entry].name;
+    if (SameName(n, "skinningshadow.vsh")) id.role = 1;
+    if (SameName(n, "2T_2D.vsh") || SameName(n, "sprite2dt4.vsh") || SameName(n, "2dLine.vsh")) id.role = 4;
   }
   return id;
 }
@@ -349,19 +253,19 @@ void HandleKey(char key) {
 }
 
 // R3HD_NATIVE_DEBUG=1: Ctrl + letter switches parts of the renderer while the game window is active.
-void PollGameWindowKeys(HWND hwnd) {
+void PollGameWindowKeys() {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
-  const bool active = GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_CONTROL) & 0x8000);
+  const bool active = platform::KeyHeld(0x11);  // Ctrl
   for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L'}) {
-    const bool now = active && (GetAsyncKeyState(k) & 0x8000);
+    const bool now = active && platform::KeyHeld(k);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
   }
 }
 
 void WriteBmp(const std::filesystem::path& path, const unsigned char* bgra, uint32_t w, uint32_t h, uint32_t pitch) {
-  FILE* f = _wfopen(path.c_str(), L"wb");
+  FILE* f = platform::Open(path, "wb");
   if (!f) return;
   const uint32_t row = w * 4, size = 54 + row * h;
   unsigned char hdr[54] = {'B', 'M'};
@@ -374,6 +278,7 @@ void WriteBmp(const std::filesystem::path& path, const unsigned char* bgra, uint
 }
 
 struct Renderer final {
+  std::unique_ptr<GpuBackend> gpu = CreateBackend();
   std::unique_ptr<RenderInterface> api;
   std::unique_ptr<RenderDevice> device;
   std::unique_ptr<RenderCommandQueue> queue;
@@ -414,15 +319,21 @@ struct Renderer final {
   };
   std::unordered_map<uint32_t, OffTarget> offs;
   uint64_t drawFrame = 0;
-  RenderDescriptorRange applyRange{RenderDescriptorRangeType::TEXTURE, 0, 3};
+  // One range per register: a range of several is an array in Vulkan, but the shaders declare single textures.
+  RenderDescriptorRange applyRanges[3] = {{RenderDescriptorRangeType::TEXTURE, 0, 1},
+                                          {RenderDescriptorRangeType::TEXTURE, 1, 1},
+                                          {RenderDescriptorRangeType::TEXTURE, 2, 1}};
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> texSizes;
   std::unordered_map<uint64_t, uint32_t> texLevels;  // number of mip levels
   RenderDescriptorRange sceneRange{RenderDescriptorRangeType::TEXTURE, 0, 1};
 
   // SMAA: textures t0-t2, samplers s4 (linear) and s5 (nearest), root CBV b0 = metrics of the target.
   static constexpr uint64_t kAreaTexKey = 1, kSearchTexKey = 2;  // keys in `textures` (those of the title are address << 32)
-  RenderDescriptorRange smaaRanges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 3),
-                                         RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 4, 2)};
+  RenderDescriptorRange smaaRanges[5] = {{RenderDescriptorRangeType::TEXTURE, 0, 1},
+                                         {RenderDescriptorRangeType::TEXTURE, 1, 1},
+                                         {RenderDescriptorRangeType::TEXTURE, 2, 1},
+                                         {RenderDescriptorRangeType::SAMPLER, 4, 1},
+                                         {RenderDescriptorRangeType::SAMPLER, 5, 1}};
   std::unique_ptr<RenderPipelineLayout> smaaLayout;
   std::unique_ptr<RenderShader> smaaShaders[6];
   std::unique_ptr<RenderPipeline> smaaEdgePipe, smaaWeightPipe, smaaBlendPipe;
@@ -471,15 +382,17 @@ struct Renderer final {
   static constexpr uint64_t kStagingBytes = 64u << 20;  // made at the start; a larger one is dropped after its use
   std::vector<uint8_t> largeDecoded;                // scratch memory for large textures (Upload)
   std::vector<std::vector<uint8_t>> largeMips;
-  std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = kGameVs (nullptr = none)
-  std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = kGamePs (nullptr = none)
+  std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = TitleShaders().vs (nullptr = none)
+  std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = TitleShaders().ps (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
   std::unique_ptr<RenderBuffer> vbuf, ibuf, cbuf;
   std::unique_ptr<RenderBuffer> readback;
   size_t vbufSize = 0, ibufSize = 0, cbufSize = 0;
   // Textures t0-t3 and samplers s4-s7 (sampler sN of the title -> tN / s(N+4)).
-  RenderDescriptorRange ranges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 4),
-                                     RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 4, 4)};
+  RenderDescriptorRange ranges[8] = {{RenderDescriptorRangeType::TEXTURE, 0, 1}, {RenderDescriptorRangeType::TEXTURE, 1, 1},
+                                     {RenderDescriptorRangeType::TEXTURE, 2, 1}, {RenderDescriptorRangeType::TEXTURE, 3, 1},
+                                     {RenderDescriptorRangeType::SAMPLER, 4, 1}, {RenderDescriptorRangeType::SAMPLER, 5, 1},
+                                     {RenderDescriptorRangeType::SAMPLER, 6, 1}, {RenderDescriptorRangeType::SAMPLER, 7, 1}};
   std::unordered_map<uint64_t, std::unique_ptr<RenderTexture>> textures;  // key 0 = white 1x1
   struct SetKeyHash {
     size_t operator()(const std::array<uint64_t, 8>& k) const {
@@ -650,7 +563,7 @@ struct Renderer final {
       }
       return sets.begin()->second.get();
     }
-    auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 2));
+    auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
     for (uint32_t i = 0; i < 4; ++i) {
       set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
       set->setSampler(4 + i, Sampler(samp[i], slotGame[i], hud));
@@ -660,9 +573,7 @@ struct Renderer final {
     return raw;
   }
 
-  ID3D12InfoQueue* info = nullptr;
-
-  // Every 10 s: number and size of the textures and the memory of the graphics card (DXGI budget). Textures are not
+  // Every 10 s: number and size of the textures and the memory of the graphics card. Textures are not
   // freed yet.
   void LogMemory() {
     static auto last = std::chrono::steady_clock::now();
@@ -675,28 +586,18 @@ struct Renderer final {
       texMb += double(sz.first) * sz.second * 4.0 * ((lv != texLevels.end() && lv->second > 1) ? 4.0 / 3.0 : 1.0);
     }
     texMb /= 1048576.0;
-    DXGI_QUERY_VIDEO_MEMORY_INFO local{}, sys{};
-    IDXGIAdapter3* a3 = nullptr;
-    auto* dev = static_cast<D3D12Device*>(device.get());
-    if (dev->adapter && SUCCEEDED(dev->adapter->QueryInterface(IID_PPV_ARGS(&a3)))) {
-      a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
-      a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &sys);
-      a3->Release();
-    }
+    const GpuBackend::Memory m = gpu->MemoryUse();
     if (FILE* f = DebugLog()) {
       std::fprintf(f, "memory: %zu textures (%.0f MB), %zu sets, VRAM %.0f / %.0f MB, system %.0f / %.0f MB\n",
-                   texSizes.size(), texMb, sets.size(), local.CurrentUsage / 1048576.0, local.Budget / 1048576.0,
-                   sys.CurrentUsage / 1048576.0, sys.Budget / 1048576.0);
+                   texSizes.size(), texMb, sets.size(), m.used, m.budget, m.systemUsed, m.systemBudget);
       std::fflush(f);
     }
   }
 
-  ID3D12Device8* D3d() const { return static_cast<D3D12Device*>(device.get())->d3d; }
-
-  // Plume does not report a failed CreateGraphicsPipelineState: the object exists with an empty PSO, and using it loses
-  // the device. So it is checked and logged here.
+  // Plume does not report a pipeline that the driver has refused: the object exists but is empty, and using it loses the
+  // device. So it is checked and logged here.
   bool Valid(std::unique_ptr<RenderPipeline>& p, const char* what) {
-    if (p && static_cast<D3D12GraphicsPipeline*>(p.get())->d3d) return true;
+    if (gpu->Valid(p.get())) return true;
     if (FILE* f = DebugLog()) {
       std::fprintf(f, "PIPELINE FAILED: %s\n", what);
       std::fflush(f);
@@ -706,54 +607,8 @@ struct Renderer final {
     return false;
   }
 
-  static bool ValidPipeline(const RenderPipeline* p) {
-    const auto* base = static_cast<const D3D12Pipeline*>(p);
-    return base->type == D3D12Pipeline::Type::Compute ? static_cast<const D3D12ComputePipeline*>(base)->d3d != nullptr
-                                                      : static_cast<const D3D12GraphicsPipeline*>(base)->d3d != nullptr;
-  }
-
-  // Copies messages of the validation layer (R3HD_NATIVE_D3D12_DEBUG) and the state after a lost device to the log.
-  void DrainDebug(const char* where) {
-    FILE* f = g_d3dDebug ? DebugLog() : nullptr;
-    if (info && f) {
-      const UINT64 n = info->GetNumStoredMessages();
-      for (UINT64 i = 0; i < n; ++i) {
-        SIZE_T len = 0;
-        info->GetMessage(i, nullptr, &len);
-        std::vector<char> buf(len);
-        auto* m = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
-        if (SUCCEEDED(info->GetMessage(i, m, &len)))
-          std::fprintf(f, "[%s] sev=%d id=%d %.*s\n", where, int(m->Severity), int(m->ID), int(m->DescriptionByteLength),
-                       m->pDescription);
-      }
-      info->ClearStoredMessages();
-    }
-    const HRESULT removed = D3d()->GetDeviceRemovedReason();
-    if (removed == S_OK) return;
-    static bool once = false;
-    if (once) return;
-    once = true;
-    if (!f) f = DebugLog();
-    if (!f) return;
-    std::fprintf(f, "[%s] DEVICE LOST: 0x%08lX\n", where, static_cast<unsigned long>(removed));
-    ID3D12DeviceRemovedExtendedData* dred = nullptr;
-    if (SUCCEEDED(D3d()->QueryInterface(IID_PPV_ARGS(&dred)))) {
-      D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bc = {};
-      if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&bc))) {
-        for (const D3D12_AUTO_BREADCRUMB_NODE* n = bc.pHeadAutoBreadcrumbNode; n; n = n->pNext) {
-          const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
-          std::fprintf(f, "  command list: %u operations, %u completed\n", n->BreadcrumbCount, done);
-          for (UINT k = (done > 8 ? done - 8 : 0); k < n->BreadcrumbCount && k < done + 4; ++k)
-            std::fprintf(f, "    %s op %u = %d\n", k == done ? ">>" : "  ", k, int(n->pCommandHistory[k]));
-        }
-      }
-      D3D12_DRED_PAGE_FAULT_OUTPUT pf = {};
-      if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&pf)))
-        std::fprintf(f, "  page fault at GPU address 0x%llX\n", static_cast<unsigned long long>(pf.PageFaultVA));
-      dred->Release();
-    }
-    std::fflush(f);
-  }
+  // Messages of the validation layer and the state after a lost device.
+  void DrainDebug(const char* where) { gpu->Diagnose(where, DebugLog()); }
 
   // Xenos blend factor -> Plume (kZero = 0, kOne = 1, kSrcColor = 4 ... kSrcAlphaSaturate = 16).
   static RenderBlend XenosBlend(uint32_t f) {
@@ -809,14 +664,14 @@ struct Renderer final {
   }
 
   static const char* EntryName(bool pixelShader, uint32_t i) {
-    const uint32_t n = pixelShader ? kPsCount : kVsCount;
-    return i == 0 ? "-" : i <= n ? (pixelShader ? kGamePs : kGameVs)[i - 1].name : "bink";
+    const uint32_t n = uint32_t(pixelShader ? TitleShaders().ps.size() : TitleShaders().vs.size());
+    return i == 0 ? "-" : i <= n ? (pixelShader ? TitleShaders().ps : TitleShaders().vs)[i - 1].name : "bink";
   }
 
   // Adds a pipeline to the list, with shader names, because the numbers can change with a new build.
   void Remember(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
     if (shader == 0 && pixel == 0) return;  // the test pipeline of Init
-    if (FILE* f = _wfopen(PipelineListPath().c_str(), L"a")) {
+    if (FILE* f = platform::Open(PipelineListPath(), "a")) {
       std::fprintf(f, "%u %s %s %08X %02X\n", kind, EntryName(false, shader), EntryName(true, pixel), bc, dc);
       std::fclose(f);
     }
@@ -829,7 +684,7 @@ struct Renderer final {
       got.swap(warmReady);
     }
     for (auto& [key, p] : got)
-      if (static_cast<D3D12GraphicsPipeline*>(p.get())->d3d) pipelines.try_emplace(key, std::move(p));
+      if (gpu->Valid(p.get())) pipelines.try_emplace(key, std::move(p));
     if (warmLeft.load() == 0 && got.empty()) warmTotal = 0;
     return !got.empty();
   }
@@ -839,17 +694,8 @@ struct Renderer final {
   }
   // Graphics card, driver version and table: when one of them changes, the driver has to compile everything again.
   std::string DriverId() const {
-    DXGI_ADAPTER_DESC desc{};
-    LARGE_INTEGER driver{};
-    if (auto* adapter = static_cast<D3D12Device*>(device.get())->adapter) {
-      adapter->GetDesc(&desc);
-      adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
-    }
     const size_t table = std::size(kSeenPipelines) + std::size(kLikelyPipelines) + std::size(kBlendModes) + vs.size() * ps.size();
-    char id[96];
-    std::snprintf(id, sizeof(id), "%04x:%04x %016llx %zu", desc.VendorId, desc.DeviceId,
-                  static_cast<unsigned long long>(driver.QuadPart), table);
-    return id;
+    return gpu->DriverId() + ' ' + std::to_string(table);
   }
 
   // Creates all known pipelines before the first frame, so that none has to be compiled in the middle of the game. The
@@ -872,7 +718,7 @@ struct Renderer final {
         items->push_back({a->second, b->second, bc, dc, kind, keep});
     };
     for (const PipelineEntry& e : kSeenPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, true);
-    if (FILE* f = _wfopen(PipelineListPath().c_str(), L"r")) {
+    if (FILE* f = platform::Open(PipelineListPath(), "r")) {
       unsigned kind, bc, dc;
       char v[128], p[128];
       while (items->size() < 4096 && std::fscanf(f, "%u %127s %127s %x %x", &kind, v, p, &bc, &dc) == 5)
@@ -881,7 +727,7 @@ struct Renderer final {
     }
     const std::string driver = DriverId();
     char last[96] = {};
-    if (FILE* f = _wfopen(WarmedPath().c_str(), L"r")) {
+    if (FILE* f = platform::Open(WarmedPath(), "r")) {
       if (!std::fgets(last, sizeof(last), f)) last[0] = 0;
       std::fclose(f);
     }
@@ -895,9 +741,10 @@ struct Renderer final {
         const char *v = EntryName(false, e.shader), *p = EntryName(true, e.pixel);
         for (uint32_t bc : kBlendModes) add(0, v, p, bc, bc == 0x00010001 ? 0x36 : 0x32, false);
       }
-      for (uint32_t v = 0; v <= kVsCount; ++v) {
+      const uint32_t vsCount = uint32_t(TitleShaders().vs.size()), psCount = uint32_t(TitleShaders().ps.size());
+      for (uint32_t v = 0; v <= vsCount; ++v) {
         add(1, EntryName(false, v), "-", 0x00010001, 0x36, false);
-        for (uint32_t p = 0; p <= kPsCount; ++p) add(0, EntryName(false, v), EntryName(true, p), 0x00010001, 0x36, false);
+        for (uint32_t p = 0; p <= psCount; ++p) add(0, EntryName(false, v), EntryName(true, p), 0x00010001, 0x36, false);
       }
     }
 
@@ -907,7 +754,7 @@ struct Renderer final {
     const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
     for (unsigned t = 0; t < n; ++t)
       std::thread([this, items, next] {  // the Renderer lives until the end of the process (ThreadMain)
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        platform::SetThreadPriority(platform::Priority::kBelowNormal);
         for (size_t i; (i = next->fetch_add(1)) < items->size();) {
           const WarmItem& e = (*items)[i];
           auto p = MakePipeline(e.shader, e.pixel, e.bc, e.dc, e.kind);
@@ -922,7 +769,7 @@ struct Renderer final {
     const int left = warmLeft.load();  // a very slow PC: the rest continues in the background
     TakeReady();
     if (first && left == 0)
-      if (FILE* f = _wfopen(WarmedPath().c_str(), L"w")) {
+      if (FILE* f = platform::Open(WarmedPath(), "w")) {
         std::fputs(driver.c_str(), f);
         std::fclose(f);
       }
@@ -939,7 +786,7 @@ struct Renderer final {
            (uint64_t(dc) << 26) | bkey;
   }
 
-  // Only creates it (any thread: a D3D12 device is free-threaded).
+  // Only creates it (any thread).
   std::unique_ptr<RenderPipeline> MakePipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
     const bool blend = bc != 0x00010001;
     RenderBlendDesc bd;
@@ -1004,7 +851,7 @@ struct Renderer final {
     target(smaaWeights, smaaWeightsFb, RenderFormat::R8G8B8A8_UNORM);
     target(smaaOut, smaaOutFb, kSwapFormat);
     auto set = [&](std::unique_ptr<RenderDescriptorSet>& s, std::initializer_list<const RenderTexture*> tex) {
-      s = device->createDescriptorSet(RenderDescriptorSetDesc(smaaRanges, 2));
+      s = device->createDescriptorSet(RenderDescriptorSetDesc(smaaRanges, 5));
       uint32_t i = 0;
       for (const RenderTexture* t : tex) s->setTexture(i++, const_cast<RenderTexture*>(t), RenderTextureLayout::SHADER_READ);
       for (; i < 3; ++i) s->setTexture(i, textures[0].get(), RenderTextureLayout::SHADER_READ);
@@ -1122,7 +969,7 @@ struct Renderer final {
       buf->unmap();
     };
     const size_t ibytes = f.indices.size() * 4;
-    fill(imVbuf, imVcap, f.vertices.data(), f.vertices.size() * sizeof(r3port::OverlayVertex), RenderBufferDesc::UploadBuffer(0));
+    fill(imVbuf, imVcap, f.vertices.data(), f.vertices.size() * sizeof(r3port::OverlayVertex), RenderBufferDesc::UploadBuffer(0, RenderBufferFlag::STORAGE));
     fill(imIbuf, imIcap, f.indices.data(), ibytes, RenderBufferDesc::IndexBuffer(0, RenderHeapType::UPLOAD));
     auto* c = static_cast<float*>(imCbuf->map());
     c[0] = 2.0f / f.width;
@@ -1150,16 +997,16 @@ struct Renderer final {
 
   bool InitOverlays() {
     RenderDescriptorSetDesc sd(imRanges, 2);
-    RenderRootDescriptorDesc roots[2] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
-                                         RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::SHADER_RESOURCE)};
+    RenderRootDescriptorDesc roots[2] = {RenderRootDescriptorDesc(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                         RenderRootDescriptorDesc(1, 1, RenderRootDescriptorType::SHADER_RESOURCE)};
     RenderPipelineLayoutDesc ld;
     ld.descriptorSetDescs = &sd;
     ld.descriptorSetDescsCount = 1;
     ld.rootDescriptorDescs = roots;
     ld.rootDescriptorDescsCount = 2;
     imLayout = device->createPipelineLayout(ld);
-    imVs = device->createShader(r3ImguiVsBlobDXIL, sizeof(r3ImguiVsBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
-    imPs = device->createShader(r3ImguiPsBlobDXIL, sizeof(r3ImguiPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+    imVs = Shader(R3_SHADER(r3ImguiVs), "VSMain");
+    imPs = Shader(R3_SHADER(r3ImguiPs), "PSMain");
     RenderBlendDesc bd;
     bd.blendEnabled = true;
     bd.srcBlend = RenderBlend::SRC_ALPHA;
@@ -1389,7 +1236,7 @@ struct Renderer final {
     for (size_t i = 0; i < ups.size(); ++i) {
       uint32_t w = ups[i].width, h = ups[i].height;
       for (;;) {
-        total = (total + 511) & ~uint64_t(511);  // D3D12: offsets are aligned to 512 bytes
+        total = (total + 511) & ~uint64_t(511);  // offsets are aligned to 512 bytes (Direct3D 12)
         levels[i].push_back({w, h, total});
         total += uint64_t((w + 63) & ~63u) * 4 * h;  // rows are aligned to 256 bytes
         if (!ups[i].mips || (w == 1 && h == 1)) break;
@@ -1465,7 +1312,7 @@ struct Renderer final {
         auto created =
             device->createTexture(RenderTextureDesc::Texture2D(u.width, u.height, count, RenderFormat::R8G8B8A8_UNORM));
         tex = created.get();
-        if (!static_cast<D3D12Texture*>(tex)->d3d) {  // CreateResource failed (e.g. out of memory)
+        if (!gpu->Valid(tex)) {  // e.g. out of memory
           if (FILE* f = DebugLog()) {
             std::fprintf(f, "TEXTURE NOT CREATED %ux%u (%u levels), textures: %zu\n", u.width, u.height, count,
                          textures.size());
@@ -1487,22 +1334,28 @@ struct Renderer final {
     }
   }
 
-  bool Init(HWND hwnd) {
-    api = CreateD3D12Interface();
-    if (!api) return false;
-    device = api->createDevice();
-    if (!device) return false;
-    vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + kDynamicVertBytes));
-    vbufSize = size_t(kStaticArenaBytes) + kDynamicVertBytes;
-    if (g_d3dDebug && SUCCEEDED(D3d()->QueryInterface(IID_PPV_ARGS(&info)))) {
-      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, FALSE);
-      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, FALSE);
-      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
-      if (FILE* f = DebugLog()) std::fprintf(f, "D3D12 validation layer active\n");
+  std::string error;  // why Init failed
+
+  // Shader of this renderer or of the title, for the API in use.
+  std::unique_ptr<RenderShader> Shader(ShaderCode code, const char* entry) {
+    return code.data ? device->createShader(code.data, code.size, entry, gpu->ShaderFormat()) : nullptr;
+  }
+
+  bool Init(void* window) {
+    const TitleShaderSet& title = TitleShaders();
+    if (!title.error.empty()) {
+      error = title.error;
+      return false;
     }
+    api = gpu->CreateInterface();
+    if (api) device = api->createDevice();
+    error = device ? gpu->Attach(device.get(), DebugLog()) : std::string("no usable graphics card");
+    if (!error.empty()) return false;
+    vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + kDynamicVertBytes, RenderBufferFlag::STORAGE));
+    vbufSize = size_t(kStaticArenaBytes) + kDynamicVertBytes;
     queue = device->createCommandQueue(RenderCommandListType::DIRECT);
     fence = device->createCommandFence();
-    swap = queue->createSwapChain(RenderSwapChainDesc(hwnd, kSwapFormat, kBufferCount));
+    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, kBufferCount));
     swap->resize();
     list = queue->createCommandList();
     list2 = queue->createCommandList();
@@ -1514,12 +1367,12 @@ struct Renderer final {
     sd.maxAnisotropy = 16;
     sampler = device->createSampler(sd);
 
-    // Layout: set 0 = textures and samplers; root CBVs b0 / b1 = constants of the draw, root SRV t8 = guest vertices
+    // Layout: set 0 = textures and samplers; in space1 (shaders/r3_gpu.hlsli) root CBVs b0 / b1 = constants of the draw, root SRV t8 = guest vertices
     // (ByteAddressBuffer). No input layout: the shaders fetch the vertices themselves.
-    RenderDescriptorSetDesc setDesc(ranges, 2);
-    RenderRootDescriptorDesc roots[3] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
-                                         RenderRootDescriptorDesc(8, 0, RenderRootDescriptorType::SHADER_RESOURCE),
-                                         RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::CONSTANT_BUFFER)};
+    RenderDescriptorSetDesc setDesc(ranges, 8);
+    RenderRootDescriptorDesc roots[3] = {RenderRootDescriptorDesc(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                         RenderRootDescriptorDesc(8, 1, RenderRootDescriptorType::SHADER_RESOURCE),
+                                         RenderRootDescriptorDesc(1, 1, RenderRootDescriptorType::CONSTANT_BUFFER)};
     RenderPipelineLayoutDesc layoutDesc;
     layoutDesc.descriptorSetDescs = &setDesc;
     layoutDesc.descriptorSetDescsCount = 1;
@@ -1527,30 +1380,28 @@ struct Renderer final {
     layoutDesc.rootDescriptorDescsCount = 3;
     layout = device->createPipelineLayout(layoutDesc);
 
-    vs.push_back(device->createShader(r3vsFallbackBlobDXIL, sizeof(r3vsFallbackBlobDXIL), "R3VSMain", RenderShaderFormat::DXIL));
-    for (const GameShader& g : kGameVs)
-      vs.push_back(g.blob ? device->createShader(g.blob, g.blobSize, "R3VSMain", RenderShaderFormat::DXIL) : nullptr);
-    ps.push_back(device->createShader(r3psGenericBlobDXIL, sizeof(r3psGenericBlobDXIL), "PSMain", RenderShaderFormat::DXIL));
-    for (const GameShader& g : kGamePs)
-      ps.push_back(g.blob ? device->createShader(g.blob, g.blobSize, "R3PSMain", RenderShaderFormat::DXIL) : nullptr);
+    vs.push_back(Shader(R3_SHADER(r3vsFallback), "R3VSMain"));
+    for (const TitleShader& g : title.vs) vs.push_back(Shader(g.code, "R3VSMain"));
+    ps.push_back(Shader(R3_SHADER(r3psGeneric), "PSMain"));
+    for (const TitleShader& g : title.ps) ps.push_back(Shader(g.code, "R3PSMain"));
     // Bink movie: right after the shaders of the title (BinkShader).
-    vs.push_back(device->createShader(r3BinkVsBlobDXIL, sizeof(r3BinkVsBlobDXIL), "R3VSMain", RenderShaderFormat::DXIL));
-    ps.push_back(device->createShader(r3BinkPsBlobDXIL, sizeof(r3BinkPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL));
+    vs.push_back(Shader(R3_SHADER(r3BinkVs), "R3VSMain"));
+    ps.push_back(Shader(R3_SHADER(r3BinkPs), "PSMain"));
     if (!Pipeline(0, 0, 0x00010001, 0x36)) return false;
     Prewarm();
 
     // Final pass: scene -> window through the gamma curve (t0 = scene, b0 = table).
     {
       RenderDescriptorSetDesc presentSet(&sceneRange, 1);
-      RenderRootDescriptorDesc lutRoot(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER);
+      RenderRootDescriptorDesc lutRoot(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER);
       RenderPipelineLayoutDesc ld;
       ld.descriptorSetDescs = &presentSet;
       ld.descriptorSetDescsCount = 1;
       ld.rootDescriptorDescs = &lutRoot;
       ld.rootDescriptorDescsCount = 1;
       presentLayout = device->createPipelineLayout(ld);
-      presentVs = device->createShader(r3PresentVertBlobDXIL, sizeof(r3PresentVertBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
-      presentPs = device->createShader(r3PresentFragBlobDXIL, sizeof(r3PresentFragBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      presentVs = Shader(R3_SHADER(r3PresentVert), "VSMain");
+      presentPs = Shader(R3_SHADER(r3PresentFrag), "PSMain");
       RenderGraphicsPipelineDesc pd;
       pd.pipelineLayout = presentLayout.get();
       pd.vertexShader = presentVs.get();
@@ -1563,8 +1414,8 @@ struct Renderer final {
       presentPipe = device->createGraphicsPipeline(pd);
       if (!Valid(presentPipe, "final pass")) return false;
       // Depth copy for soft particles: the same layout (t0 + b0), RGBA8 target.
-      depthCopyVs = device->createShader(r3DepthCopyVsBlobDXIL, sizeof(r3DepthCopyVsBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
-      depthCopyPs = device->createShader(r3DepthCopyPsBlobDXIL, sizeof(r3DepthCopyPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      depthCopyVs = Shader(R3_SHADER(r3DepthCopyVs), "VSMain");
+      depthCopyPs = Shader(R3_SHADER(r3DepthCopyPs), "PSMain");
       pd.vertexShader = depthCopyVs.get();
       pd.pixelShader = depthCopyPs.get();
       pd.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
@@ -1576,24 +1427,24 @@ struct Renderer final {
 
     // Character shadows: 1024x1024 shadow map (depth) and the pass that applies it to the scene.
     {
-      shadowDepth = device->createTexture(RenderTextureDesc::DepthTarget(kShadowSize, kShadowSize, RenderFormat::R32_TYPELESS));
+      shadowDepth = device->createTexture(RenderTextureDesc::DepthTarget(kShadowSize, kShadowSize, gpu->ShadowMapFormat()));
       shadowDsv = shadowDepth->createTextureView(RenderTextureViewDesc::Texture2D(kDepthFormat));
-      shadowSrv = shadowDepth->createTextureView(RenderTextureViewDesc::Texture2D(RenderFormat::R32_FLOAT));
+      shadowSrv = shadowDepth->createTextureView(RenderTextureViewDesc::Texture2D(gpu->ShadowReadFormat()));
       RenderFramebufferDesc fd;
       fd.depthAttachment = shadowDepth.get();
       fd.depthAttachmentView = shadowDsv.get();
       shadowFb = device->createFramebuffer(fd);
 
-      RenderDescriptorSetDesc applySetDesc(&applyRange, 1);
-      RenderRootDescriptorDesc roots2[2] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
-                                            RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::CONSTANT_BUFFER)};
+      RenderDescriptorSetDesc applySetDesc(applyRanges, 3);
+      RenderRootDescriptorDesc roots2[2] = {RenderRootDescriptorDesc(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                            RenderRootDescriptorDesc(1, 1, RenderRootDescriptorType::CONSTANT_BUFFER)};
       RenderPipelineLayoutDesc ld;
       ld.descriptorSetDescs = &applySetDesc;
       ld.descriptorSetDescsCount = 1;
       ld.rootDescriptorDescs = roots2;
       ld.rootDescriptorDescsCount = 2;
       applyLayout = device->createPipelineLayout(ld);
-      applyPs = device->createShader(r3ShadowApplyBlobDXIL, sizeof(r3ShadowApplyBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      applyPs = Shader(title.shadowApply, "PSMain");
       RenderBlendDesc bd;  // result x scene color (the title multiplies a copy of the scene in the shader)
       bd.blendEnabled = true;
       bd.srcBlend = RenderBlend::DEST_COLOR;
@@ -1626,26 +1477,18 @@ struct Renderer final {
 
     // SMAA: layout, shaders, pipelines, samplers (linear and nearest, clamp).
     {
-      RenderDescriptorSetDesc sd2(smaaRanges, 2);
-      RenderRootDescriptorDesc root(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER);
+      RenderDescriptorSetDesc sd2(smaaRanges, 5);
+      RenderRootDescriptorDesc root(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER);
       RenderPipelineLayoutDesc ld;
       ld.descriptorSetDescs = &sd2;
       ld.descriptorSetDescsCount = 1;
       ld.rootDescriptorDescs = &root;
       ld.rootDescriptorDescsCount = 1;
       smaaLayout = device->createPipelineLayout(ld);
-      struct Blob {
-        const void* data;
-        size_t size;
-        const char* entry;
-      } blobs[6] = {{r3SmaaEdgeVsBlobDXIL, sizeof(r3SmaaEdgeVsBlobDXIL), "EdgeVS"},
-                    {r3SmaaEdgePsBlobDXIL, sizeof(r3SmaaEdgePsBlobDXIL), "EdgePS"},
-                    {r3SmaaWeightVsBlobDXIL, sizeof(r3SmaaWeightVsBlobDXIL), "WeightVS"},
-                    {r3SmaaWeightPsBlobDXIL, sizeof(r3SmaaWeightPsBlobDXIL), "WeightPS"},
-                    {r3SmaaBlendVsBlobDXIL, sizeof(r3SmaaBlendVsBlobDXIL), "BlendVS"},
-                    {r3SmaaBlendPsBlobDXIL, sizeof(r3SmaaBlendPsBlobDXIL), "BlendPS"}};
-      for (int i = 0; i < 6; ++i)
-        smaaShaders[i] = device->createShader(blobs[i].data, blobs[i].size, blobs[i].entry, RenderShaderFormat::DXIL);
+      const std::pair<ShaderCode, const char*> smaa[6] = {
+          {R3_SHADER(r3SmaaEdgeVs), "EdgeVS"},     {R3_SHADER(r3SmaaEdgePs), "EdgePS"},   {R3_SHADER(r3SmaaWeightVs), "WeightVS"},
+          {R3_SHADER(r3SmaaWeightPs), "WeightPS"}, {R3_SHADER(r3SmaaBlendVs), "BlendVS"}, {R3_SHADER(r3SmaaBlendPs), "BlendPS"}};
+      for (int i = 0; i < 6; ++i) smaaShaders[i] = Shader(smaa[i].first, smaa[i].second);
       auto pipe = [&](int vs, RenderFormat fmt, const char* what) {
         RenderGraphicsPipelineDesc pd;
         pd.pipelineLayout = smaaLayout.get();
@@ -1663,7 +1506,7 @@ struct Renderer final {
       smaaEdgePipe = pipe(0, RenderFormat::R8G8B8A8_UNORM, "SMAA edges");
       smaaWeightPipe = pipe(2, RenderFormat::R8G8B8A8_UNORM, "SMAA weights");
       smaaBlendPipe = pipe(4, kSwapFormat, "SMAA blend");
-      redPs = device->createShader(r3RedPsBlobDXIL, sizeof(r3RedPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      redPs = Shader(title.red, "PSMain");
       {
         RenderGraphicsPipelineDesc pd;
         pd.pipelineLayout = smaaLayout.get();
@@ -1675,25 +1518,21 @@ struct Renderer final {
         pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
         pd.cullMode = RenderCullMode::NONE;
         redPipe = device->createGraphicsPipeline(pd);
-        Valid(redPipe, "korekcja czerwieni");
+        Valid(redPipe, "red correction");
       }
-#define R3_FG_BLOB(n) {r3Fg##n##BlobDXIL, sizeof(r3Fg##n##BlobDXIL)}
-      const FrameGen::Blob fgPs[FrameGen::kPassCount] = {R3_FG_BLOB(LumaPs), R3_FG_BLOB(DownPs), R3_FG_BLOB(CutPs),
-                                                         R3_FG_BLOB(CutSumPs), R3_FG_BLOB(MatchPs), R3_FG_BLOB(SmoothPs),
-                                                         R3_FG_BLOB(SynthPs)};
-      if (!fg.Init(device.get(), R3_FG_BLOB(FullVs), fgPs, kSwapFormat, RenderShaderFormat::DXIL))
+      const ShaderCode fgPs[FrameGen::kPassCount] = {R3_SHADER(r3FgLumaPs), R3_SHADER(r3FgDownPs), R3_SHADER(r3FgCutPs),
+                                                         R3_SHADER(r3FgCutSumPs), R3_SHADER(r3FgMatchPs), R3_SHADER(r3FgSmoothPs),
+                                                         R3_SHADER(r3FgSynthPs)};
+      if (!fg.Init(device.get(), R3_SHADER(r3FgFullVs), fgPs, kSwapFormat, gpu->ShaderFormat()))
         if (FILE* f = DebugLog()) std::fprintf(f, "frame generation not available (pipeline)\n"), std::fflush(f);
-#undef R3_FG_BLOB
-#define R3_AO_BLOB(n) {r3Gtao##n##BlobDXIL, sizeof(r3Gtao##n##BlobDXIL)}
       ao.Setup(device.get(),
-               {{R3_AO_BLOB(DepthCs), R3_AO_BLOB(MainMediumCs), R3_AO_BLOB(MainHighCs), R3_AO_BLOB(MainUltraCs),
-                 R3_AO_BLOB(Blur0Cs), R3_AO_BLOB(Blur1Cs), R3_AO_BLOB(Blur2Cs), R3_AO_BLOB(Blur3Cs)},
-                R3_AO_BLOB(ApplyVs),
-                R3_AO_BLOB(ApplyPs)},
-               kSwapFormat, RenderShaderFormat::DXIL, ValidPipeline);
-#undef R3_AO_BLOB
-      baked.Setup(device.get(), {r3BakedAoVsBlobDXIL, sizeof(r3BakedAoVsBlobDXIL)}, {r3BakedAoPsBlobDXIL, sizeof(r3BakedAoPsBlobDXIL)},
-                  kSwapFormat, RenderShaderFormat::DXIL, ValidPipeline,
+               {{R3_SHADER(r3GtaoDepthCs), R3_SHADER(r3GtaoMainMediumCs), R3_SHADER(r3GtaoMainHighCs), R3_SHADER(r3GtaoMainUltraCs),
+                 R3_SHADER(r3GtaoBlur0Cs), R3_SHADER(r3GtaoBlur1Cs), R3_SHADER(r3GtaoBlur2Cs), R3_SHADER(r3GtaoBlur3Cs)},
+                R3_SHADER(r3GtaoApplyVs),
+                R3_SHADER(r3GtaoApplyPs)},
+               kSwapFormat, gpu->ShaderFormat(), gpu.get());
+      baked.Setup(device.get(), R3_SHADER(r3BakedAoVs), R3_SHADER(r3BakedAoPs),
+                  kSwapFormat, gpu->ShaderFormat(), gpu.get(),
                   [](const char* text) {
                     if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text), std::fflush(f);
                   },
@@ -1790,7 +1629,7 @@ struct Renderer final {
     p[0] = ox; p[1] = oy; p[2] = 1.0f / vw; p[3] = 1.0f / vh;
     p[4] = float(nw); p[5] = float(nh); p[6] = p[7] = 0.0f;
     applyBuf->unmap();
-    frameSets.push_back(device->createDescriptorSet(RenderDescriptorSetDesc(&applyRange, 1)));
+    frameSets.push_back(device->createDescriptorSet(RenderDescriptorSetDesc(applyRanges, 3)));
     RenderDescriptorSet* applySet = frameSets.back().get();
     applySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
     applySet->setTexture(1, shadowDepth.get(), RenderTextureLayout::SHADER_READ, shadowSrv.get());
@@ -1850,7 +1689,7 @@ struct Renderer final {
     PresentPass(tex, image, swap->getWidth(), swap->getHeight(), realSet.get());
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
     list->end();
-    if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) return false;
+    if (gpu->ListError(list.get())) return false;
     while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
     const RenderCommandList* cmd = list.get();
     RenderCommandSemaphore* wait = acquire.get();
@@ -1875,6 +1714,7 @@ struct Renderer final {
       if (!g_shotPath.empty()) generate = false;
     }
     if (swap->isVsyncEnabled() != vsyncNow) swap->setVsyncEnabled(vsyncNow);
+    if (UseVulkan() && swap->needsResize()) g_resized = true;  // another V-Sync mode needs a new swap chain
     if (g_resized.exchange(false)) {
       framebuffers.clear();
       if (!swap->resize()) {  // e.g. the window is closing: try again at the next draw
@@ -1927,7 +1767,10 @@ struct Renderer final {
     }
 
     uint32_t image = 0;
-    if (!swap->acquireTexture(acquire.get(), &image)) return false;
+    if (!swap->acquireTexture(acquire.get(), &image)) {
+      if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
+      return false;
+    }
     frameSets.clear();  // the GPU has finished the previous frame
     frameTextures.clear();
     frameFbs.clear();
@@ -2260,7 +2103,7 @@ struct Renderer final {
       // Frame generation: scene and intermediate frame go in a list of their own that does not use the back buffer. A
       // list that uses it waits on the GPU until the screen releases it, and its time looked like an overloaded card.
       list->end();
-      if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
+      if (gpu->ListError(list.get())) {
         realPending = false;
         g_frameGen = false;
         if (anyAo) g_ao = 0;
@@ -2276,7 +2119,7 @@ struct Renderer final {
       // scene goes in a separate list and runs during that time, and only the final pass is left afterwards. Together
       // they did not always fit into 7 ms (144 Hz), which cost a few frames per second.
       list->end();
-      if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
+      if (gpu->ListError(list.get())) {
         if (anyApply) g_shadowsOn = false;
         if (anyAo) g_ao = 0;
         return false;
@@ -2292,7 +2135,7 @@ struct Renderer final {
       std::lock_guard<std::mutex> l(g_mu);
       shot.swap(g_shotPath);
     }
-    const uint32_t rowPixels = (w + 63) & ~63u;  // D3D12: rows are aligned to 256 bytes
+    const uint32_t rowPixels = (w + 63) & ~63u;  // rows are aligned to 256 bytes (Direct3D 12)
     if (!shot.empty()) {
       readback = device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(rowPixels) * 4 * h));
       list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(tex, RenderTextureLayout::COPY_SOURCE));
@@ -2304,7 +2147,7 @@ struct Renderer final {
 
     // Executing a list with an invalid call (Close != S_OK) loses the device. It is dropped and logged, and the
     // shadows, the most complex pass, are turned off.
-    if (const HRESULT hr = static_cast<D3D12CommandList*>(list.get())->lastCloseResult; FAILED(hr)) {
+    if (const long hr = gpu->ListError(list.get())) {
       if (FILE* f = DebugLog()) {
         std::fprintf(f, "COMMAND LIST REJECTED (Close = 0x%08lX), shadows in this frame: %s; shadows turned off\n",
                      static_cast<unsigned long>(hr), anyApply ? "yes" : "no");
@@ -2331,10 +2174,10 @@ struct Renderer final {
     if (cpuMs + gpuMs > 20.0 && slowLogs < 400) {
       if (FILE* f = DebugLog()) {
         ++slowLogs;
-        SYSTEMTIME st;
-        GetLocalTime(&st);
+        int hour, minute, second, ms;
+        platform::LocalTime(hour, minute, second, ms);
         std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms, of which decoding %.1f ms, largest %ux%u), GPU and screen %.1f ms\n",
-                     st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, cpuMs, g_cost.pipes, g_cost.pipeMs, g_cost.uploads,
+                     hour, minute, second, ms, cpuMs, g_cost.pipes, g_cost.pipeMs, g_cost.uploads,
                      g_cost.uploadMs, g_cost.decodeMs, g_cost.largestW, g_cost.largestH, gpuMs);
         std::fflush(f);
       }
@@ -2365,7 +2208,6 @@ struct FgPacer {
   int streak = 0, late = 0, cooldown = 0;
   double refresh = 60.0;
   Clock::time_point refreshAt{};
-  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
   // for the log
   int mids = 0, reals = 0, plain = 0, lateSum = 0;
   double midMs = 0, gapMs = 0, gapWorst = 0, work = 0;
@@ -2395,31 +2237,10 @@ struct FgPacer {
     return on && streak >= kSteady && !cooldown;
   }
 
-  void WaitUntil(Clock::time_point due) const {
-    for (;;) {
-      const double ms = Ms(due - Clock::now());
-      if (ms <= 0) return;
-      if (ms > 0.7 && timer) {
-        LARGE_INTEGER li;
-        li.QuadPart = -LONGLONG((ms - 0.5) * 10000.0);
-        SetWaitableTimer(timer, &li, 0, nullptr, nullptr, FALSE);
-        WaitForSingleObject(timer, DWORD(ms) + 2);
-      } else {
-        YieldProcessor();
-      }
-    }
-  }
-
-  void Refresh(HWND hwnd) {
+  void Refresh(void* window) {
     if (Clock::now() - refreshAt < std::chrono::seconds(2)) return;
     refreshAt = Clock::now();
-    MONITORINFOEXW mi{};
-    mi.cbSize = sizeof(mi);
-    DEVMODEW dm{};
-    dm.dmSize = sizeof(dm);
-    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
-        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
-      refresh = double(dm.dmDisplayFrequency);
+    if (const double hz = platform::RefreshRate(window); hz > 1) refresh = hz;
   }
 
   // V-Sync would slow the game down if the screen cannot show two pictures per game frame.
@@ -2485,44 +2306,42 @@ struct FgPacer {
   }
 };
 
-void ThreadMain(HWND hwnd) {
-  RECT lastRect{};
-  GetClientRect(hwnd, &lastRect);
+void ThreadMain(void* window) {
+  int lastW = 0, lastH = 0;
+  platform::WindowSize(window, lastW, lastH);
 
   Renderer& r = *new Renderer;  // never destroyed: its threads live until the end of the process
-  const bool ok = r.Init(hwnd);
+  const bool ok = r.Init(window);
   {
     std::lock_guard<std::mutex> l(g_mu);
     g_started = true;
   }
   g_cv.notify_all();
   if (!ok) {
-    MessageBoxW(hwnd, L"The native renderer could not start (Direct3D 12). Choose the renderer \"Emulated\" in PC Settings.",
-                L"Rayman 3 HD", MB_OK | MB_ICONERROR);
+    const std::string text = std::string("The native renderer could not start (") + r.gpu->Name() +
+                             (r.error.empty() ? "" : ": " + r.error) + "). Choose the renderer \"Emulated\" in PC Settings.";
+    if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text.c_str()), std::fflush(f);
+    platform::ErrorBox(window, text.c_str());
     return;
   }
 
   Frame frame;
   FgPacer pacer;
   for (;;) {
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&msg);
-      DispatchMessageW(&msg);
-    }
+    platform::PumpMessages();
     // The window belongs to the UI thread of the runtime, so its size and the keys are polled here.
-    // On exit the runtime destroys the window. Nothing may be drawn after that (resizing the swap chain of a destroyed
-    // window throws in D3D12SwapChain::resize), so this thread only waits for the end of the process.
-    if (!IsWindow(hwnd)) {
+    // On exit the runtime destroys the window. Nothing may be drawn after that, so this thread only waits for the end of
+    // the process.
+    int width = 0, height = 0;
+    if (!platform::WindowSize(window, width, height)) {
       for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    if (rc.right != lastRect.right || rc.bottom != lastRect.bottom) {
-      lastRect = rc;
+    if (width != lastW || height != lastH) {
+      lastW = width;
+      lastH = height;
       g_resized = true;
     }
-    PollGameWindowKeys(hwnd);
+    PollGameWindowKeys();
     bool fresh = false;
     {
       std::unique_lock<std::mutex> l(g_mu);
@@ -2548,7 +2367,7 @@ void ThreadMain(HWND hwnd) {
       const bool fgOn = g_frameGen && r.fg.Ok();
       bool generate = false, broken = false;
       if (fresh) generate = pacer.Arrive(frame.submitted, fgOn, &broken);
-      if (fgOn) pacer.Refresh(hwnd);
+      if (fgOn) pacer.Refresh(window);
       if (fresh && !generate) ReleaseGame(frame.seq);
       if (broken || !fgOn) r.fg.Reset();
       r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());
@@ -2559,7 +2378,7 @@ void ThreadMain(HWND hwnd) {
         const auto mid = std::chrono::steady_clock::now();
         const auto half = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double, std::milli>(pacer.ema * 0.5));
-        if (!(r.vsyncNow && pacer.Locked())) pacer.WaitUntil(mid + half);
+        if (!(r.vsyncNow && pacer.Locked())) platform::WaitUntil(mid + half);
         r.PresentReal();
         pacer.Latency(frame.started);
         pacer.Done(frame.submitted, mid, std::chrono::steady_clock::now(), r.workMs);
@@ -2588,14 +2407,13 @@ void ThreadMain(HWND hwnd) {
 
 }  // namespace
 
-uint32_t BinkShader(bool pixel) { return 1 + (pixel ? kPsCount : kVsCount); }
+uint32_t BinkShader(bool pixel) { return 1 + uint32_t(pixel ? TitleShaders().ps.size() : TitleShaders().vs.size()); }
 
 ShaderId IdentifyShader(bool pixel, const uint8_t* ucode, size_t size) {
-  const GameShader* tab = pixel ? kGamePs : kGameVs;
-  const uint32_t count = pixel ? kPsCount : kVsCount;
+  const std::vector<TitleShader>& tab = pixel ? TitleShaders().ps : TitleShaders().vs;
   int best = -1;
-  for (uint32_t i = 0; i < count; ++i) {
-    const GameShader& g = tab[i];
+  for (size_t i = 0; i < tab.size(); ++i) {
+    const TitleShader& g = tab[i];
     if (g.ucodeSize > size || std::memcmp(ucode, g.ucode, g.ucodeSize) != 0) continue;
     if (best < 0 || g.ucodeSize > tab[best].ucodeSize) best = int(i);  // the longest match
   }
@@ -2604,18 +2422,18 @@ ShaderId IdentifyShader(bool pixel, const uint8_t* ucode, size_t size) {
 
 const char* ShaderName(bool pixel, int index) {
   if (index <= 0) return "(substitute)";
-  return pixel ? kGamePs[index - 1].name : kGameVs[index - 1].name;
+  return (pixel ? TitleShaders().ps : TitleShaders().vs)[index - 1].name;
 }
 
 float SceneScale() { return g_sceneScaleY.load(); }
 
 bool ShaderPorted(bool pixel, int index) {
   if (index <= 0) return false;
-  return (pixel ? kGamePs[index - 1].blob : kGameVs[index - 1].blob) != nullptr;
+  return (pixel ? TitleShaders().ps : TitleShaders().vs)[index - 1].code.data != nullptr;
 }
 
 void Start(void* gameWindow) {
-  std::call_once(g_once, [gameWindow] { std::thread(ThreadMain, static_cast<HWND>(gameWindow)).detach(); });
+  std::call_once(g_once, [gameWindow] { std::thread(ThreadMain, gameWindow).detach(); });
 }
 
 void SetGammaRamp(bool pwl, const uint16_t* v) {

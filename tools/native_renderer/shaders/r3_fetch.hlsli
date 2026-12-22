@@ -2,7 +2,7 @@
 // dwords to little-endian, so in the 16-bit and 8-bit formats the first component is in the upper bits of the dword.
 #pragma once
 
-ByteAddressBuffer r3Verts : register(t8);  // root SRV; t0-t3 are the textures of the title
+ByteAddressBuffer r3Verts : register(t8, space1);  // root SRV; t0-t3 are the textures of the title
 
 int R3Hi16(uint v) { return int(v) >> 16; }
 int R3Lo16(uint v) { return int(v << 16) >> 16; }

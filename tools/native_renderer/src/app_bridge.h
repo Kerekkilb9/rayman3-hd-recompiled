@@ -36,7 +36,18 @@ void Shutdown();  // OnShutdown, before the window and the overlays are destroye
 
 // --- hooks and renderer (any thread) ---
 extern bool g_plumeOn;
-void* GameWindow();  // HWND
+void* GameWindow();  // HWND on Windows; on Linux only a mark that the window exists
+// Linux: the window for the swap chain, its size in pixels (false = the window was destroyed) and the keys held down.
+struct LinuxWindow {
+  void* xcbConnection = nullptr;  // xcb_connection_t*
+  uint32_t xcbWindow = 0;
+  void* waylandDisplay = nullptr;  // wl_display*
+  void* waylandSurface = nullptr;  // wl_surface*
+};
+LinuxWindow NativeWindow();
+bool WindowPixels(uint32_t& width, uint32_t& height);
+float RefreshRate();  // Hz, 0 = unknown
+bool KeyHeld(int key);  // virtual key code of Ctrl, F9 or a letter
 std::filesystem::path GameFolder();  // the extracted game
 // R3HD_NATIVE_DEBUG=1: shortcuts (Ctrl + letter), F9 capture and performance log.
 bool DebugMode();

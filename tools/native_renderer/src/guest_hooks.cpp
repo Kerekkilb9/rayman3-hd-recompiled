@@ -7,8 +7,6 @@
 //
 // Offsets in the device structure and the function addresses were found in this executable (5841123F).
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -32,8 +30,10 @@
 #include "app_bridge.h"
 #include "guest_access.h"
 #include "level_geometry.h"
+#include "platform.h"
 #include "renderer.h"
 #include "texture_decode.h"
+#include "title_shaders.h"
 
 // --- Capture of one frame (R3HD_NATIVE_DEBUG=1, then F9) ---------------------------------------------
 // Writes the next frame to r3capture/frame_N/. The files contain data of the game: keep them private.
@@ -43,6 +43,8 @@
 //   obj_XXXXXXXX.hdr   headers of the objects in use (buffers, declarations, shaders, textures), 256 bytes
 //   obj_XXXXXXXX_YYYYYYYY.data  contents of a buffer at guest address YYYYYYYY
 //   tex_*.rgba         decoded textures of samplers 0-3
+
+namespace platform = r3plume::platform;
 
 namespace {
 constexpr unsigned kDevSize = 16384;
@@ -89,7 +91,7 @@ void SwapCopy(void* dst, const void* src, size_t bytes) {
   for (size_t i = 0; i + 4 <= bytes; i += 4) {
     uint32_t v;
     std::memcpy(&v, s + i, 4);
-    v = _byteswap_ulong(v);
+    v = __builtin_bswap32(v);
     std::memcpy(d + i, &v, 4);
   }
 }
@@ -112,7 +114,7 @@ unsigned Be32(const unsigned char* p) {
 }
 
 void Save(const std::filesystem::path& p, const void* d, size_t n) {
-  if (FILE* f = _wfopen(p.c_str(), L"wb")) {
+  if (FILE* f = platform::Open(p, "wb")) {
     std::fwrite(d, 1, n, f);
     std::fclose(f);
   }
@@ -211,11 +213,11 @@ void CaptureOnPresent() {
     g_index = nullptr;
     REXLOG_INFO("R3PLUME capture: {} draws written to {}", g_draw, g_dir.string());
   }
-  bool down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+  bool down = platform::KeyHeld(0x78);  // F9
   if (down && !g_keyDown) {
     g_dir = std::filesystem::path("r3capture") / ("frame_" + std::to_string(++g_shot));
     std::filesystem::create_directories(g_dir);
-    g_index = _wfopen((g_dir / "draws.txt").c_str(), L"w");
+    g_index = platform::Open(g_dir / "draws.txt", "w");
     if (g_index) {
       g_capturing = true;
       g_draw = 0;
@@ -873,8 +875,8 @@ constexpr int kFixLitUv = 4, kFixLayers = 8;  // bits in r3Misc.y (FIXES in port
 int ShaderFixes(int vs, int ps) {
   if (!g_fixLitUv && !g_fixLayers) return 0;
   const char* v = r3plume::ShaderName(false, vs);
-  if (g_fixLitUv && !_stricmp(v, "1t_d_lighting.vsh")) return kFixLitUv;
-  if (g_fixLayers && !_stricmp(v, "2T_D_SPPT.vsh") && !_stricmp(r3plume::ShaderName(true, ps), "TVT_TVT.psh")) return kFixLayers;
+  if (g_fixLitUv && r3plume::SameName(v, "1t_d_lighting.vsh")) return kFixLitUv;
+  if (g_fixLayers && r3plume::SameName(v, "2T_D_SPPT.vsh") && r3plume::SameName(r3plume::ShaderName(true, ps), "TVT_TVT.psh")) return kFixLayers;
   return 0;
 }
 
@@ -887,7 +889,7 @@ void AspectOnPresent() {
   g_aspectY = y;
 }
 bool IsUi2d(int vs, int ps) {
-  return !_stricmp(r3plume::ShaderName(false, vs), "2T_2D.vsh") && !_stricmp(r3plume::ShaderName(true, ps), "C_NOOV.psh");
+  return r3plume::SameName(r3plume::ShaderName(false, vs), "2T_2D.vsh") && r3plume::SameName(r3plume::ShaderName(true, ps), "C_NOOV.psh");
 }
 
 const char* LevelName() {  // level name (0x82C06221)

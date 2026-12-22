@@ -15,24 +15,21 @@
 #include <unordered_map>
 #include <vector>
 
+#include "gpu_backend.h"
 #include "level_geometry.h"
 #include "occlusion_bake.h"
 #include "plume_render_interface.h"
 #include "renderer.h"
+#include "title_shaders.h"
 
 namespace r3plume {
 
 class BakedOcclusion {
  public:
-  struct Blob {
-    const void* data;
-    size_t size;
-  };
-  using ValidFn = bool (*)(const plume::RenderPipeline*);
   using LogFn = void (*)(const char* text);
 
-  void Setup(plume::RenderDevice* device, Blob vs, Blob ps, plume::RenderFormat colorFormat,
-             plume::RenderShaderFormat shaderFormat, ValidFn valid, LogFn log, std::filesystem::path game,
+  void Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, plume::RenderFormat colorFormat,
+             plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu, LogFn log, std::filesystem::path game,
              std::filesystem::path cache);
 
   // Once per drawn frame, on or off: frees what the last frames may still have used.
@@ -93,10 +90,10 @@ class BakedOcclusion {
   Consts Constants(const std::array<double, 16>& vp, const double (&r)[9], uint32_t w, uint32_t h, const View& view, float strength) const;
 
   plume::RenderDevice* device_ = nullptr;
-  Blob vsBlob_{}, psBlob_{};
+  ShaderCode vsBlob_{}, psBlob_{};
   plume::RenderFormat colorFormat_ = plume::RenderFormat::UNKNOWN;
   plume::RenderShaderFormat shaderFormat_ = plume::RenderShaderFormat::UNKNOWN;
-  ValidFn valid_ = nullptr;
+  const GpuBackend* gpu_ = nullptr;
   LogFn log_ = nullptr;
   std::filesystem::path game_, cache_;
 

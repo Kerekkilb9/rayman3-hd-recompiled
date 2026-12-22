@@ -4,7 +4,7 @@
 Texture2D<float4> gTexture : register(t0);
 SamplerState gSampler : register(s4);
 
-cbuffer R3Draw : register(b0) {
+cbuffer R3Draw : register(b0, space1) {
     R3_HEADER
 };
 

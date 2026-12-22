@@ -55,3 +55,9 @@ target_include_directories(r3hd PRIVATE "${R3HD_TREE}" "${R3HD_TREE}/src" "${R3H
                            "${R3HD_SDK_SOURCE}/thirdparty/inja/third_party/include")
 target_link_libraries(r3hd PRIVATE r3hd_recomp rex::runtime)
 rexglue_configure_target(r3hd GPU_PLUGINS xenos)
+
+# The native renderer (docs/development/NATIVE_RENDERER.md) and the hooks of r3hd_app.h for it.
+option(R3HD_NATIVE_RENDERER "Build the native renderer (Vulkan) beside the emulated one" OFF)
+if(R3HD_NATIVE_RENDERER)
+  include("${R3HD_REPO}/tools/native_renderer/native_renderer.cmake")
+endif()

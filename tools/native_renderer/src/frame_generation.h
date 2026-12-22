@@ -9,19 +9,16 @@
 #include <memory>
 
 #include "plume_render_interface.h"
+#include "title_shaders.h"
 
 namespace r3plume {
 
 class FrameGen {
  public:
-  struct Blob {
-    const void* data;
-    size_t size;
-  };
   enum Pass { kLuma, kDown, kCut, kCutSum, kMatch, kSmooth, kSynth, kPassCount };
 
   // vs = FullVS, ps[kPassCount] in the order of Pass.
-  bool Init(plume::RenderDevice* dev, Blob vs, const Blob (&ps)[kPassCount], plume::RenderFormat colorFormat,
+  bool Init(plume::RenderDevice* dev, ShaderCode vs, const ShaderCode (&ps)[kPassCount], plume::RenderFormat colorFormat,
             plume::RenderShaderFormat shaderFormat) {
     using namespace plume;
     device_ = dev;

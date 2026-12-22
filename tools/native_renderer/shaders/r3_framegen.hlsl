@@ -10,6 +10,8 @@
 //   MatchPS    t0 = RG, t1 = vectors of the lower level -> motion vector (texels of t0)
 //   SmoothPS   t0 = vectors                            -> 3x3 median
 //   SynthPS    t0, t1 = frames, t2, t3 = vectors forward / backward, t4 = CutSum -> intermediate picture
+#include "shaders/r3_gpu.hlsli"
+
 Texture2D<float4> t0_ : register(t0);
 Texture2D<float4> t1_ : register(t1);
 Texture2D<float4> t2_ : register(t2);
@@ -24,11 +26,7 @@ struct R3FgConsts {
     // LumaPS: 1 = reduce by 4; SynthPS: frame pixels per vector unit
     float4 par;
 };
-#ifdef __spirv__
-[[vk::push_constant]] ConstantBuffer<R3FgConsts> r3c;
-#else
-ConstantBuffer<R3FgConsts> r3c : register(b0);
-#endif
+R3_PUSH_CONSTANTS(R3FgConsts, r3c);
 #define dstSize r3c.dstSize
 #define srcSize r3c.srcSize
 #define par r3c.par

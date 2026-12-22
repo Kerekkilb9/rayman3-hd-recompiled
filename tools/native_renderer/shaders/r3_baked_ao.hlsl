@@ -6,16 +6,27 @@ Texture2D<uint2> r3Table : register(t1);  // hash table: key of a brick -> its p
 Texture3D<float4> r3Atlas : register(t2);  // bricks of 8 x 8 x 16: directions +x +y +z, then -x -y -z
 SamplerState r3Linear : register(s3);  // linear, clamp
 
-cbuffer R3Baked : register(b0) {  // BakedOcclusion::Consts
-    float4 r3RayX;  // xyz: world direction per unit of ndc x and view depth
-    float4 r3RayY;
-    float4 r3RayZ;
-    float4 r3Eye;  // xyz: camera in the world
-    float4 r3Rect;  // pixel -> ndc: xy * pixel + zw
-    float4 r3DepthFog;  // view depth = x / (depth - y); z, w: end of the fog, 1 / its length (0 = no fog)
-    float4 r3Atlas1;  // xyz: 1 / size of the atlas in texels, w: exponent
-    uint4 r3Size;  // x: entries of the table - 1, yz: size of the scene
+#include "shaders/r3_gpu.hlsli"
+
+struct R3BakedConsts {  // BakedOcclusion::Consts
+    float4 rayX;  // xyz: world direction per unit of ndc x and view depth
+    float4 rayY;
+    float4 rayZ;
+    float4 eye;  // xyz: camera in the world
+    float4 rect;  // pixel -> ndc: xy * pixel + zw
+    float4 depthFog;  // view depth = x / (depth - y); z, w: end of the fog, 1 / its length (0 = no fog)
+    float4 atlas1;  // xyz: 1 / size of the atlas in texels, w: exponent
+    uint4 size;  // x: entries of the table - 1, yz: size of the scene
 };
+R3_PUSH_CONSTANTS(R3BakedConsts, r3c);
+#define r3RayX r3c.rayX
+#define r3RayY r3c.rayY
+#define r3RayZ r3c.rayZ
+#define r3Eye r3c.eye
+#define r3Rect r3c.rect
+#define r3DepthFog r3c.depthFog
+#define r3Atlas1 r3c.atlas1
+#define r3Size r3c.size
 
 static const float kVoxel = 0.5;  // kAoVoxel
 static const float kCells = 7;  // kAoCells

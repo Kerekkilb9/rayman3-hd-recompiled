@@ -2,8 +2,8 @@
 // interpolants between vertex and pixel shader.
 //
 // A draw has two blocks, filled by guest_hooks.cpp: root CBV b0 (4352 bytes, below) and root CBV b1 (4096 bytes,
-// c0-c255 of the title's pixel shader). Textures: t0-t3 with samplers s4-s7 (sampler sN of the title -> tN / s(N+4));
-// vertices: r3Verts (t8).
+// c0-c255 of the title's pixel shader), both in space1 (r3_gpu.hlsli). Textures: t0-t3 with samplers s4-s7 (sampler sN of the title -> tN / s(N+4));
+// vertices: r3Verts (t8, space1).
 // Block b0:
 //   c0-c255    constants of the title's vertex shader, as in the registers of the Xenos
 //   c256-c259  r3Slots: 16 attributes (POSITION0, NORMAL0, COLOR0, COLOR1, TEXCOORD0-7, BLENDINDICES0,
@@ -35,6 +35,7 @@
 // -2299). In float32 the rounding of mul(pos, MVP) moved overlays by some 10 LSB (24-bit) against the geometry in the
 // same plane, the LEQUAL test dropped them and the planks flickered. The products float -> double are exact, the sum
 // has 53 bits, and the result is rounded once.
+#ifndef __spirv__
 float4 R3MulMVP(float4 p, float4x4 m) {
     float4 r;
     [unroll] for (int j = 0; j < 4; ++j) {
@@ -46,6 +47,39 @@ float4 R3MulMVP(float4 p, float4x4 m) {
     }
     return r;
 }
+#else
+// The same with pairs of floats (value and rounding error, about 48 bits): many graphics cards with a Vulkan driver, e.g.
+// the integrated ones by Intel, have no doubles. TwoProd is Dekker's product, TwoSum is Knuth's sum.
+float2 R3TwoSum(float a, float b) {
+    precise const float s = a + b;
+    precise const float t = s - a;
+    precise const float e = (a - (s - t)) + (b - t);
+    return float2(s, e);
+}
+float2 R3TwoProd(float a, float b) {
+    precise const float p = a * b;
+    precise const float ca = 4097.0 * a, cb = 4097.0 * b;
+    precise const float ah = ca - (ca - a), bh = cb - (cb - b);
+    precise const float al = a - ah, bl = b - bh;
+    precise const float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return float2(p, e);
+}
+float4 R3MulMVP(float4 p, float4x4 m) {
+    float4 r;
+    [unroll] for (int j = 0; j < 4; ++j) {
+        float2 s = R3TwoProd(p.x, m[0][j]);
+        [unroll] for (int k = 1; k < 4; ++k) {
+            const float2 q = R3TwoProd(p[k], m[k][j]);
+            const float2 t = R3TwoSum(s.x, q.x);
+            precise const float low = s.y + (t.y + q.y);
+            s = float2(t.x, low);
+        }
+        precise const float sum = s.x + s.y;
+        r[j] = sum;
+    }
+    return r;
+}
+#endif
 
 // Texture of the title: hard pixels close up, anisotropic filter in the distance. The title asks for point sampling
 // (mag = min = POINT). Along an axis where a texel is larger than a screen pixel, the coordinate snaps to the texel
