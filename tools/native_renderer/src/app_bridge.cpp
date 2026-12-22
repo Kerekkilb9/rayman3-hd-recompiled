@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -30,6 +31,8 @@ REXCVAR_DEFINE_INT32(plume_anisotropy, 16, "Plume", "Anisotropic filtering, 1 = 
 REXCVAR_DEFINE_BOOL(plume_game_filtering, false, "Plume", "Texture filtering exactly as on the console");
 REXCVAR_DEFINE_BOOL(plume_soft_particles, true, "Plume", "Soft particles");
 REXCVAR_DEFINE_BOOL(plume_shadows, true, "Plume", "Character shadows");
+REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = ultra").range(0, 3);
+REXCVAR_DEFINE_INT32(plume_ao_strength, 100, "Plume", "Ambient occlusion: strength in percent").range(0, 200);
 REXCVAR_DEFINE_BOOL(plume_gamma, true, "Plume", "The game's gamma curve");
 REXCVAR_DEFINE_BOOL(plume_vsync, true, "Plume", "V-Sync");
 REXCVAR_DEFINE_INT32(plume_resolution_scale, 1, "Plume", "3D resolution: 1280x720 times N, 0 = window size").range(0, 8);
@@ -49,7 +52,10 @@ bool DebugMode() {
 namespace {
 
 constexpr const char* kSettings[] = {"plume_aa",      "plume_anisotropy", "plume_game_filtering", "plume_soft_particles",
-                                     "plume_shadows", "plume_gamma",      "plume_vsync",          "plume_resolution_scale"};
+                                     "plume_shadows", "plume_gamma",      "plume_vsync",          "plume_resolution_scale",
+                                     "plume_ao",      "plume_ao_strength"};
+// The settings above that are numbers; the others are switches.
+constexpr const char* kNumbers[] = {"plume_anisotropy", "plume_resolution_scale", "plume_ao", "plume_ao_strength"};
 
 int ParseValue(std::string_view v) {
   if (v == "true") return 1;
@@ -63,6 +69,8 @@ int CurrentValue(std::string_view n) {
   if (n == "plume_game_filtering") return REXCVAR_GET(plume_game_filtering);
   if (n == "plume_soft_particles") return REXCVAR_GET(plume_soft_particles);
   if (n == "plume_shadows") return REXCVAR_GET(plume_shadows);
+  if (n == "plume_ao") return REXCVAR_GET(plume_ao);
+  if (n == "plume_ao_strength") return REXCVAR_GET(plume_ao_strength);
   if (n == "plume_gamma") return REXCVAR_GET(plume_gamma);
   if (n == "plume_vsync") return REXCVAR_GET(plume_vsync);
   return REXCVAR_GET(plume_resolution_scale);
@@ -191,7 +199,7 @@ void Configure(rex::RuntimeConfig& config) {
         name, [](std::string_view n, std::string_view v) { r3plume::SetHostOption(n, ParseValue(v)); });
   }
   // "V-Sync" and "Rendering resolution" of PC Settings are applied by the emulated renderer's own code, so play.ps1
-  // passes them to the native one separately.
+  // passes them to the native one separately. "Ambient Occlusion" exists only here.
   if (const char* v = std::getenv("R3HD_NATIVE_VSYNC"); v && *v) {
     const int on = std::strcmp(v, "off") != 0;
     SetSetting("plume_vsync", on);
@@ -202,6 +210,11 @@ void Configure(rex::RuntimeConfig& config) {
     SetSetting("plume_resolution_scale", scale);
     r3plume::SetHostOption("plume_resolution_scale", scale);
     r3plume::SetHostOption("plume_resolution_1080", !std::strcmp(v, "1.5"));
+  }
+  if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) {
+    const int level = !std::strcmp(v, "medium") ? 1 : !std::strcmp(v, "high") ? 2 : !std::strcmp(v, "ultra") ? 3 : 0;
+    SetSetting("plume_ao", level);
+    r3plume::SetHostOption("plume_ao", level);
   }
   g_plumeOn = true;
   REXLOG_WARN("R3PLUME renderer=plume (native, no GPU emulation)");
@@ -247,7 +260,7 @@ float SurfaceAspectY(uint32_t width, uint32_t height) {
 }
 
 bool SetSetting(const char* name, int value) {
-  const bool number = !std::strcmp(name, "plume_anisotropy") || !std::strcmp(name, "plume_resolution_scale");
+  const bool number = std::any_of(std::begin(kNumbers), std::end(kNumbers), [&](const char* n) { return !std::strcmp(name, n); });
   return rex::cvar::SetFlagByName(name, number ? std::to_string(value) : std::string(value ? "true" : "false"));
 }
 

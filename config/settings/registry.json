@@ -85,6 +85,20 @@
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "Windows only: emulated = the SDK's Xenos GPU emulation (D3D12); native = tools/native_renderer, which draws the title's own draw calls without GPU emulation. A build without it (R3HD_NATIVE_RENDERER unset) logs a warning and stays with emulated"
     },
+    "ambient_occlusion": {
+      "label": "Ambient Occlusion",
+      "help": "Adds soft shadows where surfaces meet: in corners, under characters and between objects. The game itself does not have this effect. Works only with the Native renderer; higher quality costs graphics card time. Applies next launch.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["off", "medium", "high", "ultra"],
+      "value_labels": {"off": "Off", "medium": "Medium", "high": "High", "ultra": "Ultra"},
+      "vanilla": "off",
+      "hdplus": "off",
+      "launcher": "AmbientOcclusion",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "Windows only, tools/native_renderer: XeGTAO (Intel, MIT) on the scene depth before the blended draws; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
+    },
     "render_scale": {
       "label": "Rendering resolution",
       "help": "Auto selects 720p, 1440p, or 2160p to cover the 16:9 game picture on your screen or window, not counting black bars. On a 1080p display, Auto renders at 1440p; you can select 1080p (1.5x) manually, or 720p if performance is poor.",

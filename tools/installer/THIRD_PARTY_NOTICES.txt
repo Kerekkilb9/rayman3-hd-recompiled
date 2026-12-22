@@ -27,6 +27,7 @@ bin\r3hd.exe
   Plume (renderbag/plume 7b112a6), changed         MIT                               external/plume/LICENSE
   D3D12 Memory Allocator (inside Plume)            MIT                               external/plume/contrib/D3D12MemoryAllocator/LICENSE.txt
   SMAA (iryoku/smaa 71c806a)                       MIT                               external/smaa/LICENSE.txt
+  XeGTAO 1.30 (GameTechDev/XeGTAO a5b1686)         MIT                               tools/native_renderer/third_party/xegtao/LICENSE
 
 bin\rexruntime.dll
   ReXGlue SDK (rexglue/rexglue-sdk c94f5eb)        BSD-3-Clause; states portions derived from Xenia  licenses\rexglue-LICENSE.txt

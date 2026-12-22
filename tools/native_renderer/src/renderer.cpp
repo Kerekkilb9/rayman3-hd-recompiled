@@ -8,6 +8,7 @@
 // All of this runs on one thread of its own (ThreadMain). It waits for the GPU after every frame, so upload buffers can
 // be reused without further bookkeeping.
 
+#include "ambient_occlusion.h"
 #include "frame_generation.h"
 #include "renderer.h"
 #include "worker_pool.h"
@@ -58,6 +59,14 @@
 #include "shaders/r3SmaaBlendPs.hlsl.dxil.h"
 #include "shaders/r3RedPs.hlsl.dxil.h"
 #include "shaders/r3FgFullVs.hlsl.dxil.h"
+#include "shaders/r3GtaoApplyPs.hlsl.dxil.h"
+#include "shaders/r3GtaoApplyVs.hlsl.dxil.h"
+#include "shaders/r3GtaoDenoiseCs.hlsl.dxil.h"
+#include "shaders/r3GtaoDenoiseLastCs.hlsl.dxil.h"
+#include "shaders/r3GtaoDepthCs.hlsl.dxil.h"
+#include "shaders/r3GtaoMainHighCs.hlsl.dxil.h"
+#include "shaders/r3GtaoMainMediumCs.hlsl.dxil.h"
+#include "shaders/r3GtaoMainUltraCs.hlsl.dxil.h"
 #include "shaders/r3FgLumaPs.hlsl.dxil.h"
 #include "shaders/r3FgDownPs.hlsl.dxil.h"
 #include "shaders/r3FgCutPs.hlsl.dxil.h"
@@ -286,6 +295,8 @@ std::atomic<float> g_sceneScaleY{1.0f};  // height of the scene target / 720 (Sc
 std::atomic<int> g_aniso{16};  // anisotropic filtering of the sharp mode (1 = off)
 // Character shadows.
 std::atomic<bool> g_shadowsOn{true};
+std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1-3 = medium, high, ultra
+std::atomic<int> g_aoStrength{100};  // percent
 
 // --- Statistics ------------------------------------------------------------------------------------------
 // Frames per second, CPU time to record a frame, time until the GPU has finished (includes Present), and game frames
@@ -312,6 +323,7 @@ void HandleKey(char key) {
     case 'C': SetOption("plume_shadows", !g_shadowsOn); break;
     case 'S': SetOption("plume_soft_particles", !g_softOn); break;
     case 'A': SetOption("plume_aa", !g_aaOn); break;
+    case 'O': SetOption("plume_ao", g_ao ? 0 : 2); break;
     case 'L': g_lowLatency = !g_lowLatency; break;
     case 'K': g_frameGen = !g_frameGen; break;
     case 'R': {
@@ -329,7 +341,7 @@ void PollGameWindowKeys(HWND hwnd) {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
   const bool active = GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_CONTROL) & 0x8000);
-  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'R', 'K', 'L'}) {
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'R', 'K', 'L'}) {
     const bool now = active && (GetAsyncKeyState(k) & 0x8000);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
@@ -405,6 +417,8 @@ struct Renderer final {
   // Frame generation: the current frame waits in `real` while `scene` gets the intermediate one, with the HUD of the
   // current frame.
   FrameGen fg;
+  AmbientOcclusion ao;
+  bool aoLogged = false;
   std::unique_ptr<RenderTexture> real;
   std::unique_ptr<RenderDescriptorSet> realSet;
   std::unique_ptr<RenderFramebuffer> sceneColorFb;  // scene without depth (to compose the intermediate frame)
@@ -1264,6 +1278,7 @@ struct Renderer final {
     smaaWeights.reset();
     smaaOut.reset();
     fg.Release();
+    ao.Release();
     realSet.reset();
     real.reset();
     sceneColorFb.reset();
@@ -1645,6 +1660,18 @@ struct Renderer final {
       if (!fg.Init(device.get(), R3_FG_BLOB(FullVs), fgPs, kSwapFormat, RenderShaderFormat::DXIL))
         if (FILE* f = DebugLog()) std::fprintf(f, "frame generation not available (pipeline)\n"), std::fflush(f);
 #undef R3_FG_BLOB
+#define R3_AO_BLOB(n) {r3Gtao##n##BlobDXIL, sizeof(r3Gtao##n##BlobDXIL)}
+      ao.Setup(device.get(),
+               {{R3_AO_BLOB(DepthCs), R3_AO_BLOB(MainMediumCs), R3_AO_BLOB(MainHighCs), R3_AO_BLOB(MainUltraCs),
+                 R3_AO_BLOB(DenoiseCs), R3_AO_BLOB(DenoiseLastCs)},
+                R3_AO_BLOB(ApplyVs),
+                R3_AO_BLOB(ApplyPs)},
+               kSwapFormat, RenderShaderFormat::DXIL, [](const RenderPipeline* p) {
+                 const auto* base = static_cast<const D3D12Pipeline*>(p);
+                 return base->type == D3D12Pipeline::Type::Compute ? static_cast<const D3D12ComputePipeline*>(base)->d3d != nullptr
+                                                                   : static_cast<const D3D12GraphicsPipeline*>(base)->d3d != nullptr;
+               });
+#undef R3_AO_BLOB
       RenderSamplerDesc lin;
       lin.minFilter = lin.magFilter = RenderFilter::LINEAR;
       lin.mipmapMode = RenderMipmapMode::NEAREST;
@@ -1686,6 +1713,42 @@ struct Renderer final {
 
   // Shadow pass (the title's draw with shadowmap.psh): scene depth read-only, shadow map and noise as textures, pixel
   // constants of the title (b1) from the draw; the result is multiplied with the scene color.
+  // Ambient occlusion belongs between the opaque world with its characters and everything blended on top (glow, particles,
+  // fog layers, HUD). Returns the index of the first draw behind the last opaque one, 0 = no 3D scene in this frame. The
+  // camera is the one that most of these draws share (majority vote), `lens` one of them, for viewport and fog.
+  static size_t FindOcclusionPlace(const Frame& fr, SceneCamera& camera, const Batch*& lens, float (&fog)[3]) {
+    size_t place = 0;
+    int votes = 0;
+    lens = nullptr;
+    auto scan = [&](auto&& use) {
+      for (size_t i = 0; i < fr.batches.size(); ++i) {
+        const Batch& b = fr.batches[i];
+        if (b.kind == 3) break;
+        if (b.kind != 0 || b.offscreen || b.hud || b.blend != 0x00010001u || (b.depthCtl & 6) != 6) continue;
+        float m[20];  // matMVP and fogParam (c0-c4)
+        std::memcpy(m, fr.consts.data() + b.constOffset, sizeof(m));
+        SceneCamera c;
+        const bool ok = c.FromMvp(m);
+        use(i, b, c, ok, m + 16);
+      }
+    };
+    scan([&](size_t i, const Batch& b, const SceneCamera& c, bool ok, const float*) {
+      place = i + 1;
+      if (!ok) return;
+      if (votes == 0) {
+        camera = c;
+        lens = &b;
+      }
+      votes += camera.Matches(c) ? 1 : -1;
+    });
+    if (!lens) return 0;
+    fog[0] = 0.0f;
+    scan([&](size_t, const Batch&, const SceneCamera& c, bool ok, const float* f) {
+      if (ok && fog[0] <= 0.0f && f[0] > 0.0f && camera.Matches(c)) std::memcpy(fog, f, sizeof(fog));
+    });
+    return place;
+  }
+
   void ApplyShadows(const Batch& b, const Frame& fr, float ox, float oy, float vw, float vh) {
     (void)fr;
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
@@ -1876,7 +1939,7 @@ struct Renderer final {
     list->setFramebuffer(shadowFb.get());
     list->setScissors(RenderRect(0, 0, kShadowSize, kShadowSize));
     list->clearDepth(true, 1.0f);
-    bool anyShadow = false, anyApply = false;
+    bool anyShadow = false, anyApply = false, anyAo = false;
     if (any) {
       list->setGraphicsPipelineLayout(layout.get());
       list->setGraphicsRootDescriptor(RenderBufferReference(vbuf.get()), 1);
@@ -1947,10 +2010,38 @@ struct Renderer final {
           list->clearDepthStencil(true, true, 1.0f, 0);
         }
       };
+      AmbientOcclusion::View aoView;
+      const Batch* aoLens = nullptr;
+      const size_t aoAt = g_ao > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
+      auto applyOcclusion = [&] {
+        useTarget(0, 0, 0);
+        const RenderViewport p = sceneViewport(*aoLens);
+        aoView.x = p.x;
+        aoView.y = p.y;
+        aoView.w = p.width;
+        aoView.h = p.height;
+        anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoView, g_ao,
+                       float(g_aoStrength) / 100.0f);
+        if (!aoLogged) {
+          aoLogged = true;
+          if (FILE* f = DebugLog())
+            std::fprintf(f, "ambient occlusion: %s, picture %.0fx%.0f of %ux%u, projection %.4f %.4f, near %.4f, fog %.0f %.0f-%.0f\n",
+                         anyAo ? "on" : "NOT AVAILABLE", aoView.w, aoView.h, sceneW, sceneH, aoView.camera.px, aoView.camera.py,
+                         -aoView.camera.zb, aoView.fog[0], aoView.fog[1], aoView.fog[2]),
+                std::fflush(f);
+        }
+        bindTarget();
+        list->setViewports(RenderViewport(ox, oy, vw, vh));
+        bindScene();
+        bound = nullptr;
+        boundPipe = nullptr;
+        sceneDirty = true;
+      };
       size_t hudFrom = 0;  // first draw after the title's MLAA (only the HUD from there), 0 = none
       auto drawBatches = [&](size_t from, bool hudOnly) {
       for (size_t bi = from; bi < fr.batches.size(); ++bi) {
         const Batch& b = fr.batches[bi];
+        if (aoAt && bi == aoAt && !hudOnly) applyOcclusion();
         if (b.kind == 1) continue;
         if (hudOnly && b.kind != 5 && (b.kind != 0 || b.offscreen)) continue;
         // Color resolve: copy of the current contents of a target to a texture (e.g. scene -> glow, glow -> AutoGlow).
@@ -2083,6 +2174,7 @@ struct Renderer final {
       }
       };
       drawBatches(0, false);
+      if (aoAt && aoAt == fr.batches.size()) applyOcclusion();
       useTarget(0, 0, 0);
       if (capture && !hudFrom) fg.Reset();  // a movie or a screen without a scene: nothing to interpolate
       if (generate && hudFrom && fg.Ready() && sceneColorFb) {
@@ -2132,6 +2224,7 @@ struct Renderer final {
       if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
         realPending = false;
         g_frameGen = false;
+        if (anyAo) g_ao = 0;
         if (FILE* f = DebugLog()) std::fprintf(f, "frame generation off: command list rejected\n"), std::fflush(f);
         return false;
       }
@@ -2146,6 +2239,7 @@ struct Renderer final {
       list->end();
       if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
         if (anyApply) g_shadowsOn = false;
+        if (anyAo) g_ao = 0;
         return false;
       }
       queue->executeCommandLists(list.get(), nullptr);
@@ -2178,6 +2272,7 @@ struct Renderer final {
         std::fflush(f);
       }
       if (anyApply) g_shadowsOn = false;
+      if (anyAo) g_ao = 0;
       return false;
     }
     while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
@@ -2575,6 +2670,8 @@ void SetHostOption(std::string_view name, int v) {
   else if (name == "plume_game_filtering") g_gameFiltering = v != 0;
   else if (name == "plume_soft_particles") g_softOn = v != 0;
   else if (name == "plume_shadows") g_shadowsOn = v != 0;
+  else if (name == "plume_ao") g_ao = std::clamp(v, 0, 3);
+  else if (name == "plume_ao_strength") g_aoStrength = std::clamp(v, 0, 200);
   else if (name == "plume_gamma") g_gammaOn = v != 0;
   else if (name == "plume_vsync") g_vsync = v != 0;
   else if (name == "plume_resolution_scale") {

@@ -30,7 +30,8 @@ One PC, one scene: take it as an indication, not as a general result.
    model 6 during the build. At run time a shader object is recognized by its microcode. A shader that was not converted
    is replaced by a simple substitute and reported in the log.
 3. **Renderer** (`src/renderer.cpp`). One thread draws the frame in the order of the title: shadow map, scene, SMAA in
-   place of the title's MLAA, HUD, red correction, gamma curve.
+   place of the title's MLAA, HUD, red correction, gamma curve. Ambient occlusion, if it is on, comes between the opaque
+   and the blended part of the scene.
 4. **Application** (`src/app_bridge.cpp`). A null GPU backend consumes the remaining commands of the title. The overlays
    of the runtime (PC Settings, console, notifications) are recorded on the UI thread and drawn on top.
 
@@ -61,6 +62,25 @@ that all of them can be compiled once instead.
 A combination that is in none of them is still compiled at its first draw and then added to the player's list. When a longer
 play session has added lines there, they belong into `kSeenPipelines`.
 
+## Ambient occlusion
+
+An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**, or `plume_ao` in F4
+(0 = off, 1 = medium, 2 = high, 3 = ultra), where `plume_ao_strength` changes its strength in percent. It uses XeGTAO by
+Intel (`third_party/xegtao`).
+
+- **Input.** XeGTAO needs the depth and the projection. The title only gives the product of world, view and projection
+  matrix, but for objects without scale the projection can be taken out of it (`SceneCamera`). The camera that most draws
+  share is used. Without one (2D screens, movies) the effect is left out.
+- **Normals** are made from the depth, because the title does not write any.
+- **Place.** It is multiplied onto the scene after the last opaque draw. Glow, particles, soft fog layers and the HUD come
+  later and stay as they are. Distance fog is part of the opaque draws, so the occlusion fades out with it.
+- **No history.** XeGTAO is made for a renderer with temporal anti-aliasing. Here the noise is the same in every frame,
+  with three denoising passes instead of one.
+- **Radius.** 2.5 units of the title; Rayman is about 2 high.
+
+The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
+occlusion comes on top of that.
+
 ## Decisions
 
 | Decision | Reason |
@@ -72,6 +92,7 @@ play session has added lines there, they belong into `kSeenPipelines`.
 | Positions in double precision (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
 | Textures decoded on worker threads | the game thread only copies the bytes; a level load decodes many at once |
 | Textures compared by a fingerprint | the title loads new textures over old ones at the same address |
+| XeGTAO for ambient occlusion | works from depth alone, open source, and its compute passes fit Plume; the older ASSAO by Intel is its predecessor |
 | Frame generation as pixel shader passes | same algorithm as `tools/g6p184_framegen_shaders_src.py`; it needs only what Plume offers |
 | Substitute shaders and a log line for everything unknown | a missing part is visible in the log instead of only on the screen |
 
@@ -108,6 +129,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `port_game_shaders.py` | converts the title's shaders into the ignored build folder |
 | `sdk/`, `sdk_patch.py` | null GPU backend and vblank on request for the SDK |
 | `fetch.py`, `plume_d3d12.patch` | pinned dependencies in `external/` and our change to Plume |
+| `third_party/xegtao` | XeGTAO, unchanged |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | build without the private inputs |
 
@@ -118,7 +140,7 @@ game.
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `R` resolution, `S` soft particles, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `R` resolution, `S` soft particles, `V` V-Sync |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix
@@ -129,6 +151,7 @@ renderer, choose the emulated one in PC Settings and compare.
 
 - Windows and Direct3D 12 only.
 - HD texture mods do not show.
+- Ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
 - Tested on one PC (NVIDIA) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
