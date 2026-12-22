@@ -108,8 +108,7 @@ double MsSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
-// The pipelines used in earlier runs are created in the background at startup, not at their first draw, which stopped
-// the game for a moment. The list is in cache/ of the game home and can be deleted.
+// Pipelines this player has used that are not in pipelines.h. The list is in cache/ of the game home and can be deleted.
 std::filesystem::path PipelineListPath() {
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -147,6 +146,8 @@ const GameShader kGamePs[] = {
 #undef R3PS
 constexpr uint32_t kVsCount = sizeof(kGameVs) / sizeof(kGameVs[0]);
 constexpr uint32_t kPsCount = sizeof(kGamePs) / sizeof(kGamePs[0]);
+
+#include "pipelines.h"
 
 ShaderId MakeId(bool pixel, int entry) {
   ShaderId id;
@@ -188,6 +189,7 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
   return RenderComparisonFunction::ALWAYS;
 }
 constexpr uint32_t kBufferCount = 2;
+constexpr double kWarmLimitMs = 30000.0;  // the game waits at most this long for its pipelines
 
 std::once_flag g_once;
 std::mutex g_mu;
@@ -237,6 +239,7 @@ void MergeOlderStatics(Frame& newer, Frame& older) {
 }
 
 bool g_hasPending = false;
+bool g_started = false;  // the renderer is ready, or could not start; guarded by g_mu
 // Short queue, with V-Sync only. If the game starts its next frame right after submitting one, that frame then waits a
 // whole screen refresh for its turn while its controller input gets old. So SubmitFrame lets the game go on only when
 // the renderer takes its frame or, with frame generation, when the intermediate frame has been shown.
@@ -423,13 +426,15 @@ struct Renderer final {
   std::unique_ptr<RenderPipelineLayout> layout;
   // key: (vertex shader << 48) | (pixel shader << 32) | RB_BLENDCONTROL
   std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
-  // Pipelines from the list, created in the background (Prewarm); the renderer thread takes over finished ones
-  // (TakeReady).
+  // Created on background threads (Prewarm); the renderer thread takes them over (TakeReady).
+  struct WarmItem {
+    uint32_t shader, pixel, bc, dc, kind;
+    bool keep;  // false: only for the cache of the driver, released at once
+  };
   std::mutex warmMu;
   std::vector<std::pair<uint64_t, std::unique_ptr<RenderPipeline>>> warmReady;
   std::atomic<int> warmLeft{0};
   int warmTotal = 0;
-  std::chrono::steady_clock::time_point warmStart;
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = kGameVs (nullptr = none)
   std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = kGamePs (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
@@ -754,7 +759,7 @@ struct Renderer final {
     g_cost.pipeMs += MsSince(t0);
     ++g_cost.pipes;
     char what[96];
-    std::snprintf(what, sizeof(what), "scena vs=%u ps=%u blend=%08X dc=%02X kind=%u", shader, pixel, bc, dc, kind);
+    std::snprintf(what, sizeof(what), "scene vs=%u ps=%u blend=%08X dc=%02X kind=%u", shader, pixel, bc, dc, kind);
     if (Valid(p, what)) Remember(shader, pixel, bc, dc, kind);
     RenderPipeline* raw = p.get();
     pipelines[key] = std::move(p);
@@ -783,55 +788,92 @@ struct Renderer final {
     }
     for (auto& [key, p] : got)
       if (static_cast<D3D12GraphicsPipeline*>(p.get())->d3d) pipelines.try_emplace(key, std::move(p));
-    if (warmTotal && warmLeft.load() == 0 && got.empty()) {
-      if (FILE* f = DebugLog()) {
-        std::fprintf(f, "pipelines from the list: %d ready %.0f ms after the start\n", warmTotal, MsSince(warmStart));
-        std::fflush(f);
-      }
-      warmTotal = 0;
-    }
+    if (warmLeft.load() == 0 && got.empty()) warmTotal = 0;
     return !got.empty();
   }
 
+  static std::filesystem::path WarmedPath() {
+    return PipelineListPath().replace_filename("native_renderer_driver_cache.txt");
+  }
+  // Graphics card, driver version and table: when one of them changes, the driver has to compile everything again.
+  std::string DriverId() const {
+    DXGI_ADAPTER_DESC desc{};
+    LARGE_INTEGER driver{};
+    if (auto* adapter = static_cast<D3D12Device*>(device.get())->adapter) {
+      adapter->GetDesc(&desc);
+      adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
+    }
+    char id[96];
+    std::snprintf(id, sizeof(id), "%04x:%04x %016llx %zu", desc.VendorId, desc.DeviceId,
+                  static_cast<unsigned long long>(driver.QuadPart), std::size(kSeenPipelines) + std::size(kLikelyPipelines));
+    return id;
+  }
+
+  // Creates all known pipelines before the first frame, so that none has to be compiled in the middle of the game. The
+  // first start with a driver version compiles the likely ones too, which takes some seconds; later starts find the
+  // results in the cache of the driver. The game waits for this at its first Present (SubmitFrame).
   void Prewarm() {
-    struct Item {
-      uint32_t shader, pixel, bc, dc, kind;
-    };
-    auto items = std::make_shared<std::vector<Item>>();
+    const auto start = std::chrono::steady_clock::now();
+    auto items = std::make_shared<std::vector<WarmItem>>();
     std::unordered_map<std::string, uint32_t> vsBy, psBy;
     for (uint32_t i = 0; i < vs.size(); ++i) vsBy.emplace(EntryName(false, i), i);
     for (uint32_t i = 0; i < ps.size(); ++i) psBy.emplace(EntryName(true, i), i);
+    std::unordered_map<uint64_t, bool> known;
+    auto add = [&](uint32_t kind, const char* v, const char* p, uint32_t bc, uint32_t dc, bool keep) {
+      const auto a = vsBy.find(v), b = psBy.find(p);
+      if (kind > 1 || a == vsBy.end() || b == psBy.end() || !vs[a->second] || !ps[b->second]) return;
+      dc &= 0x77;
+      if (known.emplace(Key(a->second, b->second, bc, dc, kind), true).second)
+        items->push_back({a->second, b->second, bc, dc, kind, keep});
+    };
+    for (const PipelineEntry& e : kSeenPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, true);
     if (FILE* f = _wfopen(PipelineListPath().c_str(), L"r")) {
       unsigned kind, bc, dc;
       char v[128], p[128];
-      std::unordered_map<uint64_t, bool> seen;
-      while (items->size() < 4096 && std::fscanf(f, "%u %127s %127s %x %x", &kind, v, p, &bc, &dc) == 5) {
-        const auto a = vsBy.find(v), b = psBy.find(p);
-        if (kind > 1 || a == vsBy.end() || b == psBy.end() || !vs[a->second] || !ps[b->second]) continue;
-        if (seen.emplace(Key(a->second, b->second, bc, dc & 0x77, kind), true).second)
-          items->push_back({a->second, b->second, bc, dc & 0x77, kind});
-      }
+      while (items->size() < 4096 && std::fscanf(f, "%u %127s %127s %x %x", &kind, v, p, &bc, &dc) == 5)
+        add(kind, v, p, bc, dc, true);
       std::fclose(f);
     }
-    if (items->empty()) return;
-    warmStart = std::chrono::steady_clock::now();
+    const std::string driver = DriverId();
+    char last[96] = {};
+    if (FILE* f = _wfopen(WarmedPath().c_str(), L"r")) {
+      if (!std::fgets(last, sizeof(last), f)) last[0] = 0;
+      std::fclose(f);
+    }
+    const bool first = driver != last;
+    if (first)
+      for (const PipelineEntry& e : kLikelyPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, false);
+
     warmTotal = int(items->size());
     warmLeft = warmTotal;
     auto next = std::make_shared<std::atomic<size_t>>(0);
-    const unsigned n = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
+    const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
     for (unsigned t = 0; t < n; ++t)
       std::thread([this, items, next] {  // the Renderer lives until the end of the process (ThreadMain)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         for (size_t i; (i = next->fetch_add(1)) < items->size();) {
-          const Item& e = (*items)[i];
+          const WarmItem& e = (*items)[i];
           auto p = MakePipeline(e.shader, e.pixel, e.bc, e.dc, e.kind);
-          {
+          if (e.keep) {
             std::lock_guard<std::mutex> l(warmMu);
             warmReady.emplace_back(Key(e.shader, e.pixel, e.bc, e.dc, e.kind), std::move(p));
           }
           --warmLeft;
         }
       }).detach();
+    while (warmLeft.load() > 0 && MsSince(start) < kWarmLimitMs) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const int left = warmLeft.load();  // a very slow PC: the rest continues in the background
+    TakeReady();
+    if (first && left == 0)
+      if (FILE* f = _wfopen(WarmedPath().c_str(), L"w")) {
+        std::fputs(driver.c_str(), f);
+        std::fclose(f);
+      }
+    if (FILE* f = DebugLog()) {
+      std::fprintf(f, "pipelines: %d of %zu ready after %.0f ms (%s)\n", int(items->size()) - left, items->size(), MsSince(start),
+                   first ? "first start with this driver" : "driver cache");
+      std::fflush(f);
+    }
   }
 
   static uint64_t Key(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
@@ -2311,7 +2353,13 @@ void ThreadMain(HWND hwnd) {
   GetClientRect(hwnd, &lastRect);
 
   Renderer r;
-  if (!r.Init(hwnd)) {
+  const bool ok = r.Init(hwnd);
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_started = true;
+  }
+  g_cv.notify_all();
+  if (!ok) {
     MessageBoxW(hwnd, L"The native renderer could not start (Direct3D 12). Choose the renderer \"Emulated\" in PC Settings.",
                 L"Rayman 3 HD", MB_OK | MB_ICONERROR);
     return;
@@ -2490,6 +2538,8 @@ Frame TakeFrame() {
 void SubmitFrame(Frame&& frame) {
   {
     std::unique_lock<std::mutex> l(g_mu);
+    // The first frame waits for the pipelines (Prewarm), before the title starts its first movie.
+    g_cv.wait_for(l, std::chrono::duration<double, std::milli>(kWarmLimitMs + 15000.0), [] { return g_started; });
     // Like a swap chain with one frame in the queue: wait until the renderer has taken the previous one (with V-Sync
     // the game then runs at the refresh rate). At most 100 ms, so that a minimized window does not stop the game.
     if (g_hasPending)

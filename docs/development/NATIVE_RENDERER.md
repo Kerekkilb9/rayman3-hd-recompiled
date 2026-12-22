@@ -36,6 +36,26 @@ One PC, one scene: take it as an indication, not as a general result.
 
 The translated game code is not changed, so its pinned digest stays the same.
 
+## Shader compilation
+
+| Step | When | What |
+|---|---|---|
+| Conversion | build | `port_game_shaders.py` turns the title's HLSL into shader model 6 |
+| DXC | build | HLSL to DXIL, embedded in `r3hd.exe` |
+| Driver | before the first frame | one pipeline per combination of shaders, blending and depth state |
+
+The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
+draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first
+Present, before the first movie:
+
+- `kSeenPipelines` in `src/pipelines.h`: combinations the title has used in the levels played so far,
+- `cache/native_renderer_pipelines.txt`: what this player has used in addition,
+- `kLikelyPipelines`: combinations that the names of the shaders suggest. They are compiled only at the first start with a
+  driver version, to fill the cache of the driver, and released again.
+
+A combination that is in none of them is still compiled at its first draw and then added to the player's list. When a longer
+play session has added lines there, they belong into `kSeenPipelines`.
+
 ## Decisions
 
 | Decision | Reason |
