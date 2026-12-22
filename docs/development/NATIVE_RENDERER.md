@@ -62,11 +62,23 @@ that all of them can be compiled once instead.
 A combination that is in none of them is still compiled at its first draw and then added to the player's list. When a longer
 play session has added lines there, they belong into `kSeenPipelines`.
 
+## Settings that change while the game runs
+
+PC Settings (F4) applies *Rendering resolution*, *V-Sync* and *Ambient Occlusion* at once when this renderer draws, and
+saves them as before. With the emulated renderer they still wait for the next start.
+
+- `LiveSettings` and `SetLiveSetting` in `src/app_bridge.cpp` name these settings and hold their current values. The panel
+  (`tools/m2_host/r3hd_pc_settings.h`) gets them as two callbacks and does not know the renderer.
+- *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
+- V-Sync stays fixed with Frame Generation, which needs it for an even pace.
+- *Frame Rate Limit* and *Frame Generation* choose at the start how the title's clock runs, and *Renderer* chooses the GPU
+  backend, so they apply at the next start.
+
 ## Ambient occlusion
 
-An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**, or `plume_ao` in F4
-(0 = off, 1 = medium, 2 = high, 3 = ultra), where `plume_ao_strength` changes its strength in percent. It uses XeGTAO by
-Intel (`third_party/xegtao`).
+An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**. The
+settings `plume_ao` (0 = off, 1 = medium, 2 = high, 3 = ultra) and `plume_ao_strength` (percent) of the runtime are in its
+own overlay (`play.ps1 -DevOverlay`). It uses XeGTAO by Intel (`third_party/xegtao`).
 
 - **Input.** XeGTAO needs the depth and the projection. The title only gives the product of world, view and projection
   matrix, but for objects without scale the projection can be taken out of it (`SceneCamera`). The camera that most draws

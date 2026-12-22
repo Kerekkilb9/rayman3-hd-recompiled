@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace rex {
@@ -25,6 +27,10 @@ void Configure(rex::RuntimeConfig& config);
 // OnCreateImmediateDrawer: nullptr when the emulated GPU draws.
 std::unique_ptr<rex::ui::ImmediateDrawer> CreateDrawer(rex::ui::Window* window, rex::ui::WindowedAppContext& context);
 void AttachOverlays(rex::ui::ImGuiDrawer* drawer);  // OnCreateDialogs
+// PC Settings (F4): the settings of config/settings/registry.json that this renderer changes while the game runs, with
+// their current values. Empty when the emulated GPU draws.
+std::map<std::string, std::string> LiveSettings();
+void SetLiveSetting(const std::string& key, const std::string& value);
 void Shutdown();  // OnShutdown, before the window and the overlays are destroyed
 
 // --- hooks and renderer (any thread) ---

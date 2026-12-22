@@ -128,6 +128,10 @@ class R3hdApp : public rex::ReXApp {
       SetHostUiInputBlocked(false);  // held input stays withheld until released (r3hd_hostui_gate.h)
       if (std::getenv("R3HD_NONINTRUSIVE")) rex::platform::env::unset(r3hd_hostui::kTestSourceBlocked);  // D-142
     };
+#ifdef R3HD_NATIVE_RENDERER
+    pcset_host_.renderer_values = r3port::LiveSettings;
+    pcset_host_.set_renderer_value = r3port::SetLiveSetting;
+#endif
     pcset_ = new r3hd_pcset::Panel(pcset_drawer_, pcset_host_, r3hd_pcset::Engine::FromEnvironment(),
                                    r3hd_pcset::ParsePairs(r3hd_pcset::Narrow(r3hd_pcset::Env(L"R3HD_PCSET_SESSION"))));
   }

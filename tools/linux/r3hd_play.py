@@ -54,7 +54,7 @@ SETTING_PARAMS = {
 # D-220: R3HD_DISPLAY_VSYNC is read by the Windows D3D12 presenter only. On Linux the preference is applied by
 # VSYNC_ON_ARGS below instead (G6-P59, D-310); the variable stays mapped so session records match play.ps1.
 ENV_FROM_PARAM = {
-    "R3HD_NATIVE_AO": "AmbientOcclusion",
+    "R3HD_NATIVE_AO": "AmbientOcclusion", "R3HD_NATIVE_SCALE": "RenderScale",
     "R3HD_DISCORD": "DiscordPresence", "R3HD_DS_LIGHT": "DualSenseLight", "R3HD_DS_TRIGGER": "DualSenseTrigger",
     "R3HD_DS_TRIGGER_STRENGTH": "DualSenseTriggerStrength", "R3HD_DS_SPEAKER": "DualSenseSpeaker",
     "R3HD_DS_SPEAKER_VOLUME": "DualSenseSpeakerVolume", "R3HD_REVISIT": "Revisit", "R3HD_LAYER_COORDS": "LayerCoords",

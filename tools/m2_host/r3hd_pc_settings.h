@@ -7,7 +7,8 @@
 // process (CREATE_NO_WINDOW) only when the panel opens or saves; nothing runs while it is closed.
 // Live in this session: Display mode (the SDK's own fullscreen cvar -> Window::SetFullscreen, borderless; kept only
 // after the person confirms it, otherwise reverted after kConfirmSeconds), Mouse Camera / Mouse Sensitivity /
-// Mouse Buttons (the D-138 cvars the driver reads at every poll). Every other preference applies at the next start
+// Mouse Buttons (the D-138 cvars the driver reads at every poll), and what the running renderer can change itself
+// (Host::renderer_values: tools/native_renderer). Every other preference applies at the next start
 // and says so; preset settings (Vanilla / HD+ / Custom corrections), keyboard and controller maps stay in Settings.
 // While the panel is open the app sets SetHostUiInputBlocked: every input driver gives the guest neutral input and
 // withholds what is still held when it closes (tools/r3hd_hostui_gate.h). The game keeps running underneath, as
@@ -46,6 +47,7 @@ extern char** environ;
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -630,6 +632,10 @@ inline float FooterHeight(const std::string& status, const std::vector<std::stri
 // ------------------------------------------------------------------------------------------------- panel --
 struct Host {
   std::function<void()> closed;  // the app clears its pointer and gives the input back
+  // Settings that the renderer of this session changes while the game runs, by registry key: their current values, and
+  // the setter. Without them (emulated renderer) these settings apply at the next start.
+  std::function<std::map<std::string, std::string>()> renderer_values;
+  std::function<void(const std::string&, const std::string&)> set_renderer_value;
   ImFont* font = nullptr;
 };
 
@@ -707,8 +713,16 @@ class Panel final : public rex::ui::ImGuiDialog {
     live_["mouse_buttons"] = rex::cvar::GetFlagByName("mnk_mouse_buttons") == "true" ? "on" : "off";
     live_["mouse_sensitivity"] =
         std::to_string(SensitivityPercent(std::atof(rex::cvar::GetFlagByName("mnk_sensitivity").c_str())));
+    if (host_.renderer_values && host_.set_renderer_value) {
+      for (const auto& [k, v] : host_.renderer_values()) {
+        renderer_keys_.insert(k);
+        live_[k] = v;
+      }
+    }
     for (const auto& [k, v] : live_) session_[k] = v;
   }
+
+  bool Live(const std::string& key) const { return IsLive(key) || renderer_keys_.count(key); }
 
   // Without an installation: the live settings only, labelled from the catalog's English source text.
   Model LocalModel() const {
@@ -739,7 +753,7 @@ class Panel final : public rex::ui::ImGuiDialog {
     pending_.clear();
     for (const auto& s : model_.settings) {
       // A live setting starts from what this session runs; a saved one from settings.json.
-      pending_[s.key] = IsLive(s.key) ? live_[s.key] : s.current;
+      pending_[s.key] = Live(s.key) ? live_[s.key] : s.current;
     }
     initial_ = pending_;
   }
@@ -755,10 +769,11 @@ class Panel final : public rex::ui::ImGuiDialog {
   }
   bool Editable(const Setting& s) const {
     if (s.scope != "preference") return false;
-    return engine_.usable() || IsLive(s.key);
+    return engine_.usable() || Live(s.key);
   }
   bool Forced(const Setting& s) const { return ForcedApplies(model_, pending_, s); }
   bool Satisfied(const Setting& s) const {
+    if (renderer_keys_.count(s.key)) return true;  // the renderer that runs has it, whatever is saved for the next start
     for (const auto& [other, value] : s.needs) {
       auto it = pending_.find(other);
       if (it != pending_.end() && it->second != value) return false;
@@ -825,7 +840,10 @@ class Panel final : public rex::ui::ImGuiDialog {
 
   // ------------------------------------------------------------------------------------------- apply --
   void SetLive(const std::string& key, const std::string& value) {
-    if (key == "display") rex::cvar::SetFlagByName("fullscreen", value == "fullscreen" ? "true" : "false");
+    if (renderer_keys_.count(key)) {
+      host_.set_renderer_value(key, value);
+      REXLOG_INFO("R3HD pcset renderer {}={}", key, value);
+    } else if (key == "display") rex::cvar::SetFlagByName("fullscreen", value == "fullscreen" ? "true" : "false");
     else if (key == "mouse_camera") rex::cvar::SetFlagByName("mnk_mouse", value == "on" ? "true" : "false");
     else if (key == "mouse_buttons") rex::cvar::SetFlagByName("mnk_mouse_buttons", value == "on" ? "true" : "false");
     else if (key == "mouse_sensitivity") {
@@ -839,6 +857,9 @@ class Panel final : public rex::ui::ImGuiDialog {
   void Apply() {
     if (loading_ || saving_ || confirm_) return;
     for (const char* key : {"mouse_camera", "mouse_sensitivity", "mouse_buttons"}) {
+      if (pending_.count(key) && pending_[key] != live_[key]) SetLive(key, pending_[key]);
+    }
+    for (const auto& key : renderer_keys_) {
       if (pending_.count(key) && pending_[key] != live_[key]) SetLive(key, pending_[key]);
     }
     if (pending_.count("display") && pending_["display"] != live_["display"]) {
@@ -975,10 +996,10 @@ class Panel final : public rex::ui::ImGuiDialog {
     std::string when;
     if (s.scope != "preference") when = T("Set by the profile; change it in the Settings app.");
     else if (!Editable(s)) when = T("Can be changed in the Settings app.");
-    else if (IsLive(s.key)) when = T("Applies now.");
+    else if (Live(s.key)) when = T("Applies now.");
     else when = T("Applies the next time the game starts.");
     auto running = session_.find(s.key);
-    if (s.scope == "preference" && !IsLive(s.key) && running != session_.end() && running->second != value)
+    if (s.scope == "preference" && !Live(s.key) && running != session_.end() && running->second != value)
       when += "  " + Fill(T("This session: {value}"), "value", s.slider ? running->second + " %" : ValueLabel(s, running->second));
     if (forced) when = T(s.forced_note);
     DrawSettingRow(T(s.label), when, s.help.empty() ? std::string() : T(s.help), [&] {
@@ -1077,6 +1098,7 @@ class Panel final : public rex::ui::ImGuiDialog {
   Engine engine_;
   Model model_;
   std::map<std::string, std::string> session_, live_, pending_, initial_;
+  std::set<std::string> renderer_keys_;  // live through Host::set_renderer_value
   std::shared_ptr<Job> load_, save_;
   bool loading_ = false, saving_ = false, stale_ = false, opened_ = false, close_requested_ = false, error_ = false;
   bool confirm_ = false;

@@ -269,7 +269,11 @@ std::atomic<bool> g_resized{false};
 // Scene resolution: 1280x720 times this value, 0 = size of the window.
 std::atomic<int> g_resScale{1};
 std::atomic<bool> g_res15{false};  // PC Settings "1080p (1.5x)": 1920x1080 (only with g_resScale == 1)
+std::atomic<bool> g_resAuto{false};  // PC Settings "Auto": g_resScale follows the size of the window (AutoResScale)
 std::atomic<bool> g_sceneChanged{false};
+// The smallest scale whose picture covers the 16:9 area of the window, at most 3. Same rule as Get-AutoRenderScale in
+// tools/play.ps1.
+int AutoResScale(uint32_t w, uint32_t h) { return std::clamp(int(std::min((w + 1279) / 1280, (h + 719) / 720)), 1, 3); }
 int ResPixels(int n) { return g_resScale == 1 && g_res15 ? n * 3 / 2 : n * g_resScale; }
 // Soft particles (a copy of the scene depth for C_NOOV_SOFT.psh).
 std::atomic<bool> g_softOn{true};
@@ -329,6 +333,7 @@ void HandleKey(char key) {
     case 'R': {
       const int s = g_resScale;
       g_res15 = false;
+      g_resAuto = false;
       SetOption("plume_resolution_scale", s == 0 ? 1 : (s >= 4 ? 0 : s + 1));
       g_sceneChanged = true;
       break;
@@ -1290,6 +1295,10 @@ struct Renderer final {
     depthSrv.reset();
     depth.reset();
     if (swap->isEmpty()) return;
+    if (g_resAuto) {
+      g_res15 = false;
+      g_resScale = AutoResScale(swap->getWidth(), swap->getHeight());
+    }
     const int scale = g_resScale;
     sceneScale = scale;
     sceneW = scale > 0 ? uint32_t(ResPixels(1280)) : swap->getWidth();
@@ -2675,7 +2684,11 @@ void SetHostOption(std::string_view name, int v) {
   else if (name == "plume_gamma") g_gammaOn = v != 0;
   else if (name == "plume_vsync") g_vsync = v != 0;
   else if (name == "plume_resolution_scale") {
+    g_resAuto = false;
     g_resScale = std::clamp(v, 0, 8);
+    g_sceneChanged = true;
+  } else if (name == "plume_resolution_auto") {
+    g_resAuto = v != 0;
     g_sceneChanged = true;
   } else if (name == "plume_resolution_1080") {
     g_res15 = v != 0;

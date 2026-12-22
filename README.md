@@ -185,7 +185,7 @@ Mouse input is limited to gameplay and does not interfere with menus, cinematics
 
 Press **F4** during gameplay to open the PC Settings panel.
 
-The panel provides quick access to commonly used options without requiring you to close the game. Some changes take effect immediately, while others require restarting the game.
+The panel provides quick access to commonly used options without requiring you to close the game. Some changes take effect immediately, while others require restarting the game. The panel says which. With the native renderer, the rendering resolution, V-Sync, and ambient occlusion change immediately.
 
 For the complete set of options, use the separate Settings application.
 

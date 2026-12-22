@@ -1110,7 +1110,7 @@ $savedNativeEnv = @{}
 foreach ($name in 'R3HD_RENDERER', 'R3HD_NATIVE_VSYNC', 'R3HD_NATIVE_SCALE', 'R3HD_NATIVE_AO') { $savedNativeEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:R3HD_RENDERER = $(if ($Renderer -eq 'native') { 'plume' } else { 'xenos' })
 $env:R3HD_NATIVE_VSYNC = $(if ($effectiveFrameGen -eq 'off') { $storedVSync } else { 'on' })
-$env:R3HD_NATIVE_SCALE = [string]$scaleRecord
+$env:R3HD_NATIVE_SCALE = $RenderScale
 $env:R3HD_NATIVE_AO = $AmbientOcclusion
 $env:R3HD_MODS_PLAN = $(if ($modsPlan) { $modsPlan } else { $null })
 # G6-P202 (D-428): the same rule for the larger-picture manifest; the texture identification log (every DXT base level

@@ -76,6 +76,37 @@ int CurrentValue(std::string_view n) {
   return REXCVAR_GET(plume_resolution_scale);
 }
 
+// Values of the settings in config/settings/registry.json.
+constexpr const char* kAoLevels[] = {"off", "medium", "high", "ultra"};  // ambient_occlusion -> plume_ao
+
+void ApplySetting(const char* name, int value) {
+  SetSetting(name, value);  // so that the settings overlay of the runtime shows it
+  r3plume::SetHostOption(name, value);
+}
+
+// render_scale: auto, 1, 1.5, 2 or 3. UI thread, and Configure before it.
+std::string g_renderScale;
+void ApplyRenderScale(const std::string& value) {
+  g_renderScale = value;
+  if (value == "auto") {
+    r3plume::SetHostOption("plume_resolution_auto", 1);
+    return;
+  }
+  ApplySetting("plume_resolution_scale", std::clamp(std::atoi(value.c_str()), 1, 8));
+  r3plume::SetHostOption("plume_resolution_1080", value == "1.5");
+}
+
+void ApplyAmbientOcclusion(const std::string& value) {
+  const auto it = std::find(std::begin(kAoLevels), std::end(kAoLevels), value);
+  ApplySetting("plume_ao", it == std::end(kAoLevels) ? 0 : int(it - std::begin(kAoLevels)));
+}
+
+// With "Frame Generation" play.ps1 chooses V-Sync, because even pacing needs it.
+bool FrameGeneration() {
+  const char* v = std::getenv("R3HD_EXP_FRAMEGEN");
+  return v && *v;
+}
+
 struct RecTexture final : rex::ui::ImmediateTexture {
   RecTexture(uint32_t w, uint32_t h) : ImmediateTexture(w, h) {}
   std::shared_ptr<OverlayTexture> data;
@@ -201,21 +232,10 @@ void Configure(rex::RuntimeConfig& config) {
   // "V-Sync" and "Rendering resolution" of PC Settings are applied by the emulated renderer's own code, so play.ps1
   // passes them to the native one separately. "Ambient Occlusion" exists only here.
   if (const char* v = std::getenv("R3HD_NATIVE_VSYNC"); v && *v) {
-    const int on = std::strcmp(v, "off") != 0;
-    SetSetting("plume_vsync", on);
-    r3plume::SetHostOption("plume_vsync", on);
+    ApplySetting("plume_vsync", std::strcmp(v, "off") != 0);
   }
-  if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) {
-    const int scale = std::clamp(std::atoi(v), 1, 8);
-    SetSetting("plume_resolution_scale", scale);
-    r3plume::SetHostOption("plume_resolution_scale", scale);
-    r3plume::SetHostOption("plume_resolution_1080", !std::strcmp(v, "1.5"));
-  }
-  if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) {
-    const int level = !std::strcmp(v, "medium") ? 1 : !std::strcmp(v, "high") ? 2 : !std::strcmp(v, "ultra") ? 3 : 0;
-    SetSetting("plume_ao", level);
-    r3plume::SetHostOption("plume_ao", level);
-  }
+  if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) ApplyRenderScale(v);
+  if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
   g_plumeOn = true;
   REXLOG_WARN("R3PLUME renderer=plume (native, no GPU emulation)");
 }
@@ -234,6 +254,21 @@ std::unique_ptr<rex::ui::ImmediateDrawer> CreateDrawer(rex::ui::Window* window, 
 void AttachOverlays(rex::ui::ImGuiDrawer* drawer) {
   std::lock_guard<std::mutex> l(g_mu);
   g_imgui = g_drawer ? drawer : nullptr;
+}
+
+std::map<std::string, std::string> LiveSettings() {
+  if (!g_plumeOn) return {};
+  std::map<std::string, std::string> out;
+  out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 3)];
+  out["render_scale"] = g_renderScale.empty() ? std::to_string(REXCVAR_GET(plume_resolution_scale)) : g_renderScale;
+  if (!FrameGeneration()) out["display_vsync"] = REXCVAR_GET(plume_vsync) ? "on" : "off";
+  return out;
+}
+
+void SetLiveSetting(const std::string& key, const std::string& value) {
+  if (key == "ambient_occlusion") ApplyAmbientOcclusion(value);
+  else if (key == "render_scale") ApplyRenderScale(value);
+  else if (key == "display_vsync") ApplySetting("plume_vsync", value == "on");
 }
 
 void Shutdown() {

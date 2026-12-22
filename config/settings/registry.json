@@ -87,7 +87,7 @@
     },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
-      "help": "Adds soft shadows where surfaces meet: in corners, under characters and between objects. The game itself does not have this effect. Works only with the Native renderer; higher quality costs graphics card time. Applies next launch.",
+      "help": "Adds soft shadows where surfaces meet: in corners, under characters and between objects. The game itself does not have this effect. Works only with the Native renderer; higher quality costs graphics card time.",
       "group": "display",
       "category": "enhancement",
       "scope": "preference",
@@ -95,6 +95,7 @@
       "value_labels": {"off": "Off", "medium": "Medium", "high": "High", "ultra": "Ultra"},
       "vanilla": "off",
       "hdplus": "off",
+      "requires": {"renderer": "native"},
       "launcher": "AmbientOcclusion",
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "Windows only, tools/native_renderer: XeGTAO (Intel, MIT) on the scene depth before the blended draws; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
