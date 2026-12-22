@@ -95,7 +95,8 @@ def steps(mode: str) -> list:
     game = next(i for i, l in enumerate(bat) if l.startswith("cmake --build private/work/rex") and "--target r3hd " in l)
     dlls = [l for l in bat if l.startswith("copy /y external\\rexglue-sdk")]
     head = ['cd /d "%~dp0.."' if l.startswith("cd /d") else l for l in bat[:first_patch]]
-    native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l]
+    # patches that may run again on an SDK tree that has the whole chain already
+    native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l or "r3hd_movie_mods_patch.py" in l]
     if mode == "quick":
         own = ["python tools\\native_renderer\\prepare.py || exit /b 1"]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
