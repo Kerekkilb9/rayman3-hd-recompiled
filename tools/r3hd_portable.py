@@ -7,7 +7,7 @@ The top-level command files call this before the unchanged native launcher.
 import argparse
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -139,6 +139,15 @@ def check_lgpl_dll(path, rel):
         raise engine.Refusal("PORTABLE_LGPL_FORMAT", f"{rel}: expected a Windows x64 PE32+ DLL; restore the original or rebuild it") from None
 
 
+# Device names of Windows. PureWindowsPath.is_reserved() did this, but Python 3.15 no longer has it.
+RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                  *(f"{port}{n}" for port in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3")}
+
+
+def is_reserved_name(name):
+    return name.partition(".")[0].partition(":")[0].rstrip(" ").upper() in RESERVED_NAMES
+
+
 def safe_path(rel):
     if not isinstance(rel, str):
         return False
@@ -146,7 +155,7 @@ def safe_path(rel):
         parts = engine.intake.safe_parts(rel)
     except engine.intake.Refused:
         return False
-    return not any(PureWindowsPath(part).is_reserved() for part in parts)
+    return not any(is_reserved_name(part) for part in parts)
 
 
 def reject_links(paths):
