@@ -1,0 +1,2535 @@
+// The native renderer: draws the frames that guest_hooks.cpp collects, with Direct3D 12 through Plume.
+//
+// Vertices and pixels are computed by the title's own shaders, converted from the user's files to shader model 6
+// (port_game_shaders.py). Per draw: guest vertices in r3Verts (root SRV t8), constants in b0 (vertex) and b1 (pixel),
+// textures of samplers 0-3. Depth is D32 with an ordinary LESS_EQUAL test, because the title uses normal depth (near =
+// small z/w).
+//
+// All of this runs on one thread of its own (ThreadMain). It waits for the GPU after every frame, so upload buffers can
+// be reused without further bookkeeping.
+
+#include "frame_generation.h"
+#include "renderer.h"
+
+// Before <windows.h>, which defines min / max.
+#include <rex/types.h>
+
+#include "app_bridge.h"
+
+#include <algorithm>
+
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <filesystem>
+#include <string>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <array>
+#include <unordered_map>
+#include <vector>
+
+#include "plume_render_interface.h"
+#include "plume_d3d12.h"
+#include "shaders/r3vsFallback.hlsl.dxil.h"
+#include "shaders/r3psGeneric.hlsl.dxil.h"
+#include "shaders/r3PresentVert.hlsl.dxil.h"
+#include "shaders/r3PresentFrag.hlsl.dxil.h"
+#include "shaders/r3ShadowApply.hlsl.dxil.h"
+#include "shaders/r3BinkVs.hlsl.dxil.h"
+#include "shaders/r3BinkPs.hlsl.dxil.h"
+#include "shaders/r3ImguiVs.hlsl.dxil.h"
+#include "shaders/r3ImguiPs.hlsl.dxil.h"
+#include "shaders/r3DepthCopyVs.hlsl.dxil.h"
+#include "shaders/r3DepthCopyPs.hlsl.dxil.h"
+#include "shaders/r3SmaaEdgeVs.hlsl.dxil.h"
+#include "shaders/r3SmaaEdgePs.hlsl.dxil.h"
+#include "shaders/r3SmaaWeightVs.hlsl.dxil.h"
+#include "shaders/r3SmaaWeightPs.hlsl.dxil.h"
+#include "shaders/r3SmaaBlendVs.hlsl.dxil.h"
+#include "shaders/r3SmaaBlendPs.hlsl.dxil.h"
+#include "shaders/r3RedPs.hlsl.dxil.h"
+#include "shaders/r3FgFullVs.hlsl.dxil.h"
+#include "shaders/r3FgLumaPs.hlsl.dxil.h"
+#include "shaders/r3FgDownPs.hlsl.dxil.h"
+#include "shaders/r3FgCutPs.hlsl.dxil.h"
+#include "shaders/r3FgCutSumPs.hlsl.dxil.h"
+#include "shaders/r3FgMatchPs.hlsl.dxil.h"
+#include "shaders/r3FgSmoothPs.hlsl.dxil.h"
+#include "shaders/r3FgSynthPs.hlsl.dxil.h"
+#include "smaa/Textures/AreaTex.h"
+#include "smaa/Textures/SearchTex.h"
+#include "game_blobs.inc"
+
+namespace plume {
+extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
+}
+
+namespace r3plume {
+namespace {
+
+using namespace plume;
+
+// --- Direct3D 12 diagnostics ----------------------------------------------------------------------------
+// R3HD_NATIVE_D3D12_DEBUG=1 turns on the validation layer and DRED (breadcrumbs, page faults). That has to happen
+// before the first D3D12 device of the process is created. The messages go to native_renderer.log.
+bool g_d3dDebug = false;
+struct D3D12DebugAtStartup {
+  D3D12DebugAtStartup() {
+    if (!std::getenv("R3HD_NATIVE_D3D12_DEBUG")) return;
+    g_d3dDebug = true;
+    ID3D12Debug* dbg = nullptr;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) {
+      dbg->EnableDebugLayer();
+      dbg->Release();
+    }
+    ID3D12DeviceRemovedExtendedDataSettings* dred = nullptr;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred)))) {
+      dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+      dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+      dred->Release();
+    }
+  }
+} g_d3dDebugAtStartup;
+
+// What took time in the current frame of the renderer thread (hitch log in Draw).
+struct FrameCost {
+  double pipeMs = 0, uploadMs = 0;
+  int pipes = 0, uploads = 0;
+} g_cost;
+double MsSince(std::chrono::steady_clock::time_point t) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+// The pipelines used in earlier runs are created in the background at startup, not at their first draw, which stopped
+// the game for a moment. The list is in cache/ of the game home and can be deleted.
+std::filesystem::path PipelineListPath() {
+  wchar_t exe[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  const std::filesystem::path dir = std::filesystem::path(exe).parent_path(), cache = dir.parent_path() / "cache";
+  std::error_code ec;
+  return (dir.filename() == L"bin" && std::filesystem::is_directory(cache, ec) ? cache : dir) / "native_renderer_pipelines.txt";
+}
+
+FILE* DebugLog() {
+  static FILE* f = _wfopen(L"native_renderer.log", L"w");
+  return f;
+}
+
+#define R3_UCODE
+#include "game_shaders.inc"
+#undef R3_UCODE
+
+struct GameShader {
+  const char* name;
+  const unsigned char* ucode;
+  size_t ucodeSize;
+  const unsigned char* blob;  // nullptr = not converted (substitute used)
+  size_t blobSize;
+  uint32_t extra;  // vertex: 1 = skipped; pixel: mask of samplers
+};
+#define R3VS(n, uc, ucs, blob, bs, skip) GameShader{n, uc, ucs, blob, bs, skip}
+const GameShader kGameVs[] = {
+#include "game_shaders.inc"
+};
+#undef R3VS
+#define R3PS(n, uc, ucs, blob, bs, mask) GameShader{n, uc, ucs, blob, bs, mask}
+const GameShader kGamePs[] = {
+#include "game_shaders.inc"
+};
+#undef R3PS
+constexpr uint32_t kVsCount = sizeof(kGameVs) / sizeof(kGameVs[0]);
+constexpr uint32_t kPsCount = sizeof(kGamePs) / sizeof(kGamePs[0]);
+
+ShaderId MakeId(bool pixel, int entry) {
+  ShaderId id;
+  id.index = entry + 1;
+  if (pixel) {
+    id.samplers = kGamePs[entry].blob ? kGamePs[entry].extra : 1u;
+    if (_stricmp(kGamePs[entry].name, "shadowmap.psh") == 0) id.role = 2;
+    if (_stricmp(kGamePs[entry].name, "mlaa_edge.psh") == 0) id.role = 3;
+    if (_stricmp(kGamePs[entry].name, "c_noov_soft.psh") == 0) id.role = 5;
+    if (_stricmp(kGamePs[entry].name, "redcorrection.psh") == 0) id.role = 6;
+  } else {
+    id.skip = kGameVs[entry].extra != 0;
+    const char* n = kGameVs[entry].name;
+    if (_stricmp(n, "skinningshadow.vsh") == 0) id.role = 1;
+    if (_stricmp(n, "2T_2D.vsh") == 0 || _stricmp(n, "sprite2dt4.vsh") == 0 || _stricmp(n, "2dLine.vsh") == 0) id.role = 4;
+  }
+  return id;
+}
+
+constexpr uint32_t kShadowSize = 1024;  // the title's shadow map: 1024x1024, four tiles of 512x512
+
+constexpr RenderFormat kSwapFormat = RenderFormat::B8G8R8A8_UNORM;
+constexpr RenderFormat kDepthFormat = RenderFormat::D32_FLOAT;  // shadow map
+// Scene depth with stencil: the title marks the characters in the stencil and the shadow pass leaves them out.
+constexpr RenderFormat kSceneDepthFormat = RenderFormat::D32_FLOAT_S8_UINT;
+
+// Comparison function of the Xenos (0 NEVER, 1 LESS, 2 EQUAL, 3 LEQUAL, 4 GREATER, 5 NOTEQUAL, 6 GEQUAL, 7 ALWAYS).
+RenderComparisonFunction XenosCompare(uint32_t f) {
+  switch (f & 7) {
+    case 0: return RenderComparisonFunction::NEVER;
+    case 1: return RenderComparisonFunction::LESS;
+    case 2: return RenderComparisonFunction::EQUAL;
+    case 3: return RenderComparisonFunction::LESS_EQUAL;
+    case 4: return RenderComparisonFunction::GREATER;
+    case 5: return RenderComparisonFunction::NOT_EQUAL;
+    case 6: return RenderComparisonFunction::GREATER_EQUAL;
+  }
+  return RenderComparisonFunction::ALWAYS;
+}
+constexpr uint32_t kBufferCount = 2;
+
+std::once_flag g_once;
+std::mutex g_mu;
+std::condition_variable g_cv;
+Frame g_pending;
+
+// Pool of frame buffers (guarded by g_mu): frames that were drawn or replaced come back here and TakeFrame reuses them
+// without new allocations.
+std::vector<Frame> g_framePool;
+
+void RecycleLocked(Frame&& f) {
+  if (g_framePool.size() >= 4) return;
+  f.verts.clear();
+  f.staticData.clear();
+  f.statics.clear();
+  f.indices.clear();
+  f.consts.clear();
+  f.batches.clear();
+  f.uploads.clear();
+  f.clearColor = 0;
+  f.aspectY = 1.0f;
+  f.submitted = {};
+  f.started = {};
+  g_framePool.push_back(std::move(f));
+}
+
+// Adds to `newer` the textures of an older frame that was never drawn, unless the newer frame uploads them again (a
+// movie uploads the same texture every frame).
+void MergeOlderUploads(std::vector<TextureUpload>& newer, std::vector<TextureUpload>& older) {
+  for (auto& u : older) {
+    bool dup = false;
+    for (const auto& n : newer) dup = dup || n.key == u.key;
+    if (!dup) newer.push_back(std::move(u));
+  }
+}
+// Arena writes of an older frame that was never drawn have to come before those of the newer one.
+void MergeOlderStatics(Frame& newer, Frame& older) {
+  if (older.statics.empty()) return;
+  const uint32_t shift = uint32_t(older.staticData.size());
+  for (StaticWrite& w : newer.statics) w.data += shift;
+  older.staticData.insert(older.staticData.end(), newer.staticData.begin(), newer.staticData.end());
+  older.statics.insert(older.statics.end(), newer.statics.begin(), newer.statics.end());
+  newer.staticData.swap(older.staticData);
+  newer.statics.swap(older.statics);
+  older.staticData.clear();
+  older.statics.clear();
+}
+
+bool g_hasPending = false;
+// Short queue, with V-Sync only. If the game starts its next frame right after submitting one, that frame then waits a
+// whole screen refresh for its turn while its controller input gets old. So SubmitFrame lets the game go on only when
+// the renderer takes its frame or, with frame generation, when the intermediate frame has been shown.
+std::atomic<bool> g_lowLatency{true};
+uint64_t g_submitSeq = 0, g_releasedSeq = 0;  // guarded by g_mu
+void ReleaseGame(uint64_t seq) {
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (g_releasedSeq >= seq) return;
+    g_releasedSeq = seq;
+  }
+  g_cv.notify_all();
+}
+std::atomic<bool> g_resized{false};
+// Scene resolution: 1280x720 times this value, 0 = size of the window.
+std::atomic<int> g_resScale{1};
+std::atomic<bool> g_res15{false};  // PC Settings "1080p (1.5x)": 1920x1080 (only with g_resScale == 1)
+std::atomic<bool> g_sceneChanged{false};
+int ResPixels(int n) { return g_resScale == 1 && g_res15 ? n * 3 / 2 : n * g_resScale; }
+// Soft particles (a copy of the scene depth for C_NOOV_SOFT.psh).
+std::atomic<bool> g_softOn{true};
+// Anti-aliasing with SMAA 1x (r3_smaa.hlsl).
+std::atomic<bool> g_aaOn{true};
+std::filesystem::path g_shotPath;  // guarded by g_mu
+// Frame generation: the setting "Frame Generation" (play.ps1 sets R3HD_EXP_FRAMEGEN to 1 or hybrid).
+bool FrameGenFromEnv() {
+  const char* v = std::getenv("R3HD_EXP_FRAMEGEN");
+  return v && (!std::strcmp(v, "1") || !std::strcmp(v, "hybrid"));
+}
+std::atomic<bool> g_frameGen{FrameGenFromEnv()};
+
+// Gamma curve of the title as a table of 256 RGB values. Guarded by g_mu; g_gammaKind: 0 = none (identity), 1 = 256
+// entries, 2 = piecewise linear.
+float g_gammaLut[256][4];
+int g_gammaKind = 0;
+std::atomic<bool> g_gammaOn{true};
+// Texture filtering as in the title (nearest texel, no anisotropy), or sharp (linear + anisotropic, with hard pixels
+// close up, see R3Tex in r3_common.hlsli). The HUD always uses the title's filtering.
+std::atomic<bool> g_gameFiltering{false};
+std::atomic<float> g_sceneScaleY{1.0f};  // height of the scene target / 720 (SceneScale)
+std::atomic<int> g_aniso{16};  // anisotropic filtering of the sharp mode (1 = off)
+// Character shadows.
+std::atomic<bool> g_shadowsOn{true};
+
+// --- Statistics ------------------------------------------------------------------------------------------
+// Frames per second, CPU time to record a frame, time until the GPU has finished (includes Present), and game frames
+// that were replaced before they were drawn. Averages of the last second.
+std::atomic<bool> g_vsync{true};
+
+// A shortcut goes through the setting, so that the settings overlay shows the same value.
+void SetOption(const char* setting, int v) {
+  if (!r3port::SetSetting(setting, v)) SetHostOption(setting, v);
+}
+struct StatAcc {
+  int frames = 0, skipped = 0;
+  double cpu = 0, gpu = 0;
+};
+StatAcc g_acc;  // renderer thread (skipped: guarded by g_mu)
+Stats g_stats;  // guarded by g_mu
+
+void HandleKey(char key) {
+  if (FILE* f = DebugLog()) std::fprintf(f, "shortcut Ctrl+%c\n", key), std::fflush(f);
+  switch (key) {
+    case 'G': SetOption("plume_gamma", !g_gammaOn); break;
+    case 'V': SetOption("plume_vsync", !g_vsync); break;
+    case 'F': SetOption("plume_game_filtering", !g_gameFiltering); break;
+    case 'C': SetOption("plume_shadows", !g_shadowsOn); break;
+    case 'S': SetOption("plume_soft_particles", !g_softOn); break;
+    case 'A': SetOption("plume_aa", !g_aaOn); break;
+    case 'L': g_lowLatency = !g_lowLatency; break;
+    case 'K': g_frameGen = !g_frameGen; break;
+    case 'R': {
+      const int s = g_resScale;
+      g_res15 = false;
+      SetOption("plume_resolution_scale", s == 0 ? 1 : (s >= 4 ? 0 : s + 1));
+      g_sceneChanged = true;
+      break;
+    }
+  }
+}
+
+// R3HD_NATIVE_DEBUG=1: Ctrl + letter switches parts of the renderer while the game window is active.
+void PollGameWindowKeys(HWND hwnd) {
+  if (!r3port::DebugMode()) return;
+  static bool down[256] = {};
+  const bool active = GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_CONTROL) & 0x8000);
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'R', 'K', 'L'}) {
+    const bool now = active && (GetAsyncKeyState(k) & 0x8000);
+    if (now && !down[uint8_t(k)]) HandleKey(k);
+    down[uint8_t(k)] = now;
+  }
+}
+
+void WriteBmp(const std::filesystem::path& path, const unsigned char* bgra, uint32_t w, uint32_t h, uint32_t pitch) {
+  FILE* f = _wfopen(path.c_str(), L"wb");
+  if (!f) return;
+  const uint32_t row = w * 4, size = 54 + row * h;
+  unsigned char hdr[54] = {'B', 'M'};
+  auto put = [&](int o, uint32_t v) { std::memcpy(hdr + o, &v, 4); };
+  put(2, size); put(10, 54); put(14, 40); put(18, w); put(22, uint32_t(-int32_t(h)));  // top down
+  hdr[26] = 1; hdr[28] = 32; put(34, row * h);
+  std::fwrite(hdr, 1, 54, f);
+  for (uint32_t y = 0; y < h; ++y) std::fwrite(bgra + size_t(y) * pitch, 1, row, f);
+  std::fclose(f);
+}
+
+struct Renderer final {
+  std::unique_ptr<RenderInterface> api;
+  std::unique_ptr<RenderDevice> device;
+  std::unique_ptr<RenderCommandQueue> queue;
+  std::unique_ptr<RenderCommandList> list, list2;  // list2: second half of a frame with V-Sync (Draw)
+  std::unique_ptr<RenderCommandFence> fence;
+  std::unique_ptr<RenderSwapChain> swap;
+  std::unique_ptr<RenderCommandSemaphore> acquire;
+  std::vector<std::unique_ptr<RenderCommandSemaphore>> release;
+  std::vector<std::unique_ptr<RenderFramebuffer>> framebuffers;
+  std::unique_ptr<RenderTexture> depth;
+  // The depth buffers are typeless (R32), because shaders read them too: a D32 view to draw, an R32_FLOAT view to read.
+  // A D32_FLOAT resource with an R32_FLOAT view is an error in D3D12 and lost the device.
+  std::unique_ptr<RenderTextureView> depthSrv, shadowDsv, shadowSrv;
+  // The scene has its own target and reaches the window through the gamma curve (r3_present.hlsl).
+  std::unique_ptr<RenderTexture> scene;
+  std::unique_ptr<RenderFramebuffer> sceneFb;
+  std::unique_ptr<RenderDescriptorSet> sceneSet;
+  std::unique_ptr<RenderPipelineLayout> presentLayout;
+  std::unique_ptr<RenderPipeline> presentPipe;
+  std::unique_ptr<RenderShader> presentVs, presentPs;
+  std::unique_ptr<RenderBuffer> lutBuf;
+  // Character shadows: shadow map (depth) and the pass that applies it (converted from shadowmap.psh).
+  std::unique_ptr<RenderTexture> shadowDepth;
+  std::unique_ptr<RenderFramebuffer> shadowFb, sceneFbRO;
+  std::unique_ptr<RenderPipelineLayout> applyLayout;
+  std::unique_ptr<RenderPipeline> applyPipe;
+  std::unique_ptr<RenderShader> applyPs;
+  std::unique_ptr<RenderBuffer> applyBuf;
+  std::vector<std::unique_ptr<RenderDescriptorSet>> frameSets;  // sets that live until the end of the frame
+  std::vector<std::unique_ptr<RenderTexture>> frameTextures;  // textures replaced during the frame
+  std::vector<std::unique_ptr<RenderFramebuffer>> frameFbs;  // the same for framebuffers
+  // Off-screen targets (draws with another RB_COLOR_INFO than the scene, e.g. the 640x360 glow).
+  struct OffTarget {
+    std::unique_ptr<RenderTexture> color, depth;
+    std::unique_ptr<RenderFramebuffer> fb;
+    uint32_t w = 0, h = 0;
+    uint64_t frame = 0;  // frame of the last clear
+  };
+  std::unordered_map<uint32_t, OffTarget> offs;
+  uint64_t drawFrame = 0;
+  RenderDescriptorRange applyRange{RenderDescriptorRangeType::TEXTURE, 0, 3};
+  std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> texSizes;
+  std::unordered_map<uint64_t, uint32_t> texLevels;  // number of mip levels
+  RenderDescriptorRange sceneRange{RenderDescriptorRangeType::TEXTURE, 0, 1};
+
+  // SMAA: textures t0-t2, samplers s4 (linear) and s5 (nearest), root CBV b0 = metrics of the target.
+  static constexpr uint64_t kAreaTexKey = 1, kSearchTexKey = 2;  // keys in `textures` (those of the title are address << 32)
+  RenderDescriptorRange smaaRanges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 3),
+                                         RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 4, 2)};
+  std::unique_ptr<RenderPipelineLayout> smaaLayout;
+  std::unique_ptr<RenderShader> smaaShaders[6];
+  std::unique_ptr<RenderPipeline> smaaEdgePipe, smaaWeightPipe, smaaBlendPipe;
+  // Frame generation: the current frame waits in `real` while `scene` gets the intermediate one, with the HUD of the
+  // current frame.
+  FrameGen fg;
+  std::unique_ptr<RenderTexture> real;
+  std::unique_ptr<RenderDescriptorSet> realSet;
+  std::unique_ptr<RenderFramebuffer> sceneColorFb;  // scene without depth (to compose the intermediate frame)
+  bool realPending = false;  // PresentReal() still has to show the real frame
+  bool vsyncNow = true;
+  double workMs = 0;  // frame generation: CPU + GPU work on the scene and the intermediate frame, without the wait for the screen
+  std::unique_ptr<RenderShader> redPs;
+  std::unique_ptr<RenderPipeline> redPipe;  // red correction of the title (converted from redcorrection.psh); layout and targets of SMAA
+  std::unique_ptr<RenderSampler> smaaLinear, smaaPoint;
+  std::unique_ptr<RenderBuffer> smaaBuf;
+  std::unique_ptr<RenderTexture> smaaEdges, smaaWeights, smaaOut;
+  std::unique_ptr<RenderFramebuffer> smaaEdgesFb, smaaWeightsFb, smaaOutFb;
+  std::unique_ptr<RenderDescriptorSet> smaaEdgeSet, smaaWeightSet, smaaBlendSet, smaaPresentSet;
+
+  // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthTexKey, with the
+  // layout of the final pass (t0 + root CBV b0).
+  std::unique_ptr<RenderShader> depthCopyVs, depthCopyPs;
+  std::unique_ptr<RenderPipeline> depthCopyPipe;
+  std::unique_ptr<RenderFramebuffer> depthCopyFb;
+  std::unique_ptr<RenderDescriptorSet> depthCopySet;
+  std::unique_ptr<RenderBuffer> depthCopyBuf;
+  std::unique_ptr<RenderPipelineLayout> layout;
+  // key: (vertex shader << 48) | (pixel shader << 32) | RB_BLENDCONTROL
+  std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
+  // Pipelines from the list, created in the background (Prewarm); the renderer thread takes over finished ones
+  // (TakeReady).
+  std::mutex warmMu;
+  std::vector<std::pair<uint64_t, std::unique_ptr<RenderPipeline>>> warmReady;
+  std::atomic<int> warmLeft{0};
+  int warmTotal = 0;
+  std::chrono::steady_clock::time_point warmStart;
+  std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = kGameVs (nullptr = none)
+  std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = kGamePs (nullptr = none)
+  std::unique_ptr<RenderSampler> sampler;
+  std::unique_ptr<RenderBuffer> vbuf, ibuf, cbuf;
+  std::unique_ptr<RenderBuffer> readback;
+  size_t vbufSize = 0, ibufSize = 0, cbufSize = 0;
+  // Textures t0-t3 and samplers s4-s7 (sampler sN of the title -> tN / s(N+4)).
+  RenderDescriptorRange ranges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 4),
+                                     RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 4, 4)};
+  std::unordered_map<uint64_t, std::unique_ptr<RenderTexture>> textures;  // key 0 = white 1x1
+  struct SetKeyHash {
+    size_t operator()(const std::array<uint64_t, 8>& k) const {
+      uint64_t h = 1469598103934665603ull;
+      for (uint64_t v : k) h = (h ^ v) * 1099511628211ull;
+      return size_t(h);
+    }
+  };
+  std::unordered_map<std::array<uint64_t, 8>, std::unique_ptr<RenderDescriptorSet>, SetKeyHash> sets;
+  std::unordered_map<uint32_t, std::unique_ptr<RenderSampler>> samplers;
+
+  // Sampler from the title's state (Batch::samp: addressing, filters, anisotropy from the Xenos fetch constant), or
+  // with sharp filtering (linear + anisotropic) and the title's addressing.
+  // base = use level 0 only (HUD). Mipmaps are made here for every texture, but HUD textures have none on the Xbox 360,
+  // and minified thin lines (the power-up ring) would run together.
+  RenderSampler* Sampler(uint32_t key, bool game, bool base = false) {
+    const int af = std::clamp(g_aniso.load(), 1, 16);  // anisotropy of the sharp mode (setting plume_anisotropy)
+    if (!game) key |= 0x80000000u | (uint32_t(af) << 16);
+    if (base) key |= 0x40000000u;
+    auto it = samplers.find(key);
+    if (it != samplers.end()) return it->second.get();
+    auto addr = [](uint32_t c) {
+      switch (c & 7) {
+        case 0: return RenderTextureAddressMode::WRAP;
+        case 1: return RenderTextureAddressMode::MIRROR;
+        case 3: case 5: case 7: return RenderTextureAddressMode::MIRROR_ONCE;
+        case 6: return RenderTextureAddressMode::BORDER;
+      }
+      return RenderTextureAddressMode::CLAMP;  // 2 (to the last texel), 4 (halfway)
+    };
+    RenderSamplerDesc sd;
+    sd.addressU = addr(key);
+    sd.addressV = addr(key >> 3);
+    sd.addressW = RenderTextureAddressMode::CLAMP;
+    sd.borderColor = RenderBorderColor::TRANSPARENT_BLACK;
+    const uint32_t mag = (key >> 6) & 3, mn = (key >> 8) & 3, mip = (key >> 10) & 3, aniso = (key >> 12) & 7;
+    if (key & 0x80000000u) {
+      sd.minFilter = sd.magFilter = RenderFilter::LINEAR;
+      sd.mipmapMode = RenderMipmapMode::LINEAR;
+      sd.anisotropyEnabled = af > 1;
+      sd.maxAnisotropy = uint32_t(af);
+    } else {
+      sd.magFilter = mag == 0 ? RenderFilter::NEAREST : RenderFilter::LINEAR;
+      sd.minFilter = mn == 0 ? RenderFilter::NEAREST : RenderFilter::LINEAR;
+      sd.mipmapMode = mip == 0 ? RenderMipmapMode::NEAREST : RenderMipmapMode::LINEAR;
+      if (mip == 2) sd.maxLOD = 0.0f;  // base map: the title samples level 0 only (HUD and others)
+      if (aniso >= 1 && aniso <= 5) {
+        sd.anisotropyEnabled = true;
+        sd.maxAnisotropy = 1u << (aniso - 1);
+      }
+    }
+    if (key & 0x40000000u) {
+      sd.maxLOD = 0.0f;
+      sd.mipmapMode = RenderMipmapMode::NEAREST;
+    }
+    auto smp = device->createSampler(sd);
+    RenderSampler* raw = smp.get();
+    samplers[key] = std::move(smp);
+    return raw;
+  }
+
+  // Like DropSets, but while a frame is being recorded: the sets may be in use in the command list, so they live until
+  // the end of the frame (frameSets).
+  void DropSetsLater(uint64_t texKey) {
+    for (auto it = sets.begin(); it != sets.end();) {
+      const auto& k = it->first;
+      if (k[0] == texKey || k[1] == texKey || k[2] == texKey || k[3] == texKey) {
+        frameSets.push_back(std::move(it->second));
+        it = sets.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  // Off-screen target of the title's size gw x gh, scaled like the scene; created at first use.
+  OffTarget* Off(uint32_t id, uint32_t gw, uint32_t gh) {
+    const uint32_t w = std::max(1u, uint32_t(gw * float(sceneW) / 1280.0f + 0.5f));
+    const uint32_t h = std::max(1u, uint32_t(gh * float(sceneH) / 720.0f + 0.5f));
+    OffTarget& o = offs[id];
+    if (!o.color || o.w != w || o.h != h) {
+      if (o.color) frameTextures.push_back(std::move(o.color));
+      if (o.depth) frameTextures.push_back(std::move(o.depth));
+      if (o.fb) frameFbs.push_back(std::move(o.fb));
+      o.color = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
+      o.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat));
+      const RenderTexture* c = o.color.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &c;
+      desc.colorAttachmentsCount = 1;
+      desc.depthAttachment = o.depth.get();
+      o.fb = device->createFramebuffer(desc);
+      o.w = w;
+      o.h = h;
+      o.frame = 0;
+    }
+    return &o;
+  }
+
+  // Resolve of the title (color copy): src -> texture `key` of the same size (created or replaced here).
+  void ResolveInto(uint64_t key, RenderTexture* src, uint32_t w, uint32_t h) {
+    auto it = textures.find(key);
+    auto sz = texSizes.find(key);
+    if (it == textures.end() || sz == texSizes.end() || sz->second != std::make_pair(w, h)) {
+      if (it != textures.end()) {
+        DropSetsLater(key);
+        frameTextures.push_back(std::move(it->second));
+      }
+      textures[key] = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
+      texSizes[key] = {w, h};
+      texLevels[key] = 1;
+    }
+    RenderTexture* dst = textures[key].get();
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(src, RenderTextureLayout::COPY_SOURCE));
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(dst, RenderTextureLayout::COPY_DEST));
+    list->copyTexture(dst, src);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dst, RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(src, RenderTextureLayout::COLOR_WRITE));
+  }
+
+  void DropSets(uint64_t texKey) {
+    for (auto it = sets.begin(); it != sets.end();) {
+      const auto& k = it->first;
+      if (k[0] == texKey || k[1] == texKey || k[2] == texKey || k[3] == texKey) it = sets.erase(it);
+      else ++it;
+    }
+  }
+
+  // Descriptor set for four textures (missing ones are white) and their samplers.
+  // The sampler heap of D3D12 has 2048 places, i.e. about 500 such sets, and this cache would grow without limit (new
+  // levels; every change of filtering needs new sets). Therefore:
+  //   - a change of filtering, or more than kSetTrim sets, empties the cache at the start of a frame
+  //     (the GPU has finished the previous one),
+  //   - within a frame kSetLimit is a hard limit: above it a substitute set is used.
+  static constexpr size_t kSetTrim = 256, kSetLimit = 440;
+  uint32_t setFilterGen = 0;
+  bool setLimitLogged = false;
+
+  void TrimSets() {
+    const uint32_t gen = (g_gameFiltering ? 0x100u : 0u) | uint32_t(std::clamp(g_aniso.load(), 1, 16));
+    if (gen != setFilterGen || sets.size() > kSetTrim) {
+      setFilterGen = gen;
+      sets.clear();
+      samplers.clear();
+    }
+  }
+
+  RenderDescriptorSet* Set(const uint64_t (&tex)[4], const uint16_t (&samp)[4], bool hud = false) {
+    const bool game = g_gameFiltering || hud;
+    std::array<uint64_t, 8> key;
+    bool slotGame[4];
+    for (int i = 0; i < 4; ++i) {
+      key[i] = textures.count(tex[i]) ? tex[i] : 0;
+      // Encoded depth must not be filtered; EDRAM copies (Resolve) are sampled as in the title, without anisotropy.
+      slotGame[i] = game || key[i] == kSceneDepthTexKey || IsResolvedKey(key[i]);
+      key[4 + i] = uint64_t(samp[i]) | (slotGame[i] ? 0 : (0x10000 | (uint64_t(g_aniso.load()) << 20))) |
+                   (hud ? 0x8000000000ull : 0);
+    }
+    auto it = sets.find(key);
+    if (it != sets.end()) return it->second.get();
+    if (sets.size() >= kSetLimit) {  // heap nearly full: a wrong set for one draw is better than a crash
+      if (!setLimitLogged) {
+        setLimitLogged = true;
+        if (FILE* f = DebugLog()) {
+          std::fprintf(f, "descriptor set limit (%zu) reached within one frame, substitute used\n", sets.size());
+          std::fflush(f);
+        }
+      }
+      return sets.begin()->second.get();
+    }
+    auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 2));
+    for (uint32_t i = 0; i < 4; ++i) {
+      set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
+      set->setSampler(4 + i, Sampler(samp[i], slotGame[i], hud));
+    }
+    RenderDescriptorSet* raw = set.get();
+    sets[key] = std::move(set);
+    return raw;
+  }
+
+  ID3D12InfoQueue* info = nullptr;
+
+  // Every 10 s: number and size of the textures and the memory of the graphics card (DXGI budget). Textures are not
+  // freed yet.
+  void LogMemory() {
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - last).count() < 10.0) return;
+    last = now;
+    double texMb = 0;
+    for (const auto& [key, sz] : texSizes) {
+      const auto lv = texLevels.find(key);
+      texMb += double(sz.first) * sz.second * 4.0 * ((lv != texLevels.end() && lv->second > 1) ? 4.0 / 3.0 : 1.0);
+    }
+    texMb /= 1048576.0;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{}, sys{};
+    IDXGIAdapter3* a3 = nullptr;
+    auto* dev = static_cast<D3D12Device*>(device.get());
+    if (dev->adapter && SUCCEEDED(dev->adapter->QueryInterface(IID_PPV_ARGS(&a3)))) {
+      a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+      a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &sys);
+      a3->Release();
+    }
+    if (FILE* f = DebugLog()) {
+      std::fprintf(f, "memory: %zu textures (%.0f MB), %zu sets, VRAM %.0f / %.0f MB, system %.0f / %.0f MB\n",
+                   texSizes.size(), texMb, sets.size(), local.CurrentUsage / 1048576.0, local.Budget / 1048576.0,
+                   sys.CurrentUsage / 1048576.0, sys.Budget / 1048576.0);
+      std::fflush(f);
+    }
+  }
+
+  ID3D12Device8* D3d() const { return static_cast<D3D12Device*>(device.get())->d3d; }
+
+  // Plume does not report a failed CreateGraphicsPipelineState: the object exists with an empty PSO, and using it loses
+  // the device. So it is checked and logged here.
+  bool Valid(std::unique_ptr<RenderPipeline>& p, const char* what) {
+    if (p && static_cast<D3D12GraphicsPipeline*>(p.get())->d3d) return true;
+    if (FILE* f = DebugLog()) {
+      std::fprintf(f, "PIPELINE FAILED: %s\n", what);
+      std::fflush(f);
+    }
+    DrainDebug(what);
+    p.reset();
+    return false;
+  }
+
+  // Copies messages of the validation layer (R3HD_NATIVE_D3D12_DEBUG) and the state after a lost device to the log.
+  void DrainDebug(const char* where) {
+    FILE* f = g_d3dDebug ? DebugLog() : nullptr;
+    if (info && f) {
+      const UINT64 n = info->GetNumStoredMessages();
+      for (UINT64 i = 0; i < n; ++i) {
+        SIZE_T len = 0;
+        info->GetMessage(i, nullptr, &len);
+        std::vector<char> buf(len);
+        auto* m = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
+        if (SUCCEEDED(info->GetMessage(i, m, &len)))
+          std::fprintf(f, "[%s] sev=%d id=%d %.*s\n", where, int(m->Severity), int(m->ID), int(m->DescriptionByteLength),
+                       m->pDescription);
+      }
+      info->ClearStoredMessages();
+    }
+    const HRESULT removed = D3d()->GetDeviceRemovedReason();
+    if (removed == S_OK) return;
+    static bool once = false;
+    if (once) return;
+    once = true;
+    if (!f) f = DebugLog();
+    if (!f) return;
+    std::fprintf(f, "[%s] DEVICE LOST: 0x%08lX\n", where, static_cast<unsigned long>(removed));
+    ID3D12DeviceRemovedExtendedData* dred = nullptr;
+    if (SUCCEEDED(D3d()->QueryInterface(IID_PPV_ARGS(&dred)))) {
+      D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bc = {};
+      if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&bc))) {
+        for (const D3D12_AUTO_BREADCRUMB_NODE* n = bc.pHeadAutoBreadcrumbNode; n; n = n->pNext) {
+          const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+          std::fprintf(f, "  command list: %u operations, %u completed\n", n->BreadcrumbCount, done);
+          for (UINT k = (done > 8 ? done - 8 : 0); k < n->BreadcrumbCount && k < done + 4; ++k)
+            std::fprintf(f, "    %s op %u = %d\n", k == done ? ">>" : "  ", k, int(n->pCommandHistory[k]));
+        }
+      }
+      D3D12_DRED_PAGE_FAULT_OUTPUT pf = {};
+      if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&pf)))
+        std::fprintf(f, "  page fault at GPU address 0x%llX\n", static_cast<unsigned long long>(pf.PageFaultVA));
+      dred->Release();
+    }
+    std::fflush(f);
+  }
+
+  // Xenos blend factor -> Plume (kZero = 0, kOne = 1, kSrcColor = 4 ... kSrcAlphaSaturate = 16).
+  static RenderBlend XenosBlend(uint32_t f) {
+    switch (f) {
+      case 0: return RenderBlend::ZERO;
+      case 1: return RenderBlend::ONE;
+      case 4: return RenderBlend::SRC_COLOR;
+      case 5: return RenderBlend::INV_SRC_COLOR;
+      case 6: return RenderBlend::SRC_ALPHA;
+      case 7: return RenderBlend::INV_SRC_ALPHA;
+      case 8: return RenderBlend::DEST_COLOR;
+      case 9: return RenderBlend::INV_DEST_COLOR;
+      case 10: return RenderBlend::DEST_ALPHA;
+      case 11: return RenderBlend::INV_DEST_ALPHA;
+      case 12: case 14: return RenderBlend::BLEND_FACTOR;
+      case 13: case 15: return RenderBlend::INV_BLEND_FACTOR;
+      case 16: return RenderBlend::SRC_ALPHA_SAT;
+    }
+    return RenderBlend::ONE;
+  }
+  static RenderBlendOperation XenosOp(uint32_t f) {
+    switch (f) {
+      case 1: return RenderBlendOperation::SUBTRACT;
+      case 2: return RenderBlendOperation::MIN;
+      case 3: return RenderBlendOperation::MAX;
+      case 4: return RenderBlendOperation::REV_SUBTRACT;
+    }
+    return RenderBlendOperation::ADD;
+  }
+
+  // Pipeline for shaders, RB_BLENDCONTROL and RB_DEPTHCONTROL of the title (created at first use). RB_DEPTHCONTROL
+  // (device + 10548): bit 0 stencil, 1 depth test, 2 depth write, 4-6 depth function. The stencil is reduced to "mark"
+  // (always, replace with 1), because only the shadows need it.
+  RenderPipeline* Pipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind = 0) {
+    if (shader >= vs.size() || !vs[shader]) shader = 0;
+    if (pixel >= ps.size() || !ps[pixel]) pixel = 0;
+    if (kind == 1) pixel = 0, bc = 0x00010001, dc = 0x36;  // shadow map: depth test LEQUAL + write
+    dc &= 0x77;
+    const uint64_t key = Key(shader, pixel, bc, dc, kind);
+    auto it = pipelines.find(key);
+    if (it != pipelines.end()) return it->second.get();
+    if (warmTotal && TakeReady() && (it = pipelines.find(key)) != pipelines.end()) return it->second.get();
+    const auto t0 = std::chrono::steady_clock::now();
+    auto p = MakePipeline(shader, pixel, bc, dc, kind);
+    g_cost.pipeMs += MsSince(t0);
+    ++g_cost.pipes;
+    char what[96];
+    std::snprintf(what, sizeof(what), "scena vs=%u ps=%u blend=%08X dc=%02X kind=%u", shader, pixel, bc, dc, kind);
+    if (Valid(p, what)) Remember(shader, pixel, bc, dc, kind);
+    RenderPipeline* raw = p.get();
+    pipelines[key] = std::move(p);
+    return raw;
+  }
+
+  static const char* EntryName(bool pixelShader, uint32_t i) {
+    const uint32_t n = pixelShader ? kPsCount : kVsCount;
+    return i == 0 ? "-" : i <= n ? (pixelShader ? kGamePs : kGameVs)[i - 1].name : "bink";
+  }
+
+  // Adds a pipeline to the list, with shader names, because the numbers can change with a new build.
+  void Remember(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
+    if (shader == 0 && pixel == 0) return;  // the test pipeline of Init
+    if (FILE* f = _wfopen(PipelineListPath().c_str(), L"a")) {
+      std::fprintf(f, "%u %s %s %08X %02X\n", kind, EntryName(false, shader), EntryName(true, pixel), bc, dc);
+      std::fclose(f);
+    }
+  }
+
+  bool TakeReady() {
+    std::vector<std::pair<uint64_t, std::unique_ptr<RenderPipeline>>> got;
+    {
+      std::lock_guard<std::mutex> l(warmMu);
+      got.swap(warmReady);
+    }
+    for (auto& [key, p] : got)
+      if (static_cast<D3D12GraphicsPipeline*>(p.get())->d3d) pipelines.try_emplace(key, std::move(p));
+    if (warmTotal && warmLeft.load() == 0 && got.empty()) {
+      if (FILE* f = DebugLog()) {
+        std::fprintf(f, "pipelines from the list: %d ready %.0f ms after the start\n", warmTotal, MsSince(warmStart));
+        std::fflush(f);
+      }
+      warmTotal = 0;
+    }
+    return !got.empty();
+  }
+
+  void Prewarm() {
+    struct Item {
+      uint32_t shader, pixel, bc, dc, kind;
+    };
+    auto items = std::make_shared<std::vector<Item>>();
+    std::unordered_map<std::string, uint32_t> vsBy, psBy;
+    for (uint32_t i = 0; i < vs.size(); ++i) vsBy.emplace(EntryName(false, i), i);
+    for (uint32_t i = 0; i < ps.size(); ++i) psBy.emplace(EntryName(true, i), i);
+    if (FILE* f = _wfopen(PipelineListPath().c_str(), L"r")) {
+      unsigned kind, bc, dc;
+      char v[128], p[128];
+      std::unordered_map<uint64_t, bool> seen;
+      while (items->size() < 4096 && std::fscanf(f, "%u %127s %127s %x %x", &kind, v, p, &bc, &dc) == 5) {
+        const auto a = vsBy.find(v), b = psBy.find(p);
+        if (kind > 1 || a == vsBy.end() || b == psBy.end() || !vs[a->second] || !ps[b->second]) continue;
+        if (seen.emplace(Key(a->second, b->second, bc, dc & 0x77, kind), true).second)
+          items->push_back({a->second, b->second, bc, dc & 0x77, kind});
+      }
+      std::fclose(f);
+    }
+    if (items->empty()) return;
+    warmStart = std::chrono::steady_clock::now();
+    warmTotal = int(items->size());
+    warmLeft = warmTotal;
+    auto next = std::make_shared<std::atomic<size_t>>(0);
+    const unsigned n = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
+    for (unsigned t = 0; t < n; ++t)
+      std::thread([this, items, next] {  // the Renderer lives until the end of the process (ThreadMain)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        for (size_t i; (i = next->fetch_add(1)) < items->size();) {
+          const Item& e = (*items)[i];
+          auto p = MakePipeline(e.shader, e.pixel, e.bc, e.dc, e.kind);
+          {
+            std::lock_guard<std::mutex> l(warmMu);
+            warmReady.emplace_back(Key(e.shader, e.pixel, e.bc, e.dc, e.kind), std::move(p));
+          }
+          --warmLeft;
+        }
+      }).detach();
+  }
+
+  static uint64_t Key(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
+    const uint64_t bkey = (bc & 0x1FFF) | (((bc >> 16) & 0x1FFF) << 13);
+    return (uint64_t(kind) << 60) | (uint64_t(shader & 0x3FF) << 50) | (uint64_t(pixel & 0x3FF) << 40) |
+           (uint64_t(dc) << 26) | bkey;
+  }
+
+  // Only creates it (any thread: a D3D12 device is free-threaded).
+  std::unique_ptr<RenderPipeline> MakePipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
+    const bool blend = bc != 0x00010001;
+    RenderBlendDesc bd;
+    bd.blendEnabled = blend;
+    bd.srcBlend = XenosBlend(bc & 31);
+    bd.blendOp = XenosOp((bc >> 5) & 7);
+    bd.dstBlend = XenosBlend((bc >> 8) & 31);
+    // D3D12 does not allow color factors for the alpha channel (e.g. multiplying with DEST_COLOR in both, blend
+    // 00080008 of soft smoke): the pipeline was not created and the draw was lost. For alpha they become the matching
+    // alpha factors, which is what the hardware does anyway.
+    auto alphaOnly = [](RenderBlend f) {
+      switch (f) {
+        case RenderBlend::SRC_COLOR: return RenderBlend::SRC_ALPHA;
+        case RenderBlend::INV_SRC_COLOR: return RenderBlend::INV_SRC_ALPHA;
+        case RenderBlend::DEST_COLOR: return RenderBlend::DEST_ALPHA;
+        case RenderBlend::INV_DEST_COLOR: return RenderBlend::INV_DEST_ALPHA;
+        default: return f;
+      }
+    };
+    bd.srcBlendAlpha = alphaOnly(XenosBlend((bc >> 16) & 31));
+    bd.blendOpAlpha = XenosOp((bc >> 21) & 7);
+    bd.dstBlendAlpha = alphaOnly(XenosBlend((bc >> 24) & 31));
+    RenderGraphicsPipelineDesc desc;
+    desc.pipelineLayout = layout.get();
+    desc.vertexShader = vs[shader].get();
+    desc.pixelShader = kind == 1 ? nullptr : ps[pixel].get();
+    desc.renderTargetFormat[0] = kSwapFormat;
+    desc.renderTargetBlend[0] = bd;
+    desc.renderTargetCount = kind == 1 ? 0 : 1;  // shadow map: depth only
+    desc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+    desc.cullMode = RenderCullMode::NONE;
+    desc.depthEnabled = (dc & 2) != 0;
+    desc.depthWriteEnabled = (dc & 4) != 0;
+    desc.depthFunction = XenosCompare(dc >> 4);
+    desc.depthTargetFormat = kind == 1 ? kDepthFormat : kSceneDepthFormat;
+    if (kind != 1 && (dc & 1)) {
+      desc.stencilEnabled = true;
+      desc.stencilReadMask = desc.stencilWriteMask = 0xFF;
+      desc.stencilReference = 1;
+      desc.stencilFrontFace.passOp = RenderStencilOp::REPLACE;
+      desc.stencilFrontFace.compareFunction = RenderComparisonFunction::ALWAYS;
+      desc.stencilBackFace = desc.stencilFrontFace;
+    }
+    return device->createGraphicsPipeline(desc);
+  }
+
+  uint32_t sceneW = 0, sceneH = 0;  // size of the scene target (CreateFramebuffers)
+  int sceneScale = 1;  // scale it was created with (0 = size of the window)
+
+  // SMAA targets in the size of the scene, and descriptor sets (after AreaTex / SearchTex were uploaded in Init).
+  void CreateSmaaTargets(uint32_t w, uint32_t h) {
+    if (!smaaLinear || !textures.count(kAreaTexKey) || !textures.count(kSearchTexKey)) return;
+    auto target = [&](std::unique_ptr<RenderTexture>& tex, std::unique_ptr<RenderFramebuffer>& fb, RenderFormat fmt) {
+      tex = device->createTexture(RenderTextureDesc::ColorTarget(w, h, fmt));
+      const RenderTexture* color = tex.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      fb = device->createFramebuffer(desc);
+    };
+    target(smaaEdges, smaaEdgesFb, RenderFormat::R8G8B8A8_UNORM);
+    target(smaaWeights, smaaWeightsFb, RenderFormat::R8G8B8A8_UNORM);
+    target(smaaOut, smaaOutFb, kSwapFormat);
+    auto set = [&](std::unique_ptr<RenderDescriptorSet>& s, std::initializer_list<const RenderTexture*> tex) {
+      s = device->createDescriptorSet(RenderDescriptorSetDesc(smaaRanges, 2));
+      uint32_t i = 0;
+      for (const RenderTexture* t : tex) s->setTexture(i++, const_cast<RenderTexture*>(t), RenderTextureLayout::SHADER_READ);
+      for (; i < 3; ++i) s->setTexture(i, textures[0].get(), RenderTextureLayout::SHADER_READ);
+      s->setSampler(3, smaaLinear.get());
+      s->setSampler(4, smaaPoint.get());
+    };
+    set(smaaEdgeSet, {scene.get()});
+    set(smaaWeightSet, {smaaEdges.get(), textures[kAreaTexKey].get(), textures[kSearchTexKey].get()});
+    set(smaaBlendSet, {scene.get(), smaaWeights.get()});
+    smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+    smaaPresentSet->setTexture(0, smaaOut.get(), RenderTextureLayout::SHADER_READ);
+  }
+
+  // SMAA 1x on the scene -> smaaOut.
+  bool RunSmaa() {
+    if (!smaaPresentSet || !smaaEdgePipe || !smaaWeightPipe || !smaaBlendPipe) return false;
+    auto* m = static_cast<float*>(smaaBuf->map());
+    m[0] = 1.0f / float(sceneW);
+    m[1] = 1.0f / float(sceneH);
+    m[2] = float(sceneW);
+    m[3] = float(sceneH);
+    smaaBuf->unmap();
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->setGraphicsPipelineLayout(smaaLayout.get());
+    struct Pass {
+      RenderTexture* out;
+      RenderFramebuffer* fb;
+      RenderPipeline* pipe;
+      RenderDescriptorSet* set;
+    } passes[3] = {{smaaEdges.get(), smaaEdgesFb.get(), smaaEdgePipe.get(), smaaEdgeSet.get()},
+                   {smaaWeights.get(), smaaWeightsFb.get(), smaaWeightPipe.get(), smaaWeightSet.get()},
+                   {smaaOut.get(), smaaOutFb.get(), smaaBlendPipe.get(), smaaBlendSet.get()}};
+    for (const Pass& p : passes) {
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(p.out, RenderTextureLayout::COLOR_WRITE));
+      list->setFramebuffer(p.fb);
+      list->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+      list->setPipeline(p.pipe);
+      list->setGraphicsPipelineLayout(smaaLayout.get());
+      list->setGraphicsDescriptorSet(p.set, 0);
+      list->setGraphicsRootDescriptor(RenderBufferReference(smaaBuf.get()), 0);
+      list->drawInstanced(3, 1, 0, 0);
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(p.out, RenderTextureLayout::SHADER_READ));
+    }
+    return true;
+  }
+
+  // --- Overlays of the runtime (Dear ImGui) ------------------------------------------------------------------
+  // The GPU backend normally draws them. With the null backend app_bridge.cpp records them on the UI thread and they
+  // are drawn here (r3_imgui.hlsl).
+  std::unique_ptr<RenderPipelineLayout> imLayout;
+  std::unique_ptr<RenderShader> imVs, imPs;
+  std::unique_ptr<RenderPipeline> imPipe;
+  std::unique_ptr<RenderSampler> imSampler;
+  std::unique_ptr<RenderBuffer> imVbuf, imIbuf, imCbuf;
+  size_t imVcap = 0, imIcap = 0;
+  RenderDescriptorRange imRanges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 1),
+                                       RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 1, 1)};
+  struct ImTex {
+    std::unique_ptr<RenderTexture> tex;
+    std::unique_ptr<RenderDescriptorSet> set;
+  };
+  struct HostImTex {
+    ImTex im;
+    std::weak_ptr<const r3port::OverlayTexture> source;
+  };
+  std::unordered_map<uint64_t, HostImTex> imTextures;  // OverlayTexture::id
+  std::vector<std::unique_ptr<RenderBuffer>> imStaging;  // staging buffers until the end of the frame
+  std::vector<uint32_t> imIdx;
+
+  // Texture of an overlay on the GPU (uploaded at first use).
+  RenderDescriptorSet* ImTexture(const std::shared_ptr<const r3port::OverlayTexture>& t) {
+    if (auto it = imTextures.find(t->id); it != imTextures.end()) return it->second.im.set.get();
+    const uint32_t w = t->width, h = t->height, row = (w + 63) & ~63u;
+    auto staging = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(row) * 4 * h));
+    auto* dst = static_cast<uint8_t*>(staging->map());
+    for (uint32_t y = 0; y < h; ++y)
+      std::memcpy(dst + size_t(y) * row * 4, t->rgba.data() + size_t(y) * w * 4, size_t(w) * 4);
+    staging->unmap();
+    HostImTex e;
+    e.source = t;
+    e.im.tex = device->createTexture(RenderTextureDesc::Texture2D(w, h, 1, RenderFormat::R8G8B8A8_UNORM));
+    e.im.set = device->createDescriptorSet(RenderDescriptorSetDesc(imRanges, 2));
+    e.im.set->setTexture(0, e.im.tex.get(), RenderTextureLayout::SHADER_READ);
+    e.im.set->setSampler(1, imSampler.get());
+    RenderTexture* tex = e.im.tex.get();
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(tex, RenderTextureLayout::COPY_DEST));
+    list->copyTextureRegion(RenderTextureCopyLocation::Subresource(tex),
+                            RenderTextureCopyLocation::PlacedFootprint(staging.get(), RenderFormat::R8G8B8A8_UNORM, w, h,
+                                                                       1, row, 0));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
+    imStaging.push_back(std::move(staging));
+    return (imTextures[t->id] = std::move(e)).im.set.get();
+  }
+
+  // Overlays from the UI thread (r3port::Overlay) on top of the picture, while the command list is being recorded.
+  void RenderHostOverlay(const r3port::OverlayFrame& f) {
+    if (!imPipe || f.items.empty() || f.vertices.empty() || f.width <= 0 || f.height <= 0) return;
+    for (auto it = imTextures.begin(); it != imTextures.end();) {  // the GPU has finished the previous frame
+      if (it->second.source.expired()) it = imTextures.erase(it);
+      else ++it;
+    }
+    if (!imWhite) {
+      imWhite = std::make_shared<r3port::OverlayTexture>();
+      imWhite->width = imWhite->height = 1;  // id 0: the overlays count from 1
+      imWhite->rgba.assign(4, 255);
+    }
+    auto fill = [&](std::unique_ptr<RenderBuffer>& buf, size_t& cap, const void* data, size_t n, RenderBufferDesc desc) {
+      if (n > cap) {
+        cap = n + n / 2 + 65536;
+        desc.size = cap;
+        buf = device->createBuffer(desc);
+      }
+      std::memcpy(buf->map(), data, n);
+      buf->unmap();
+    };
+    const size_t ibytes = f.indices.size() * 4;
+    fill(imVbuf, imVcap, f.vertices.data(), f.vertices.size() * sizeof(r3port::OverlayVertex), RenderBufferDesc::UploadBuffer(0));
+    fill(imIbuf, imIcap, f.indices.data(), ibytes, RenderBufferDesc::IndexBuffer(0, RenderHeapType::UPLOAD));
+    auto* c = static_cast<float*>(imCbuf->map());
+    c[0] = 2.0f / f.width;
+    c[1] = -2.0f / f.height;
+    c[2] = -1.0f;
+    c[3] = 1.0f;
+    imCbuf->unmap();
+    std::vector<RenderDescriptorSet*> itemSets;
+    for (const auto& it : f.items) itemSets.push_back(ImTexture(it.texture ? it.texture : imWhite));
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(f.pixelW), float(f.pixelH)));
+    list->setPipeline(imPipe.get());
+    list->setGraphicsPipelineLayout(imLayout.get());
+    list->setGraphicsRootDescriptor(RenderBufferReference(imCbuf.get()), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(imVbuf.get()), 1);
+    RenderIndexBufferView iview(imIbuf.get(), uint32_t(ibytes), RenderFormat::R32_UINT);
+    list->setIndexBuffer(&iview);
+    for (size_t i = 0; i < f.items.size(); ++i) {
+      const auto& it = f.items[i];
+      list->setGraphicsDescriptorSet(itemSets[i], 0);
+      list->setScissors(RenderRect(it.clip[0], it.clip[1], it.clip[2], it.clip[3]));
+      list->drawIndexedInstanced(it.indexCount, 1, it.firstIndex, 0, 0);
+    }
+  }
+  std::shared_ptr<r3port::OverlayTexture> imWhite;
+
+  bool InitOverlays() {
+    RenderDescriptorSetDesc sd(imRanges, 2);
+    RenderRootDescriptorDesc roots[2] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                         RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::SHADER_RESOURCE)};
+    RenderPipelineLayoutDesc ld;
+    ld.descriptorSetDescs = &sd;
+    ld.descriptorSetDescsCount = 1;
+    ld.rootDescriptorDescs = roots;
+    ld.rootDescriptorDescsCount = 2;
+    imLayout = device->createPipelineLayout(ld);
+    imVs = device->createShader(r3ImguiVsBlobDXIL, sizeof(r3ImguiVsBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
+    imPs = device->createShader(r3ImguiPsBlobDXIL, sizeof(r3ImguiPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+    RenderBlendDesc bd;
+    bd.blendEnabled = true;
+    bd.srcBlend = RenderBlend::SRC_ALPHA;
+    bd.dstBlend = RenderBlend::INV_SRC_ALPHA;
+    bd.blendOp = RenderBlendOperation::ADD;
+    bd.srcBlendAlpha = RenderBlend::ONE;
+    bd.dstBlendAlpha = RenderBlend::INV_SRC_ALPHA;
+    bd.blendOpAlpha = RenderBlendOperation::ADD;
+    RenderGraphicsPipelineDesc pd;
+    pd.pipelineLayout = imLayout.get();
+    pd.vertexShader = imVs.get();
+    pd.pixelShader = imPs.get();
+    pd.renderTargetFormat[0] = kSwapFormat;
+    pd.renderTargetBlend[0] = bd;
+    pd.renderTargetCount = 1;
+    pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+    pd.cullMode = RenderCullMode::NONE;
+    imPipe = device->createGraphicsPipeline(pd);
+    if (!Valid(imPipe, "overlays")) {
+      imPipe.reset();
+      return false;
+    }
+    RenderSamplerDesc smp;
+    smp.minFilter = smp.magFilter = RenderFilter::LINEAR;
+    smp.mipmapMode = RenderMipmapMode::NEAREST;
+    smp.addressU = smp.addressV = smp.addressW = RenderTextureAddressMode::CLAMP;
+    imSampler = device->createSampler(smp);
+    imCbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+    return true;
+  }
+
+  // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
+  void CopySceneColor() {
+    RenderTexture* sc = textures[kSceneColorTexKey].get();
+    if (!sc) return;
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(sc, RenderTextureLayout::COPY_DEST));
+    list->copyTexture(sc, scene.get());
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(sc, RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(sceneFb.get());
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+  }
+
+  // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
+  void CopySceneDepth(float ox, float oy, float vw, float vh) {
+    RenderTexture* dc = textures[kSceneDepthTexKey].get();
+    if (!dc || !depthCopyPipe || !depthCopySet) return;
+    auto* p = static_cast<float*>(depthCopyBuf->map());
+    p[0] = ox;
+    p[1] = oy;
+    p[2] = vw / float(sceneW);
+    p[3] = vh / float(sceneH);
+    depthCopyBuf->unmap();
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dc, RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(depthCopyFb.get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->setPipeline(depthCopyPipe.get());
+    list->setGraphicsPipelineLayout(presentLayout.get());
+    list->setGraphicsDescriptorSet(depthCopySet.get(), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(depthCopyBuf.get()), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dc, RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(sceneFb.get());
+  }
+
+  // SMAA at the place of the title's MLAA: scene (without HUD) -> smaaOut -> back to the scene; the HUD is drawn after
+  // it. Leaves the scene target set for further draws (the caller sets the viewport).
+  bool SmaaIntoScene() {
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    const bool ok = RunSmaa();
+    if (ok) {
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COPY_SOURCE));
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_DEST));
+      list->copyTexture(scene.get(), smaaOut.get());
+    }
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(sceneFb.get());
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    return true;
+  }
+
+  // Red correction of the title (last pass over the picture): scene -> smaaOut -> back to the scene.
+  void RedIntoScene(uint32_t constOffset) {
+    if (!redPipe || !smaaEdgeSet || !smaaOutFb) return;
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(smaaOutFb.get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->setPipeline(redPipe.get());
+    list->setGraphicsPipelineLayout(smaaLayout.get());
+    list->setGraphicsDescriptorSet(smaaEdgeSet.get(), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), constOffset), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COPY_SOURCE));
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_DEST));
+    list->copyTexture(scene.get(), smaaOut.get());
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(sceneFb.get());
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+  }
+
+  void CreateFramebuffers() {
+    framebuffers.clear();
+    for (auto& [id, o] : offs) {  // the size depends on the scene; they come back at their next use
+      if (o.color) frameTextures.push_back(std::move(o.color));
+      if (o.depth) frameTextures.push_back(std::move(o.depth));
+      if (o.fb) frameFbs.push_back(std::move(o.fb));
+    }
+    offs.clear();
+    depthCopySet.reset();
+    depthCopyFb.reset();
+    if (textures.count(kSceneDepthTexKey)) {
+      DropSets(kSceneDepthTexKey);
+      textures.erase(kSceneDepthTexKey);
+    }
+    if (textures.count(kSceneColorTexKey)) {
+      DropSets(kSceneColorTexKey);
+      textures.erase(kSceneColorTexKey);
+    }
+    smaaEdgeSet.reset();
+    smaaWeightSet.reset();
+    smaaBlendSet.reset();
+    smaaPresentSet.reset();
+    smaaEdgesFb.reset();
+    smaaWeightsFb.reset();
+    smaaOutFb.reset();
+    smaaEdges.reset();
+    smaaWeights.reset();
+    smaaOut.reset();
+    fg.Release();
+    realSet.reset();
+    real.reset();
+    sceneColorFb.reset();
+    realPending = false;
+    sceneFb.reset();
+    sceneFbRO.reset();
+    sceneSet.reset();
+    scene.reset();
+    depthSrv.reset();
+    depth.reset();
+    if (swap->isEmpty()) return;
+    const int scale = g_resScale;
+    sceneScale = scale;
+    sceneW = scale > 0 ? uint32_t(ResPixels(1280)) : swap->getWidth();
+    sceneH = scale > 0 ? uint32_t(ResPixels(720)) : swap->getHeight();
+    r3port::SetSurface(swap->getWidth(), swap->getHeight());
+    if (scale > 0)  // 16:10 window: 1280x800 times the scale, with the same pixel width
+      sceneH = uint32_t(float(sceneH) / r3port::SurfaceAspectY(swap->getWidth(), swap->getHeight()) + 0.5f);
+    g_sceneScaleY = std::min(float(sceneW) / 1280.0f, float(sceneH) / 720.0f);
+    const uint32_t w = sceneW, h = sceneH;
+    // D32_FLOAT_S8_UINT: Plume creates an R32G8X24_TYPELESS resource with depth views to write and to read.
+    depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat));
+    // The view to read it in a shader has to be explicit. Without one, setTexture makes an SRV with the format of the
+    // resource (R32G8X24_TYPELESS), which is invalid: the GPU read from address 0 and lost the device. Plume turns
+    // D32S8 into R32_FLOAT_X8X24_TYPELESS.
+    depthSrv = depth->createTextureView(RenderTextureViewDesc::Texture2D(kSceneDepthFormat));
+    scene = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
+    {
+      const RenderTexture* color = scene.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      desc.depthAttachment = depth.get();
+      sceneFb = device->createFramebuffer(desc);
+      desc.depthAttachmentReadOnly = true;  // the shadow pass reads the scene depth
+      sceneFbRO = device->createFramebuffer(desc);
+    }
+    sceneSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+    sceneSet->setTexture(0, scene.get(), RenderTextureLayout::SHADER_READ);
+    {
+      const RenderTexture* color = scene.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      sceneColorFb = device->createFramebuffer(desc);
+    }
+    {
+      auto dc = device->createTexture(RenderTextureDesc::ColorTarget(w, h, RenderFormat::R8G8B8A8_UNORM));
+      const RenderTexture* color = dc.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      depthCopyFb = device->createFramebuffer(desc);
+      depthCopySet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+      depthCopySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+      textures[kSceneDepthTexKey] = std::move(dc);
+      texSizes[kSceneDepthTexKey] = {w, h};
+      texLevels[kSceneDepthTexKey] = 1;
+    }
+    textures[kSceneColorTexKey] = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
+    texSizes[kSceneColorTexKey] = {w, h};
+    texLevels[kSceneColorTexKey] = 1;
+    CreateSmaaTargets(w, h);
+    for (uint32_t i = 0; i < swap->getTextureCount(); i++) {
+      const RenderTexture* color = swap->getTexture(i);
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      framebuffers.push_back(device->createFramebuffer(desc));
+    }
+  }
+
+  // Mip chain (levels 1..n) from level 0 in RGBA8: average of 2x2 texels; with an odd size the last column / row counts
+  // twice. Only level 0 of a guest texture is decoded, because its mipmaps have another, partly packed layout. Without
+  // mipmaps the distance flickered.
+  static void BuildMips(const TextureUpload& u, std::vector<std::vector<uint8_t>>& levels) {
+    uint32_t pw = u.width, ph = u.height;
+    const uint8_t* prev = u.rgba.data();
+    while (pw > 1 || ph > 1) {
+      const uint32_t w = pw > 1 ? pw / 2 : 1, h = ph > 1 ? ph / 2 : 1;
+      std::vector<uint8_t> lv(size_t(w) * h * 4);
+      for (uint32_t y = 0; y < h; ++y) {
+        const uint32_t y0 = std::min(2 * y, ph - 1), y1 = std::min(2 * y + 1, ph - 1);
+        for (uint32_t x = 0; x < w; ++x) {
+          const uint32_t x0 = std::min(2 * x, pw - 1), x1 = std::min(2 * x + 1, pw - 1);
+          const uint8_t* a = prev + (size_t(y0) * pw + x0) * 4;
+          const uint8_t* b = prev + (size_t(y0) * pw + x1) * 4;
+          const uint8_t* c = prev + (size_t(y1) * pw + x0) * 4;
+          const uint8_t* d = prev + (size_t(y1) * pw + x1) * 4;
+          uint8_t* o = &lv[(size_t(y) * w + x) * 4];
+          for (int k = 0; k < 4; ++k) o[k] = uint8_t((a[k] + b[k] + c[k] + d[k] + 2) / 4);
+        }
+      }
+      levels.push_back(std::move(lv));
+      prev = levels.back().data();
+      pw = w;
+      ph = h;
+    }
+    PreserveAlphaCoverage(u, levels);
+  }
+
+  // Textures that are cut out by the alpha test (leaves, grass, grates): averaging alpha makes them thinner with
+  // distance until they vanish. For textures with nearly binary alpha (90% of the texels < 16 or > 239) the alpha of
+  // every level is scaled so that the share of texels with alpha >= 0.5 stays that of level 0 (coverage preserving,
+  // after Castano). Smooth alpha (smoke, particles) is left alone.
+  static void PreserveAlphaCoverage(const TextureUpload& u, std::vector<std::vector<uint8_t>>& levels) {
+    const size_t n0 = size_t(u.width) * u.height;
+    if (levels.empty() || n0 == 0) return;
+    size_t binary = 0, covered = 0;
+    for (size_t i = 0; i < n0; ++i) {
+      const uint8_t a = u.rgba[4 * i + 3];
+      binary += (a < 16 || a > 239);
+      covered += (a >= 128);
+    }
+    if (binary * 10 < n0 * 9 || covered == 0 || covered == n0) return;
+    const double target = double(covered) / double(n0);
+    for (auto& lv : levels) {
+      const size_t n = lv.size() / 4;
+      auto coverage = [&](double scale) {
+        size_t c = 0;
+        for (size_t i = 0; i < n; ++i) c += (lv[4 * i + 3] * scale >= 127.5);
+        return double(c) / double(n);
+      };
+      double lo = 0.0, hi = 8.0;
+      for (int it = 0; it < 12; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (coverage(mid) < target) lo = mid; else hi = mid;
+      }
+      const double scale = hi;
+      for (size_t i = 0; i < n; ++i) lv[4 * i + 3] = uint8_t(std::min(255.0, lv[4 * i + 3] * scale + 0.5));
+    }
+  }
+
+  // Creates the textures of the list and records their upload at the start of the command list. Returns the staging
+  // buffer, which has to live until the end of the frame.
+  std::unique_ptr<RenderBuffer> Upload(const std::vector<TextureUpload>& ups) {
+    if (ups.empty()) return nullptr;
+    struct Level {
+      uint32_t w, h;
+      const uint8_t* px;
+      uint64_t offset;
+    };
+    std::vector<std::vector<std::vector<uint8_t>>> mips(ups.size());
+    std::vector<std::vector<Level>> levels(ups.size());
+    uint64_t total = 0;
+    for (size_t i = 0; i < ups.size(); ++i) {
+      const auto& u = ups[i];
+      if (u.mips) BuildMips(u, mips[i]);
+      auto add = [&](uint32_t w, uint32_t h, const uint8_t* px) {
+        total = (total + 511) & ~uint64_t(511);  // D3D12: offsets are aligned to 512 bytes
+        levels[i].push_back({w, h, px, total});
+        total += uint64_t((w + 63) & ~63u) * 4 * h;  // rows are aligned to 256 bytes
+      };
+      add(u.width, u.height, u.rgba.data());
+      uint32_t w = u.width, h = u.height;
+      for (const auto& lv : mips[i]) {
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+        add(w, h, lv.data());
+      }
+    }
+    auto staging = device->createBuffer(RenderBufferDesc::UploadBuffer(total));
+    auto* dst = static_cast<uint8_t*>(staging->map());
+    for (const auto& lvs : levels)
+      for (const Level& l : lvs) {
+        const uint32_t rowPixels = (l.w + 63) & ~63u;
+        for (uint32_t y = 0; y < l.h; ++y)
+          std::memcpy(dst + l.offset + size_t(y) * rowPixels * 4, l.px + size_t(y) * l.w * 4, size_t(l.w) * 4);
+      }
+    staging->unmap();
+    for (size_t i = 0; i < ups.size(); ++i) {
+      const auto& u = ups[i];
+      const uint32_t count = uint32_t(levels[i].size());
+      // The same texture with the same size and number of levels (movie frames, changed contents): overwrite it, so
+      // that descriptor sets still point to a living resource.
+      RenderTexture* tex = nullptr;
+      auto old = textures.find(u.key);
+      auto oldSize = texSizes.find(u.key);
+      auto oldLevels = texLevels.find(u.key);
+      if (old != textures.end() && oldSize != texSizes.end() && oldSize->second.first == u.width &&
+          oldSize->second.second == u.height && oldLevels != texLevels.end() && oldLevels->second == count) {
+        tex = old->second.get();
+      } else {
+        if (old != textures.end()) DropSets(u.key);
+        auto created =
+            device->createTexture(RenderTextureDesc::Texture2D(u.width, u.height, count, RenderFormat::R8G8B8A8_UNORM));
+        tex = created.get();
+        if (!static_cast<D3D12Texture*>(tex)->d3d) {  // CreateResource failed (e.g. out of memory)
+          if (FILE* f = DebugLog()) {
+            std::fprintf(f, "TEXTURE NOT CREATED %ux%u (%u levels), textures: %zu\n", u.width, u.height, count,
+                         textures.size());
+            std::fflush(f);
+          }
+        }
+        textures[u.key] = std::move(created);
+        texSizes[u.key] = {u.width, u.height};
+        texLevels[u.key] = count;
+      }
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(tex, RenderTextureLayout::COPY_DEST));
+      for (uint32_t m = 0; m < count; ++m) {
+        const Level& l = levels[i][m];
+        list->copyTextureRegion(RenderTextureCopyLocation::Subresource(tex, m),
+                                RenderTextureCopyLocation::PlacedFootprint(staging.get(), RenderFormat::R8G8B8A8_UNORM,
+                                                                           l.w, l.h, 1, (l.w + 63) & ~63u, l.offset));
+      }
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
+    }
+    return staging;
+  }
+
+  bool Init(HWND hwnd) {
+    api = CreateD3D12Interface();
+    if (!api) return false;
+    device = api->createDevice();
+    if (!device) return false;
+    vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + kDynamicVertBytes));
+    vbufSize = size_t(kStaticArenaBytes) + kDynamicVertBytes;
+    if (g_d3dDebug && SUCCEEDED(D3d()->QueryInterface(IID_PPV_ARGS(&info)))) {
+      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, FALSE);
+      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, FALSE);
+      info->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
+      if (FILE* f = DebugLog()) std::fprintf(f, "D3D12 validation layer active\n");
+    }
+    queue = device->createCommandQueue(RenderCommandListType::DIRECT);
+    fence = device->createCommandFence();
+    swap = queue->createSwapChain(RenderSwapChainDesc(hwnd, kSwapFormat, kBufferCount));
+    swap->resize();
+    list = queue->createCommandList();
+    list2 = queue->createCommandList();
+    acquire = device->createCommandSemaphore();
+    CreateFramebuffers();
+
+    RenderSamplerDesc sd;  // LINEAR + WRAP by default
+    sd.anisotropyEnabled = true;
+    sd.maxAnisotropy = 16;
+    sampler = device->createSampler(sd);
+
+    // Layout: set 0 = textures and samplers; root CBVs b0 / b1 = constants of the draw, root SRV t8 = guest vertices
+    // (ByteAddressBuffer). No input layout: the shaders fetch the vertices themselves.
+    RenderDescriptorSetDesc setDesc(ranges, 2);
+    RenderRootDescriptorDesc roots[3] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                         RenderRootDescriptorDesc(8, 0, RenderRootDescriptorType::SHADER_RESOURCE),
+                                         RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::CONSTANT_BUFFER)};
+    RenderPipelineLayoutDesc layoutDesc;
+    layoutDesc.descriptorSetDescs = &setDesc;
+    layoutDesc.descriptorSetDescsCount = 1;
+    layoutDesc.rootDescriptorDescs = roots;
+    layoutDesc.rootDescriptorDescsCount = 3;
+    layout = device->createPipelineLayout(layoutDesc);
+
+    vs.push_back(device->createShader(r3vsFallbackBlobDXIL, sizeof(r3vsFallbackBlobDXIL), "R3VSMain", RenderShaderFormat::DXIL));
+    for (const GameShader& g : kGameVs)
+      vs.push_back(g.blob ? device->createShader(g.blob, g.blobSize, "R3VSMain", RenderShaderFormat::DXIL) : nullptr);
+    ps.push_back(device->createShader(r3psGenericBlobDXIL, sizeof(r3psGenericBlobDXIL), "PSMain", RenderShaderFormat::DXIL));
+    for (const GameShader& g : kGamePs)
+      ps.push_back(g.blob ? device->createShader(g.blob, g.blobSize, "R3PSMain", RenderShaderFormat::DXIL) : nullptr);
+    // Bink movie: right after the shaders of the title (BinkShader).
+    vs.push_back(device->createShader(r3BinkVsBlobDXIL, sizeof(r3BinkVsBlobDXIL), "R3VSMain", RenderShaderFormat::DXIL));
+    ps.push_back(device->createShader(r3BinkPsBlobDXIL, sizeof(r3BinkPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL));
+    if (!Pipeline(0, 0, 0x00010001, 0x36)) return false;
+    Prewarm();
+
+    // Final pass: scene -> window through the gamma curve (t0 = scene, b0 = table).
+    {
+      RenderDescriptorSetDesc presentSet(&sceneRange, 1);
+      RenderRootDescriptorDesc lutRoot(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER);
+      RenderPipelineLayoutDesc ld;
+      ld.descriptorSetDescs = &presentSet;
+      ld.descriptorSetDescsCount = 1;
+      ld.rootDescriptorDescs = &lutRoot;
+      ld.rootDescriptorDescsCount = 1;
+      presentLayout = device->createPipelineLayout(ld);
+      presentVs = device->createShader(r3PresentVertBlobDXIL, sizeof(r3PresentVertBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
+      presentPs = device->createShader(r3PresentFragBlobDXIL, sizeof(r3PresentFragBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      RenderGraphicsPipelineDesc pd;
+      pd.pipelineLayout = presentLayout.get();
+      pd.vertexShader = presentVs.get();
+      pd.pixelShader = presentPs.get();
+      pd.renderTargetFormat[0] = kSwapFormat;
+      pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
+      pd.renderTargetCount = 1;
+      pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+      pd.cullMode = RenderCullMode::NONE;
+      presentPipe = device->createGraphicsPipeline(pd);
+      if (!Valid(presentPipe, "final pass")) return false;
+      // Depth copy for soft particles: the same layout (t0 + b0), RGBA8 target.
+      depthCopyVs = device->createShader(r3DepthCopyVsBlobDXIL, sizeof(r3DepthCopyVsBlobDXIL), "VSMain", RenderShaderFormat::DXIL);
+      depthCopyPs = device->createShader(r3DepthCopyPsBlobDXIL, sizeof(r3DepthCopyPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      pd.vertexShader = depthCopyVs.get();
+      pd.pixelShader = depthCopyPs.get();
+      pd.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
+      depthCopyPipe = device->createGraphicsPipeline(pd);
+      Valid(depthCopyPipe, "depth copy");
+      depthCopyBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+      lutBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256 * 16 + 256, RenderBufferFlag::CONSTANT));
+    }
+
+    // Character shadows: 1024x1024 shadow map (depth) and the pass that applies it to the scene.
+    {
+      shadowDepth = device->createTexture(RenderTextureDesc::DepthTarget(kShadowSize, kShadowSize, RenderFormat::R32_TYPELESS));
+      shadowDsv = shadowDepth->createTextureView(RenderTextureViewDesc::Texture2D(kDepthFormat));
+      shadowSrv = shadowDepth->createTextureView(RenderTextureViewDesc::Texture2D(RenderFormat::R32_FLOAT));
+      RenderFramebufferDesc fd;
+      fd.depthAttachment = shadowDepth.get();
+      fd.depthAttachmentView = shadowDsv.get();
+      shadowFb = device->createFramebuffer(fd);
+
+      RenderDescriptorSetDesc applySetDesc(&applyRange, 1);
+      RenderRootDescriptorDesc roots2[2] = {RenderRootDescriptorDesc(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER),
+                                            RenderRootDescriptorDesc(1, 0, RenderRootDescriptorType::CONSTANT_BUFFER)};
+      RenderPipelineLayoutDesc ld;
+      ld.descriptorSetDescs = &applySetDesc;
+      ld.descriptorSetDescsCount = 1;
+      ld.rootDescriptorDescs = roots2;
+      ld.rootDescriptorDescsCount = 2;
+      applyLayout = device->createPipelineLayout(ld);
+      applyPs = device->createShader(r3ShadowApplyBlobDXIL, sizeof(r3ShadowApplyBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      RenderBlendDesc bd;  // result x scene color (the title multiplies a copy of the scene in the shader)
+      bd.blendEnabled = true;
+      bd.srcBlend = RenderBlend::DEST_COLOR;
+      bd.dstBlend = RenderBlend::ZERO;
+      bd.blendOp = RenderBlendOperation::ADD;
+      bd.srcBlendAlpha = RenderBlend::ZERO;
+      bd.dstBlendAlpha = RenderBlend::ONE;
+      bd.blendOpAlpha = RenderBlendOperation::ADD;
+      RenderGraphicsPipelineDesc pd;
+      pd.pipelineLayout = applyLayout.get();
+      pd.vertexShader = presentVs.get();
+      pd.pixelShader = applyPs.get();
+      pd.renderTargetFormat[0] = kSwapFormat;
+      pd.renderTargetBlend[0] = bd;
+      pd.renderTargetCount = 1;
+      pd.depthTargetFormat = kSceneDepthFormat;  // scene depth is bound read-only
+      // As in the title: shadows only where the stencil is 0 (not on the characters that cast them).
+      pd.stencilEnabled = true;
+      pd.stencilReadMask = 0xFF;
+      pd.stencilWriteMask = 0;
+      pd.stencilReference = 0;
+      pd.stencilFrontFace.compareFunction = RenderComparisonFunction::EQUAL;
+      pd.stencilBackFace = pd.stencilFrontFace;
+      pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+      pd.cullMode = RenderCullMode::NONE;
+      applyPipe = device->createGraphicsPipeline(pd);
+      Valid(applyPipe, "shadow pass");
+      applyBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+    }
+
+    // SMAA: layout, shaders, pipelines, samplers (linear and nearest, clamp).
+    {
+      RenderDescriptorSetDesc sd2(smaaRanges, 2);
+      RenderRootDescriptorDesc root(0, 0, RenderRootDescriptorType::CONSTANT_BUFFER);
+      RenderPipelineLayoutDesc ld;
+      ld.descriptorSetDescs = &sd2;
+      ld.descriptorSetDescsCount = 1;
+      ld.rootDescriptorDescs = &root;
+      ld.rootDescriptorDescsCount = 1;
+      smaaLayout = device->createPipelineLayout(ld);
+      struct Blob {
+        const void* data;
+        size_t size;
+        const char* entry;
+      } blobs[6] = {{r3SmaaEdgeVsBlobDXIL, sizeof(r3SmaaEdgeVsBlobDXIL), "EdgeVS"},
+                    {r3SmaaEdgePsBlobDXIL, sizeof(r3SmaaEdgePsBlobDXIL), "EdgePS"},
+                    {r3SmaaWeightVsBlobDXIL, sizeof(r3SmaaWeightVsBlobDXIL), "WeightVS"},
+                    {r3SmaaWeightPsBlobDXIL, sizeof(r3SmaaWeightPsBlobDXIL), "WeightPS"},
+                    {r3SmaaBlendVsBlobDXIL, sizeof(r3SmaaBlendVsBlobDXIL), "BlendVS"},
+                    {r3SmaaBlendPsBlobDXIL, sizeof(r3SmaaBlendPsBlobDXIL), "BlendPS"}};
+      for (int i = 0; i < 6; ++i)
+        smaaShaders[i] = device->createShader(blobs[i].data, blobs[i].size, blobs[i].entry, RenderShaderFormat::DXIL);
+      auto pipe = [&](int vs, RenderFormat fmt, const char* what) {
+        RenderGraphicsPipelineDesc pd;
+        pd.pipelineLayout = smaaLayout.get();
+        pd.vertexShader = smaaShaders[vs].get();
+        pd.pixelShader = smaaShaders[vs + 1].get();
+        pd.renderTargetFormat[0] = fmt;
+        pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
+        pd.renderTargetCount = 1;
+        pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+        pd.cullMode = RenderCullMode::NONE;
+        auto p = device->createGraphicsPipeline(pd);
+        Valid(p, what);
+        return p;
+      };
+      smaaEdgePipe = pipe(0, RenderFormat::R8G8B8A8_UNORM, "SMAA edges");
+      smaaWeightPipe = pipe(2, RenderFormat::R8G8B8A8_UNORM, "SMAA weights");
+      smaaBlendPipe = pipe(4, kSwapFormat, "SMAA blend");
+      redPs = device->createShader(r3RedPsBlobDXIL, sizeof(r3RedPsBlobDXIL), "PSMain", RenderShaderFormat::DXIL);
+      {
+        RenderGraphicsPipelineDesc pd;
+        pd.pipelineLayout = smaaLayout.get();
+        pd.vertexShader = presentVs.get();
+        pd.pixelShader = redPs.get();
+        pd.renderTargetFormat[0] = kSwapFormat;
+        pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
+        pd.renderTargetCount = 1;
+        pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+        pd.cullMode = RenderCullMode::NONE;
+        redPipe = device->createGraphicsPipeline(pd);
+        Valid(redPipe, "korekcja czerwieni");
+      }
+#define R3_FG_BLOB(n) {r3Fg##n##BlobDXIL, sizeof(r3Fg##n##BlobDXIL)}
+      const FrameGen::Blob fgPs[FrameGen::kPassCount] = {R3_FG_BLOB(LumaPs), R3_FG_BLOB(DownPs), R3_FG_BLOB(CutPs),
+                                                         R3_FG_BLOB(CutSumPs), R3_FG_BLOB(MatchPs), R3_FG_BLOB(SmoothPs),
+                                                         R3_FG_BLOB(SynthPs)};
+      if (!fg.Init(device.get(), R3_FG_BLOB(FullVs), fgPs, kSwapFormat, RenderShaderFormat::DXIL))
+        if (FILE* f = DebugLog()) std::fprintf(f, "frame generation not available (pipeline)\n"), std::fflush(f);
+#undef R3_FG_BLOB
+      RenderSamplerDesc lin;
+      lin.minFilter = lin.magFilter = RenderFilter::LINEAR;
+      lin.mipmapMode = RenderMipmapMode::NEAREST;
+      lin.addressU = lin.addressV = lin.addressW = RenderTextureAddressMode::CLAMP;
+      smaaLinear = device->createSampler(lin);
+      RenderSamplerDesc pt = lin;
+      pt.minFilter = pt.magFilter = RenderFilter::NEAREST;
+      smaaPoint = device->createSampler(pt);
+      smaaBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+    }
+
+    // White 1x1 texture for draws without one; the SMAA tables (AreaTex RG8, SearchTex R8) as RGBA8.
+    list->begin();
+    TextureUpload white{0, 1, 1, {255, 255, 255, 255}, false};
+    TextureUpload area{kAreaTexKey, AREATEX_WIDTH, AREATEX_HEIGHT, {}, false};
+    area.rgba.resize(size_t(AREATEX_WIDTH) * AREATEX_HEIGHT * 4, 0);
+    for (size_t i = 0; i < size_t(AREATEX_WIDTH) * AREATEX_HEIGHT; ++i) {
+      area.rgba[4 * i] = areaTexBytes[2 * i];
+      area.rgba[4 * i + 1] = areaTexBytes[2 * i + 1];
+    }
+    TextureUpload search{kSearchTexKey, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, {}, false};
+    search.rgba.resize(size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT * 4, 0);
+    for (size_t i = 0; i < size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT; ++i) search.rgba[4 * i] = searchTexBytes[i];
+    auto staging = Upload({white, area, search});
+    list->end();
+    const RenderCommandList* cmd = list.get();
+    queue->executeCommandLists(&cmd, 1, nullptr, 0, nullptr, 0, fence.get());
+    queue->waitForCommandFence(fence.get());
+    CreateSmaaTargets(sceneW, sceneH);  // now that AreaTex / SearchTex exist
+    InitOverlays();
+    DrainDebug("init");
+    return true;
+  }
+
+  // Shadow pass (the title's draw with shadowmap.psh): scene depth read-only, shadow map and noise as textures, pixel
+  // constants of the title (b1) from the draw; the result is multiplied with the scene color.
+  void ApplyShadows(const Batch& b, const Frame& fr, float ox, float oy, float vw, float vh) {
+    (void)fr;
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
+    list->setFramebuffer(sceneFbRO.get());
+    uint32_t nw = 0, nh = 0;
+    const RenderTexture* noise = textures[0].get();
+    if (auto it = textures.find(b.tex[3]); b.tex[3] && it != textures.end()) {
+      noise = it->second.get();
+      nw = texSizes[b.tex[3]].first;
+      nh = texSizes[b.tex[3]].second;
+    }
+    auto* p = static_cast<float*>(applyBuf->map());
+    p[0] = ox; p[1] = oy; p[2] = 1.0f / vw; p[3] = 1.0f / vh;
+    p[4] = float(nw); p[5] = float(nh); p[6] = p[7] = 0.0f;
+    applyBuf->unmap();
+    frameSets.push_back(device->createDescriptorSet(RenderDescriptorSetDesc(&applyRange, 1)));
+    RenderDescriptorSet* applySet = frameSets.back().get();
+    applySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+    applySet->setTexture(1, shadowDepth.get(), RenderTextureLayout::SHADER_READ, shadowSrv.get());
+    applySet->setTexture(2, noise, RenderTextureLayout::SHADER_READ);
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setPipeline(applyPipe.get());
+    list->setGraphicsPipelineLayout(applyLayout.get());
+    list->setGraphicsDescriptorSet(applySet, 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(applyBuf.get()), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 1);
+    list->drawInstanced(3, 1, 0, 0);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(sceneFb.get());
+    list->setViewports(RenderViewport(ox, oy, vw, vh));
+  }
+
+  // Writes to the static arena, before a new frame is drawn (the GPU has finished the previous one).
+  void ApplyStatics(Frame& fr) {
+    if (fr.statics.empty() || !vbuf) return;
+    auto* dst = static_cast<uint8_t*>(vbuf->map());
+    for (const StaticWrite& w : fr.statics)
+      if (uint64_t(w.offset) + uint64_t(w.words) * 4 <= kStaticArenaBytes)
+        std::memcpy(dst + w.offset, fr.staticData.data() + w.data, size_t(w.words) * 4);
+    vbuf->unmap();
+    fr.statics.clear();
+    fr.staticData.clear();
+  }
+
+  // A picture (the scene or a kept frame) through the gamma curve into the window, with the overlays on top. Table and
+  // scaling: lutBuf.
+  void PresentPass(RenderTexture* tex, uint32_t image, uint32_t w, uint32_t h, RenderDescriptorSet* set) {
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(framebuffers[image].get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(w), float(h)));
+    list->setScissors(RenderRect(0, 0, w, h));
+    list->setPipeline(presentPipe.get());
+    list->setGraphicsPipelineLayout(presentLayout.get());
+    list->setGraphicsDescriptorSet(set, 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(lutBuf.get()), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    // Overlays of the runtime (settings, console, notifications).
+    {
+      if (const auto overlay = r3port::Overlay()) RenderHostOverlay(*overlay);
+    }
+  }
+
+  // Second half of a frame with frame generation: the real picture that Draw() kept.
+  bool PresentReal() {
+    if (!realPending || !real) return false;
+    realPending = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    uint32_t image = 0;
+    if (swap->isEmpty() || !swap->acquireTexture(acquire.get(), &image)) return false;
+    imStaging.clear();
+    list->begin();
+    RenderTexture* tex = swap->getTexture(image);
+    PresentPass(tex, image, swap->getWidth(), swap->getHeight(), realSet.get());
+    list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
+    list->end();
+    if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) return false;
+    while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
+    const RenderCommandList* cmd = list.get();
+    RenderCommandSemaphore* wait = acquire.get();
+    RenderCommandSemaphore* signal = release[image].get();
+    const auto t1 = std::chrono::steady_clock::now();
+    queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
+    swap->present(image, &signal, 1);
+    queue->waitForCommandFence(fence.get());
+    g_acc.frames++;
+    g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    g_acc.gpu += MsSince(t1);
+    return true;
+  }
+
+  // capture: keep the picture without the HUD; generate: show the intermediate frame and leave the real one to
+  // PresentReal(). Returns true if the frame, with its texture uploads, went to the GPU.
+  bool Draw(const Frame& fr, bool capture = false, bool generate = false) {
+    const auto t0 = std::chrono::steady_clock::now();
+    realPending = false;
+    if (generate) {  // a capture gets the real frame, not the intermediate one
+      std::lock_guard<std::mutex> l(g_mu);
+      if (!g_shotPath.empty()) generate = false;
+    }
+    if (swap->isVsyncEnabled() != vsyncNow) swap->setVsyncEnabled(vsyncNow);
+    if (g_resized.exchange(false)) {
+      framebuffers.clear();
+      if (!swap->resize()) {  // e.g. the window is closing: try again at the next draw
+        g_resized = true;
+        return false;
+      }
+      CreateFramebuffers();
+    }
+    if (g_sceneChanged.exchange(false)) CreateFramebuffers();
+    if (swap->isEmpty() || !depth || !scene) return false;  // minimized window
+
+    // Table of the gamma curve for the final pass.
+    {
+      auto* lut = static_cast<float*>(lutBuf->map());
+      std::lock_guard<std::mutex> l(g_mu);
+      if (g_gammaKind) {
+        std::memcpy(lut, g_gammaLut, sizeof(g_gammaLut));
+      } else {
+        for (int i = 0; i < 256; ++i) lut[4 * i] = lut[4 * i + 1] = lut[4 * i + 2] = lut[4 * i + 3] = i / 255.0f;
+      }
+      lut[1024] = (g_gammaOn && g_gammaKind) ? 1.0f : 0.0f;
+      lut[1025] = lut[1026] = lut[1027] = 0.0f;
+      lutBuf->unmap();
+    }
+    // Scaling of the scene to the window (r3_present.hlsl): r3Map and r3Rect, filled in below when the window size is
+    // known.
+
+    // Buffers of the frame (upload heap; they can be overwritten, because every frame waits for the GPU).
+    auto fill = [&](std::unique_ptr<RenderBuffer>& buf, size_t& cap, const void* src, size_t n, RenderBufferDesc desc) {
+      if (n > cap) {
+        cap = n + n / 2 + 65536;
+        desc.size = cap;
+        buf = device->createBuffer(desc);
+      }
+      if (n) {
+        std::memcpy(buf->map(), src, n);
+        buf->unmap();
+      }
+    };
+    const size_t vbytes = fr.verts.size() * 4, ibytes = fr.indices.size() * 4;
+    const bool any = ibytes && !fr.consts.empty() && vbuf;  // all vertices may be in the arena
+    if (any) {
+      if (vbytes && vbytes <= kDynamicVertBytes) {
+        auto* dst = static_cast<uint8_t*>(vbuf->map());
+        std::memcpy(dst + kStaticArenaBytes, fr.verts.data(), vbytes);
+        vbuf->unmap();
+      }
+      fill(ibuf, ibufSize, fr.indices.data(), ibytes, RenderBufferDesc::IndexBuffer(0, RenderHeapType::UPLOAD));
+      fill(cbuf, cbufSize, fr.consts.data(), fr.consts.size(), RenderBufferDesc::UploadBuffer(0, RenderBufferFlag::CONSTANT));
+    }
+
+    uint32_t image = 0;
+    if (!swap->acquireTexture(acquire.get(), &image)) return false;
+    frameSets.clear();  // the GPU has finished the previous frame
+    frameTextures.clear();
+    frameFbs.clear();
+    ++drawFrame;
+    imStaging.clear();
+    TrimSets();
+    list->begin();
+    if (warmTotal) TakeReady();
+    g_cost = FrameCost{};
+    const auto tu = std::chrono::steady_clock::now();
+    auto staging = Upload(fr.uploads);
+    g_cost.uploadMs = MsSince(tu);
+    g_cost.uploads = int(fr.uploads.size());
+    RenderTexture* tex = swap->getTexture(image);
+    const uint32_t w = swap->getWidth(), h = swap->getHeight();
+    // The title renders 16:9 (16:10 in a 16:10 window, except for movies); other shapes get black bars instead of a
+    // stretched picture.
+    const float aspect = 16.0f / 9.0f * fr.aspectY;
+    float wvw = float(w), wvh = float(h);
+    if (wvw > wvh * aspect) wvw = wvh * aspect; else wvh = wvw / aspect;
+    const float wox = (float(w) - wvw) * 0.5f, woy = (float(h) - wvh) * 0.5f;
+    // The picture inside the scene target: all of it at a fixed resolution, as in the window at window size.
+    const bool fixedRes = sceneScale > 0;
+    const float vw = fixedRes ? float(sceneW) : wvw;
+    const float vh = fixedRes ? std::min(float(sceneH), std::round(float(sceneW) / aspect)) : wvh;
+    const float ox = fixedRes ? 0.0f : wox, oy = fixedRes ? std::floor((float(sceneH) - vh) * 0.5f) : woy;
+    // Viewport of the title (1280x720) -> rectangle of the picture inside the scene target.
+    auto sceneViewport = [&](const Batch& b) {
+      const float sx = vw / 1280.0f, sy = vh / 720.0f;
+      return RenderViewport(ox + b.viewport[0] * sx, oy + b.viewport[1] * sy, b.viewport[2] * sx, b.viewport[3] * sy);
+    };
+
+    // 1. Shadow map: the characters into the 1024x1024 depth buffer, each in its tile (viewport of the title).
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(shadowDepth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(shadowFb.get());
+    list->setScissors(RenderRect(0, 0, kShadowSize, kShadowSize));
+    list->clearDepth(true, 1.0f);
+    bool anyShadow = false, anyApply = false;
+    if (any) {
+      list->setGraphicsPipelineLayout(layout.get());
+      list->setGraphicsRootDescriptor(RenderBufferReference(vbuf.get()), 1);
+      RenderIndexBufferView iview(ibuf.get(), uint32_t(ibytes), RenderFormat::R32_UINT);
+      list->setIndexBuffer(&iview);
+      for (const Batch& b : fr.batches) {
+        if (b.kind != 1) continue;
+        RenderPipeline* pipe = Pipeline(b.shader, 0, 0x00010001, 0x36, 1);
+        if (!pipe) continue;
+        anyShadow = true;
+        list->setPipeline(pipe);
+        list->setGraphicsDescriptorSet(Set(b.tex, b.samp), 0);
+        list->setViewports(RenderViewport(b.viewport[0], b.viewport[1], b.viewport[2], b.viewport[3]));
+        list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.constOffset), 0);
+        list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 2);
+        list->drawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
+      }
+    }
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(shadowDepth.get(), RenderTextureLayout::SHADER_READ));
+
+    // 2. The scene in the order of the title; the shadow pass (kind 2) interrupts it for a moment.
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(sceneFb.get());
+    list->setViewports(RenderViewport(ox, oy, vw, vh));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    {
+      const uint32_t cc = fr.clearColor;  // as in the title; it shows through gaps in the sky
+      list->clearColor(0, RenderColor(((cc >> 16) & 255) / 255.0f, ((cc >> 8) & 255) / 255.0f, (cc & 255) / 255.0f, 1.0f));
+    }
+    list->clearDepthStencil(true, true, 1.0f, 0);
+    if (any) {
+      RenderIndexBufferView iview(ibuf.get(), uint32_t(ibytes), RenderFormat::R32_UINT);
+      auto bindScene = [&] {
+        list->setGraphicsPipelineLayout(layout.get());
+        list->setGraphicsRootDescriptor(RenderBufferReference(vbuf.get()), 1);
+        list->setIndexBuffer(&iview);
+      };
+      bindScene();
+      const RenderDescriptorSet* bound = nullptr;
+      RenderPipeline* boundPipe = nullptr;
+      bool afterAa = false;  // after the title's MLAA only the HUD is drawn
+      bool depthCopied = false;
+      bool sceneDirty = true;  // something was drawn since the last copy of the scene color
+      uint32_t curOff = 0;  // current target: 0 = scene, otherwise off-screen
+      OffTarget* curT = nullptr;
+      auto bindTarget = [&] {
+        if (curT) {
+          list->setFramebuffer(curT->fb.get());
+          list->setScissors(RenderRect(0, 0, curT->w, curT->h));
+        } else {
+          list->setFramebuffer(sceneFb.get());
+          list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+        }
+      };
+      auto useTarget = [&](uint32_t id, uint32_t gw, uint32_t gh) {
+        if (id == curOff) return;
+        curOff = id;
+        curT = id ? Off(id, gw, gh) : nullptr;
+        if (curT) {
+          list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(curT->color.get(), RenderTextureLayout::COLOR_WRITE));
+          list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(curT->depth.get(), RenderTextureLayout::DEPTH_WRITE));
+        }
+        bindTarget();
+        if (curT && curT->frame != drawFrame) {  // first time in this frame
+          curT->frame = drawFrame;
+          list->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+          list->clearDepthStencil(true, true, 1.0f, 0);
+        }
+      };
+      size_t hudFrom = 0;  // first draw after the title's MLAA (only the HUD from there), 0 = none
+      auto drawBatches = [&](size_t from, bool hudOnly) {
+      for (size_t bi = from; bi < fr.batches.size(); ++bi) {
+        const Batch& b = fr.batches[bi];
+        if (b.kind == 1) continue;
+        if (hudOnly && b.kind != 5 && (b.kind != 0 || b.offscreen)) continue;
+        // Color resolve: copy of the current contents of a target to a texture (e.g. scene -> glow, glow -> AutoGlow).
+        if (b.kind == 4 && b.resolveKey) {
+          RenderTexture* src = scene.get();
+          uint32_t sw = sceneW, sh = sceneH;
+          if (b.resolveSrc) {
+            auto it = offs.find(b.resolveSrc);
+            if (it == offs.end() || !it->second.color) continue;
+            src = it->second.color.get();
+            sw = it->second.w;
+            sh = it->second.h;
+          }
+          ResolveInto(b.resolveKey, src, sw, sh);
+          bindTarget();
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+          continue;
+        }
+        if (b.kind != 0 || !b.offscreen) useTarget(0, 0, 0);  // our own passes (depth, shadows, SMAA) work on the scene
+        if (b.kind == 0 && b.offscreen) {
+          useTarget(b.offscreen, b.offW, b.offH);
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+        }
+        if (b.sceneColor && sceneDirty && (b.tex[0] == kSceneColorTexKey || b.tex[1] == kSceneColorTexKey ||
+                                           b.tex[2] == kSceneColorTexKey || b.tex[3] == kSceneColorTexKey)) {
+          CopySceneColor();
+          sceneDirty = false;
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+        }
+        if (b.clearDepth) list->clearDepthStencil(true, true, 1.0f, 0);
+        if (b.kind == 4) {  // Resolve of the title: copy the depth at the same moment
+          if ((b.resolve & 0x80000000u) && g_softOn) {  // copy of the scene depth (1280x720 target)
+            CopySceneDepth(ox, oy, vw, vh);
+            depthCopied = true;
+            bindScene();
+            bound = nullptr;
+            boundPipe = nullptr;
+          }
+          continue;
+        }
+        if (b.softDepth && !depthCopied && g_softOn) {
+          CopySceneDepth(ox, oy, vw, vh);
+          depthCopied = true;
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+        }
+        if (b.kind == 3 && capture && !hudFrom) {
+          afterAa = true;
+          if (g_aaOn) SmaaIntoScene();
+          hudFrom = bi + 1;
+          fg.Capture(list.get(), scene.get(), sceneW, sceneH);
+          bindTarget();
+          list->setViewports(RenderViewport(ox, oy, vw, vh));
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+          continue;
+        }
+        if (b.kind == 3) {
+          afterAa = true;
+          if (g_aaOn && SmaaIntoScene()) {
+            list->setViewports(RenderViewport(ox, oy, vw, vh));
+            bindScene();
+            bound = nullptr;
+            boundPipe = nullptr;
+          }
+          continue;
+        }
+        if (b.kind == 5) {
+          RedIntoScene(b.psOffset);
+          list->setViewports(RenderViewport(ox, oy, vw, vh));
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+          sceneDirty = true;
+          continue;
+        }
+        if (b.kind == 2) {
+          if (anyShadow && g_shadowsOn && applyPipe) {
+            ApplyShadows(b, fr, ox, oy, vw, vh);
+            anyApply = true;
+          }
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
+          continue;
+        }
+        RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl);
+        if (!pipe) continue;
+        if (pipe != boundPipe) {
+          boundPipe = pipe;
+          list->setPipeline(pipe);
+        }
+        uint64_t tex4[4] = {b.tex[0], b.tex[1], b.tex[2], b.tex[3]};
+        if (b.softDepth && !g_softOn) tex4[1] = 0;  // off: white = far away, particles without softening
+        RenderDescriptorSet* set = Set(tex4, b.samp, b.hud || afterAa);
+        if (set != bound) {
+          bound = set;
+          list->setGraphicsDescriptorSet(set, 0);
+        }
+        // Overlays without depth write (LESS / LEQUAL, blended) often lie in the same plane as the geometry below them
+        // but use other vertices, e.g. the glowing stripes of the board stage. With large world coordinates the
+        // rounding of mul(pos, MVP) puts them some 10 LSB (24-bit) behind it, and the test drops them. A slightly
+        // narrower depth range of the viewport moves depths of about 0.9-1 forward by 64 LSB. The depth bias of the
+        // pipeline does not work here: for triangles that cross the near plane it can be huge, and overlays appeared in
+        // front of Rayman.
+        const uint32_t dcz = b.depthCtl;
+        const bool overlay = (dcz & 2) && !(dcz & 4) && b.blend != 0x00010001u &&
+                             (((dcz >> 4) & 7) == 1 || ((dcz >> 4) & 7) == 3);
+        RenderViewport vp;
+        if (curT) {  // off-screen target: viewport of the title scaled to it (without the offset of the scene in the window)
+          const float sx = float(curT->w) / float(b.offW ? b.offW : 1280), sy = float(curT->h) / float(b.offH ? b.offH : 720);
+          vp = RenderViewport(b.viewport[0] * sx, b.viewport[1] * sy, b.viewport[2] * sx, b.viewport[3] * sy);
+        } else {
+          vp = sceneViewport(b);
+        }
+        if (overlay) vp.maxDepth = 1.0f - 64.0f / 16777216.0f;
+        list->setViewports(vp);
+        list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.constOffset), 0);
+        list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 2);
+        list->drawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
+        sceneDirty = true;
+      }
+      };
+      drawBatches(0, false);
+      useTarget(0, 0, 0);
+      if (capture && !hudFrom) fg.Reset();  // a movie or a screen without a scene: nothing to interpolate
+      if (generate && hudFrom && fg.Ready() && sceneColorFb) {
+        // The real frame waits in `real`; the scene gets the intermediate one, and the HUD of this frame once more on
+        // top.
+        if (!real) {
+          real = device->createTexture(RenderTextureDesc::ColorTarget(sceneW, sceneH, kSwapFormat));
+          realSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+          realSet->setTexture(0, real.get(), RenderTextureLayout::SHADER_READ);
+        }
+        list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));
+        list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(real.get(), RenderTextureLayout::COPY_DEST));
+        list->copyTexture(real.get(), scene.get());
+        list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(real.get(), RenderTextureLayout::SHADER_READ));
+        list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+        fg.Synth(list.get(), sceneColorFb.get());
+        bindTarget();
+        bindScene();
+        bound = nullptr;
+        boundPipe = nullptr;
+        drawBatches(hudFrom, true);
+        realPending = true;
+      }
+      if (hudFrom) fg.Advance();
+    } else if (capture) {
+      fg.Reset();
+    }
+    // Final pass: the scene through the gamma curve to the window (scaled to the picture area).
+    {
+      auto* lut = static_cast<float*>(lutBuf->map());
+      const float sx = vw / wvw, sy = vh / wvh;
+      lut[1028] = sx;
+      lut[1029] = sy;
+      lut[1030] = ox - wox * sx;
+      lut[1031] = oy - woy * sy;
+      lut[1032] = wox;
+      lut[1033] = woy;
+      lut[1034] = wox + wvw;
+      lut[1035] = woy + wvh;
+      lutBuf->unmap();
+    }
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    if (realPending) {
+      // Frame generation: scene and intermediate frame go in a list of their own that does not use the back buffer. A
+      // list that uses it waits on the GPU until the screen releases it, and its time looked like an overloaded card.
+      list->end();
+      if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
+        realPending = false;
+        g_frameGen = false;
+        if (FILE* f = DebugLog()) std::fprintf(f, "frame generation off: command list rejected\n"), std::fflush(f);
+        return false;
+      }
+      queue->executeCommandLists(list.get(), fence.get());
+      queue->waitForCommandFence(fence.get());
+      workMs = MsSince(t0);
+      list->begin();
+    } else if (vsyncNow && list2) {
+      // V-Sync with two back buffers: work that uses a back buffer starts only when the screen has released it. So the
+      // scene goes in a separate list and runs during that time, and only the final pass is left afterwards. Together
+      // they did not always fit into 7 ms (144 Hz), which cost a few frames per second.
+      list->end();
+      if (FAILED(static_cast<D3D12CommandList*>(list.get())->lastCloseResult)) {
+        if (anyApply) g_shadowsOn = false;
+        return false;
+      }
+      queue->executeCommandLists(list.get(), nullptr);
+      std::swap(list, list2);
+      list->begin();
+    }
+    PresentPass(tex, image, w, h, sceneSet.get());
+
+    std::filesystem::path shot;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      shot.swap(g_shotPath);
+    }
+    const uint32_t rowPixels = (w + 63) & ~63u;  // D3D12: rows are aligned to 256 bytes
+    if (!shot.empty()) {
+      readback = device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(rowPixels) * 4 * h));
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(tex, RenderTextureLayout::COPY_SOURCE));
+      list->copyTextureRegion(RenderTextureCopyLocation::PlacedFootprint(readback.get(), kSwapFormat, w, h, 1, rowPixels),
+                              RenderTextureCopyLocation::Subresource(tex));
+    }
+    list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
+    list->end();
+
+    // Executing a list with an invalid call (Close != S_OK) loses the device. It is dropped and logged, and the
+    // shadows, the most complex pass, are turned off.
+    if (const HRESULT hr = static_cast<D3D12CommandList*>(list.get())->lastCloseResult; FAILED(hr)) {
+      if (FILE* f = DebugLog()) {
+        std::fprintf(f, "COMMAND LIST REJECTED (Close = 0x%08lX), shadows in this frame: %s; shadows turned off\n",
+                     static_cast<unsigned long>(hr), anyApply ? "yes" : "no");
+        std::fflush(f);
+      }
+      if (anyApply) g_shadowsOn = false;
+      return false;
+    }
+    while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
+    const RenderCommandList* cmd = list.get();
+    RenderCommandSemaphore* wait = acquire.get();
+    RenderCommandSemaphore* signal = release[image].get();
+    DrainDebug("nagrywanie");
+    const auto t1 = std::chrono::steady_clock::now();
+    queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
+    swap->present(image, &signal, 1);
+    queue->waitForCommandFence(fence.get());
+    const auto t2 = std::chrono::steady_clock::now();
+    // Hitch log: a frame that kept this thread busy for longer than one refresh at 60 Hz.
+    static int slowLogs = 0;
+    const double cpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double gpuMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    if (cpuMs + gpuMs > 20.0 && slowLogs < 400) {
+      if (FILE* f = DebugLog()) {
+        ++slowLogs;
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms), GPU and screen %.1f ms\n",
+                     st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, cpuMs, g_cost.pipes, g_cost.pipeMs, g_cost.uploads,
+                     g_cost.uploadMs, gpuMs);
+        std::fflush(f);
+      }
+    }
+    g_acc.frames++;
+    g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    g_acc.gpu += std::chrono::duration<double, std::milli>(t2 - t1).count();
+    DrainDebug("po klatce");
+    if (!shot.empty() && readback) {
+      if (auto* p = static_cast<const unsigned char*>(readback->map())) {
+        WriteBmp(shot, p, w, h, rowPixels * 4);
+        readback->unmap();
+      }
+      readback.reset();
+    }
+    return true;
+  }
+};
+
+// Pacing of frame generation. A game frame arrives every `ema` ms: the intermediate one (between the previous frame and
+// this one) is shown at once and the real one half an interval later. The picture is therefore half a game frame later
+// than without it, as in the emulated renderer.
+struct FgPacer {
+  using Clock = std::chrono::steady_clock;
+  static constexpr int kSteady = 8;
+  Clock::time_point prev{};
+  double ema = 1000.0 / 60.0;
+  int streak = 0, late = 0, cooldown = 0;
+  double refresh = 60.0;
+  Clock::time_point refreshAt{};
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+  // for the log
+  int mids = 0, reals = 0, plain = 0, lateSum = 0;
+  double midMs = 0, gapMs = 0, gapWorst = 0, work = 0;
+  Clock::time_point logAt = Clock::now();
+
+  static double Ms(Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
+
+  // A new game frame; true = the pace is steady and an intermediate frame can be shown.
+  bool Arrive(Clock::time_point t, bool on, bool* broken) {
+    const double dt = Ms(t - prev);
+    const bool first = prev == Clock::time_point{};
+    prev = t;
+    *broken = first || dt > ema * 1.7 || dt < ema * 0.4;
+    if (first || dt < 2.7 || dt > 22.5) {
+      streak = 0;
+      if (dt >= 2.7 && dt < 100.0) ema = dt;
+      return false;
+    }
+    if (dt < ema * 0.55 || dt > ema * 1.6) {  // above 60 FPS single frames are moved by a fraction of the interval (guest vblank clock)
+      streak = 0;
+      ema += (dt - ema) * 0.5;
+      return false;
+    }
+    ema += (dt - ema) * 0.125;
+    streak = std::min(streak + 1, kSteady);
+    if (cooldown > 0) --cooldown;
+    return on && streak >= kSteady && !cooldown;
+  }
+
+  void WaitUntil(Clock::time_point due) const {
+    for (;;) {
+      const double ms = Ms(due - Clock::now());
+      if (ms <= 0) return;
+      if (ms > 0.7 && timer) {
+        LARGE_INTEGER li;
+        li.QuadPart = -LONGLONG((ms - 0.5) * 10000.0);
+        SetWaitableTimer(timer, &li, 0, nullptr, nullptr, FALSE);
+        WaitForSingleObject(timer, DWORD(ms) + 2);
+      } else {
+        YieldProcessor();
+      }
+    }
+  }
+
+  void Refresh(HWND hwnd) {
+    if (Clock::now() - refreshAt < std::chrono::seconds(2)) return;
+    refreshAt = Clock::now();
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
+        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+      refresh = double(dm.dmDisplayFrequency);
+  }
+
+  // V-Sync would slow the game down if the screen cannot show two pictures per game frame.
+  double Ratio() const { return refresh * ema / 1000.0; }  // screen refreshes per game frame
+  bool VsyncOk() const { return Ratio() >= 1.88; }
+  // The screen shows exactly two pictures per game frame: V-Sync keeps the distance, no timer needed.
+  bool Locked() const { return Ratio() >= 1.88 && Ratio() <= 2.12; }
+
+  void Done(Clock::time_point arrived, Clock::time_point mid, Clock::time_point realAt, double workMs) {
+    ++mids;
+    midMs += Ms(mid - arrived);
+    const double gap = Ms(realAt - mid);
+    gapMs += gap;
+    gapWorst = std::max(gapWorst, std::abs(gap - ema * 0.5));
+    work += workMs;
+    // The card is too slow: the work on both frames does not fit into the interval. Pause for about 5 s, then try
+    // again.
+    late = workMs > ema * 0.7 ? late + 1 : 0;
+    if (late) ++lateSum;
+    if (late >= 8) {
+      late = 0;
+      cooldown = int(5000.0 / ema);
+    }
+  }
+
+  // Time from the start of a game frame (just before it reads the controller) until its picture is presented.
+  int lagN = 0;
+  double lagSum = 0, lagMax = 0;
+  Clock::time_point lagAt = Clock::now();
+  void Latency(Clock::time_point started) {
+    if (started == Clock::time_point{}) return;
+    const double ms = Ms(Clock::now() - started);
+    ++lagN;
+    lagSum += ms;
+    lagMax = std::max(lagMax, ms);
+  }
+  void LogLatency(bool vsync) {
+    if (!r3port::DebugMode()) return;
+    if (Clock::now() - lagAt < std::chrono::seconds(5)) return;
+    lagAt = Clock::now();
+    if (FILE* f = DebugLog(); f && lagN) {
+      std::fprintf(f, "latency game -> screen: average %.1f ms, max %.1f ms, %.1f game frames/s, %s queue, V-Sync %s\n",
+                   lagSum / lagN, lagMax, lagN / 5.0, g_lowLatency ? "short" : "normal", vsync ? "on" : "off");
+      std::fflush(f);
+    }
+    lagN = 0;
+    lagSum = lagMax = 0;
+  }
+
+  void Log(bool on, bool vsync) {
+    if (!r3port::DebugMode()) return;
+    if (Clock::now() - logAt < std::chrono::seconds(5)) return;
+    if (FILE* f = DebugLog(); f && on) {
+      std::fprintf(f, "frame generation: game %.1f fps, screen %.0f Hz, V-Sync %s, %d intermediate, %d without, work %.2f ms, "
+                   "intermediate after %.2f ms, distance %.2f ms (half %.2f, worst +/- %.2f), late %d%s\n",
+                   1000.0 / ema, refresh, vsync ? "on" : "off", mids, plain, mids ? work / mids : 0.0, mids ? midMs / mids : 0.0,
+                   mids ? gapMs / mids : 0.0, ema * 0.5, gapWorst, lateSum, cooldown ? ", PAUSED (card too slow)" : "");
+      std::fflush(f);
+    }
+    mids = plain = lateSum = 0;
+    midMs = gapMs = gapWorst = work = 0;
+    logAt = Clock::now();
+  }
+};
+
+void ThreadMain(HWND hwnd) {
+  RECT lastRect{};
+  GetClientRect(hwnd, &lastRect);
+
+  Renderer r;
+  if (!r.Init(hwnd)) {
+    MessageBoxW(hwnd, L"The native renderer could not start (Direct3D 12). Choose the renderer \"Emulated\" in PC Settings.",
+                L"Rayman 3 HD", MB_OK | MB_ICONERROR);
+    return;
+  }
+
+  Frame frame;
+  FgPacer pacer;
+  for (;;) {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    // The window belongs to the UI thread of the runtime, so its size and the keys are polled here.
+    // On exit the runtime destroys the window. Nothing may be drawn after that (resizing the swap chain of a destroyed
+    // window throws in D3D12SwapChain::resize), so this thread only waits for the end of the process.
+    if (!IsWindow(hwnd)) {
+      for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    if (rc.right != lastRect.right || rc.bottom != lastRect.bottom) {
+      lastRect = rc;
+      g_resized = true;
+    }
+    PollGameWindowKeys(hwnd);
+    bool fresh = false;
+    {
+      std::unique_lock<std::mutex> l(g_mu);
+      g_cv.wait_for(l, std::chrono::milliseconds(33), [] { return g_hasPending; });
+      if (g_hasPending) {
+        MergeOlderUploads(g_pending.uploads, frame.uploads);  // not uploaded yet
+        Frame old = std::move(frame);
+        frame = std::move(g_pending);
+        g_pending = Frame{};
+        RecycleLocked(std::move(old));
+        g_hasPending = false;
+        fresh = true;
+      }
+    }
+    if (fresh) g_cv.notify_all();  // the game waits in SubmitFrame for the free place
+    if (fresh) r.ApplyStatics(frame);
+    // The same frame is drawn again only if the game gives no new one for a while (loading) or the size has changed.
+    static auto lastDraw = std::chrono::steady_clock::now();
+    const auto nowDraw = std::chrono::steady_clock::now();
+    const bool redraw = g_resized || g_sceneChanged || nowDraw - lastDraw > std::chrono::milliseconds(100);
+    if (fresh || redraw) {
+      lastDraw = nowDraw;
+      const bool fgOn = g_frameGen && r.fg.Ok();
+      bool generate = false, broken = false;
+      if (fresh) generate = pacer.Arrive(frame.submitted, fgOn, &broken);
+      if (fgOn) pacer.Refresh(hwnd);
+      if (fresh && !generate) ReleaseGame(frame.seq);
+      if (broken || !fgOn) r.fg.Reset();
+      r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());
+      if (r.Draw(frame, fgOn && fresh, generate) && fresh) frame.uploads.clear();  // textures are uploaded only once
+      if (fresh) ReleaseGame(frame.seq);
+      if (fresh && !r.realPending) pacer.Latency(frame.started);
+      if (r.realPending) {
+        const auto mid = std::chrono::steady_clock::now();
+        const auto half = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double, std::milli>(pacer.ema * 0.5));
+        if (!(r.vsyncNow && pacer.Locked())) pacer.WaitUntil(mid + half);
+        r.PresentReal();
+        pacer.Latency(frame.started);
+        pacer.Done(frame.submitted, mid, std::chrono::steady_clock::now(), r.workMs);
+      } else if (fresh) {
+        ++pacer.plain;
+      }
+      pacer.LogLatency(r.vsyncNow);
+      pacer.Log(fgOn, r.vsyncNow);
+    }
+    // Once per second: averages for GetStats.
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double el = std::chrono::duration<double>(now - last).count();
+    if (el >= 1.0) {
+      std::lock_guard<std::mutex> l(g_mu);
+      g_stats.fps = g_acc.frames / el;
+      g_stats.cpuMs = g_acc.frames ? g_acc.cpu / g_acc.frames : 0;
+      g_stats.gpuMs = g_acc.frames ? g_acc.gpu / g_acc.frames : 0;
+      g_stats.skippedPerSec = int(g_acc.skipped / el + 0.5);
+      g_acc = StatAcc{};
+      last = now;
+    }
+    r.LogMemory();
+  }
+}
+
+}  // namespace
+
+uint32_t BinkShader(bool pixel) { return 1 + (pixel ? kPsCount : kVsCount); }
+
+ShaderId IdentifyShader(bool pixel, const uint8_t* ucode, size_t size) {
+  const GameShader* tab = pixel ? kGamePs : kGameVs;
+  const uint32_t count = pixel ? kPsCount : kVsCount;
+  int best = -1;
+  for (uint32_t i = 0; i < count; ++i) {
+    const GameShader& g = tab[i];
+    if (g.ucodeSize > size || std::memcmp(ucode, g.ucode, g.ucodeSize) != 0) continue;
+    if (best < 0 || g.ucodeSize > tab[best].ucodeSize) best = int(i);  // the longest match
+  }
+  return best < 0 ? ShaderId{} : MakeId(pixel, best);
+}
+
+const char* ShaderName(bool pixel, int index) {
+  if (index <= 0) return "(substitute)";
+  return pixel ? kGamePs[index - 1].name : kGameVs[index - 1].name;
+}
+
+float SceneScale() { return g_sceneScaleY.load(); }
+
+bool ShaderPorted(bool pixel, int index) {
+  if (index <= 0) return false;
+  return (pixel ? kGamePs[index - 1].blob : kGameVs[index - 1].blob) != nullptr;
+}
+
+void Start(void* gameWindow) {
+  std::call_once(g_once, [gameWindow] { std::thread(ThreadMain, static_cast<HWND>(gameWindow)).detach(); });
+}
+
+void SetGammaRamp(bool pwl, const uint16_t* v) {
+  // v: 3 channels (R, G, B) of 256 values (table) or of 128 pairs (base, delta) (piecewise linear), 16-bit, of which
+  // bits 6-15 are used. The display output of the Xbox 360 converts an 8-bit color like this:
+  //   table: out = tab[v]
+  //   piecewise linear: v10 = 10-bit input, i = v10 >> 3, f = v10 & 7, out = base[i] + delta[i] * f / 8
+  //   (DC_LUTA_CONTROL = 3: steps of 8 for 128 entries)
+  float lut[256][4];
+  for (int i = 0; i < 256; ++i) {
+    for (int ch = 0; ch < 3; ++ch) {
+      float out = i / 255.0f;
+      if (v && pwl) {
+        const int v10 = (i << 2) | (i >> 6);
+        const int idx = v10 >> 3, f = v10 & 7;
+        const int b = v[ch * 256 + idx * 2] >> 6, dl = v[ch * 256 + idx * 2 + 1] >> 6;
+        out = float(b + ((dl * f) >> 3)) / 1023.0f;
+      } else if (v) {
+        out = float(v[ch * 256 + i] >> 6) / 1023.0f;
+      }
+      lut[i][ch] = out < 0 ? 0 : out > 1 ? 1 : out;
+    }
+    lut[i][3] = 1.0f;
+  }
+  std::lock_guard<std::mutex> l(g_mu);
+  std::memcpy(g_gammaLut, lut, sizeof(lut));
+  g_gammaKind = v ? (pwl ? 2 : 1) : 0;
+}
+
+Stats GetStats() {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_stats;
+}
+
+void RequestScreenshot(const std::filesystem::path& bmp) {
+  std::lock_guard<std::mutex> l(g_mu);
+  g_shotPath = bmp;
+}
+
+Frame TakeFrame() {
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (!g_framePool.empty()) {
+      Frame f = std::move(g_framePool.back());
+      g_framePool.pop_back();
+      return f;
+    }
+  }
+  Frame f;
+  f.verts.reserve(4u << 20);
+  f.indices.reserve(1u << 20);
+  f.consts.reserve(300u * (kVsConstBytes + kPsConstBytes));
+  f.batches.reserve(1024);
+  return f;
+}
+
+void SubmitFrame(Frame&& frame) {
+  {
+    std::unique_lock<std::mutex> l(g_mu);
+    // Like a swap chain with one frame in the queue: wait until the renderer has taken the previous one (with V-Sync
+    // the game then runs at the refresh rate). At most 100 ms, so that a minimized window does not stop the game.
+    if (g_hasPending)
+      g_cv.wait_for(l, std::chrono::milliseconds(100), [] { return !g_hasPending; });
+    // If the previous frame was never drawn, keep its uploads.
+    if (g_hasPending) {
+      MergeOlderUploads(frame.uploads, g_pending.uploads);
+      MergeOlderStatics(frame, g_pending);
+      g_acc.skipped++;
+      RecycleLocked(std::move(g_pending));
+    }
+    g_pending = std::move(frame);
+    g_pending.submitted = std::chrono::steady_clock::now();
+    static std::chrono::steady_clock::time_point started{};
+    g_pending.started = started;
+    const uint64_t seq = g_pending.seq = ++g_submitSeq;
+    g_hasPending = true;
+    if (g_lowLatency && g_vsync) {
+      g_cv.notify_all();
+      g_cv.wait_for(l, std::chrono::milliseconds(100), [seq] { return g_releasedSeq >= seq; });
+    }
+    started = std::chrono::steady_clock::now();
+  }
+  g_cv.notify_all();
+}
+
+void SetHostOption(std::string_view name, int v) {
+  if (name == "plume_aa") g_aaOn = v != 0;
+  else if (name == "plume_anisotropy") g_aniso = std::clamp(v, 1, 16);
+  else if (name == "plume_game_filtering") g_gameFiltering = v != 0;
+  else if (name == "plume_soft_particles") g_softOn = v != 0;
+  else if (name == "plume_shadows") g_shadowsOn = v != 0;
+  else if (name == "plume_gamma") g_gammaOn = v != 0;
+  else if (name == "plume_vsync") g_vsync = v != 0;
+  else if (name == "plume_resolution_scale") {
+    g_resScale = std::clamp(v, 0, 8);
+    g_sceneChanged = true;
+  } else if (name == "plume_resolution_1080") {
+    g_res15 = v != 0;
+    g_sceneChanged = true;
+  }
+}
+
+}  // namespace r3plume

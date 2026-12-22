@@ -23,6 +23,11 @@ bin\r3hd.exe
   From SDK's pinned inja 7d1b4600b68595085a949743331c2e5673f511ea, third_party/include/nlohmann.
   Discord presence uses documented local RPC v1; no Discord SDK binary is redistributed.
 
+  Only in builds with the native renderer (R3HD_NATIVE_RENDERER=1):
+  Plume (renderbag/plume 7b112a6), changed         MIT                               external/plume/LICENSE
+  D3D12 Memory Allocator (inside Plume)            MIT                               external/plume/contrib/D3D12MemoryAllocator/LICENSE.txt
+  SMAA (iryoku/smaa 71c806a)                       MIT                               external/smaa/LICENSE.txt
+
 bin\rexruntime.dll
   ReXGlue SDK (rexglue/rexglue-sdk c94f5eb)        BSD-3-Clause; states portions derived from Xenia  licenses\rexglue-LICENSE.txt
   (uses FFmpeg and libmspack only through bin\ffmpeg.dll and bin\mspack.dll, below; M46)

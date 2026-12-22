@@ -1,0 +1,98 @@
+// Common definitions of the native renderer: constant block of one draw, reading of guest vertices, and the
+// interpolants between vertex and pixel shader.
+//
+// A draw has two blocks, filled by guest_hooks.cpp: root CBV b0 (4352 bytes, below) and root CBV b1 (4096 bytes,
+// c0-c255 of the title's pixel shader). Textures: t0-t3 with samplers s4-s7 (sampler sN of the title -> tN / s(N+4));
+// vertices: r3Verts (t8).
+// Block b0:
+//   c0-c255    constants of the title's vertex shader, as in the registers of the Xenos
+//   c256-c259  r3Slots: 16 attributes (POSITION0, NORMAL0, COLOR0, COLOR1, TEXCOORD0-7, BLENDINDICES0,
+//              BLENDWEIGHT0, TANGENT0, BINORMAL0); 0 = none, otherwise bits 0-15 offset in the vertex,
+//              16-19 stream, 20-27 format code
+//   c260-c263  r3Base / r3Stride: start (bytes in r3Verts) and vertex stride of the 8 streams
+//   c264       r3Misc: x = alpha test threshold, y = color factor of the substitute pixel shader; in the
+//              title's shaders bits 4 and 8 of y are HD+ corrections (FIXES in port_game_shaders.py),
+//              z = y scale of 2D elements in 16:10, w = mask of point-sampled slots (R3Tex)
+#pragma once
+
+#define R3_HEADER \
+    uint4 r3Slots[4] : packoffset(c256); \
+    uint4 r3Base[2] : packoffset(c260); \
+    uint4 r3Stride[2] : packoffset(c262); \
+    float4 r3Misc : packoffset(c264);
+
+#define R3_SLOT_POSITION0 0
+#define R3_SLOT_NORMAL0 1
+#define R3_SLOT_COLOR0 2
+#define R3_SLOT_COLOR1 3
+#define R3_SLOT_TEXCOORD(n) (4 + (n))
+#define R3_SLOT_BLENDINDICES0 12
+#define R3_SLOT_BLENDWEIGHT0 13
+#define R3_SLOT_TANGENT0 14
+#define R3_SLOT_BINORMAL0 15
+
+// Clip space position in double precision. The board stage is far from the origin of the world (x about 2358, camera
+// -2299). In float32 the rounding of mul(pos, MVP) moved overlays by some 10 LSB (24-bit) against the geometry in the
+// same plane, the LEQUAL test dropped them and the planks flickered. The products float -> double are exact, the sum
+// has 53 bits, and the result is rounded once.
+float4 R3MulMVP(float4 p, float4x4 m) {
+    float4 r;
+    [unroll] for (int j = 0; j < 4; ++j) {
+        double s = (double)p.x * (double)m[0][j];
+        s += (double)p.y * (double)m[1][j];
+        s += (double)p.z * (double)m[2][j];
+        s += (double)p.w * (double)m[3][j];
+        r[j] = (float)s;
+    }
+    return r;
+}
+
+// Texture of the title: hard pixels close up, anisotropic filter in the distance. The title asks for point sampling
+// (mag = min = POINT). Along an axis where a texel is larger than a screen pixel, the coordinate snaps to the texel
+// center with a transition one screen pixel wide. Where texels are smaller (distance, flat angle), it stays as it is
+// and the normal filter with mipmaps works.
+// mask = r3Misc.w: bit n = slot n has mag = POINT. With a point sampler (HUD, the title's filtering) the result is the
+// same as without snapping.
+// Bits 4+ of the mask (glowing overlays, additive blending): scene scale relative to 720p times 16. Then the mip level
+// is chosen as on the Xbox 360 in 720p, from the longer axis of the pixel and without anisotropy: the cross bars of the
+// rails on the board stage have to blend into an even pink in the distance.
+float2 R3Snap(float2 uv, float2 size, float2 wpix) {
+    const float2 p = uv * size;
+    const float2 w = clamp(wpix * size, 1e-4, 1.0);  // screen pixel in texels
+    const float2 q = floor(p - 0.5) + 0.5;
+    return (q + saturate((p - q - 0.5) / w + 0.5)) / size;
+}
+
+float4 R3Tex(float mask, uint slot, Texture2D<float4> t, SamplerState s, float2 uv) {
+    const float2 dx = ddx(uv), dy = ddy(uv);
+    const uint m = uint(mask + 0.5);
+    if ((m >> slot) & 1u) {
+        uint tw, th, levels;
+        t.GetDimensions(0, tw, th, levels);
+        const float2 size = float2(tw, th);
+        const float2 wpix = sqrt(dx * dx + dy * dy);
+        const float scale = float(m >> 4) / 16.0;
+        if (scale > 0.0) {
+            const float side = max(length(dx * size), length(dy * size)) * scale;
+            const float lod = clamp(log2(max(side, 1e-6)), 0.0, float(levels - 1));
+            const float l0 = floor(lod), l1 = min(l0 + 1.0, float(levels - 1));
+            const float4 a = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l0)), 1.0), wpix), l0);
+            const float4 b = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l1)), 1.0), wpix), l1);
+            return lerp(a, b, lod - l0);
+        }
+        uv = R3Snap(uv, size, wpix);
+    }
+    return t.SampleGrad(s, uv, dx, dy);
+}
+
+struct R3V2P {
+    float4 pos : SV_Position;
+    float4 t0 : TEXCOORD0;
+    float4 t1 : TEXCOORD1;
+    float4 t2 : TEXCOORD2;
+    float4 t3 : TEXCOORD3;
+    float4 t4 : TEXCOORD4;
+    float4 t5 : TEXCOORD5;  // diffuse color: all vertex shaders of the title send it here
+    float4 t6 : TEXCOORD6;
+    float4 t7 : TEXCOORD7;
+};

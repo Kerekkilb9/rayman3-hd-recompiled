@@ -70,6 +70,13 @@ no game code or data.
 Tests that need the game data at the developer location (`private/extracted/5841123F`) print `SKIP` lines when it
 is elsewhere; that is expected.
 
+### Optional: the native renderer
+
+`set R3HD_NATIVE_RENDERER=1` before the build adds an experimental renderer that does not emulate the GPU. It also
+fetches two more pinned dependencies (Plume and SMAA, both MIT) into `external/`. Without the variable nothing changes.
+See [NATIVE_RENDERER.md](development/NATIVE_RENDERER.md), also for a build script that works without the inputs that are
+missing in the public repository.
+
 ## 4. Play the local build
 
 ```bash

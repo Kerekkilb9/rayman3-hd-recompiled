@@ -12,6 +12,9 @@
 #include "r3hd_discord.h"
 #include "r3hd_pc_settings.h"
 #include "r3hd_hud_toggle.h"
+#ifdef R3HD_NATIVE_RENDERER
+#include "app_bridge.h"  // tools/native_renderer
+#endif
 #include <fstream>
 #include <limits>
 #include <thread>
@@ -29,6 +32,20 @@ class R3hdApp : public rex::ReXApp {
     M2InstallEarlyCrashHandler();
     return std::unique_ptr<R3hdApp>(new R3hdApp(ctx, "r3hd", PPCImageConfig));
   }
+#ifdef R3HD_NATIVE_RENDERER
+  // docs/development/NATIVE_RENDERER.md: with r3hd_renderer=plume (R3HD_RENDERER, set by play.ps1) the emulated GPU is
+  // replaced by a null backend and the native renderer draws. Without it nothing changes.
+  void OnPreSetup(rex::RuntimeConfig& config) override { r3port::Configure(config); }
+  std::unique_ptr<rex::ui::ImmediateDrawer> OnCreateImmediateDrawer() override {
+    return r3port::CreateDrawer(window(), app_context());
+  }
+#else
+  void OnPreSetup(rex::RuntimeConfig&) override {
+    const char* renderer = std::getenv("R3HD_RENDERER");
+    if (renderer && std::string(renderer) == "plume")
+      REXLOG_WARN("R3HD this build has no native renderer; the emulated one is used");
+  }
+#endif
   void OnPostInitLogging() override { M2InstallCrashHandler(); REXLOG_INFO("M2 host_start"); R3hdSwirlInitialize(); M9SelectLicenseMode(); }
   // D-032: this private build runs the title as its full version unless trial mode is requested.
   // Only bit 0 of the upstream license_mask setting is set (the bit the title's full-version latch
@@ -88,6 +105,9 @@ class R3hdApp : public rex::ReXApp {
   }
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
     pcset_drawer_ = drawer;
+#ifdef R3HD_NATIVE_RENDERER
+    r3port::AttachOverlays(drawer);
+#endif
     rex::ui::RegisterBind("bind_pc_settings", "F4", "Open or close the PC Settings panel", [this] { TogglePcSettings("key"); });
   }
   void TogglePcSettings(const char* source) {
@@ -177,6 +197,9 @@ class R3hdApp : public rex::ReXApp {
     return true;
   }
   void OnShutdown() override {
+#ifdef R3HD_NATIVE_RENDERER
+    r3port::Shutdown();
+#endif
 #ifdef R3HD_PRIVATE_CAPTURE
     capture_test_.request_stop();
     if (capture_test_.joinable()) capture_test_.join();

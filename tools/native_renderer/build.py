@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Builds r3hd.exe with the native renderer, from a clean clone or again after a change.
+
+The steps are read from tools/build_milestone8.bat, so there is one build description. This script differs in four ways:
+  * it sets R3HD_NATIVE_RENDERER=1 and R3HD_BUILD_MODE=user,
+  * it fetches and configures the SDK if that has not been done (tools/r3hd_bootstrap.py),
+  * four SDK patches need inputs that are not in this repository; see `replacement` below,
+  * it stops after r3hd.exe and leaves out the test programs that follow.
+
+    python tools/native_renderer/build.py            everything (hours at first, because of the SDK and the game code)
+    python tools/native_renderer/build.py quick      only r3hd.exe, after a change in tools/native_renderer or m2_host
+    python tools/native_renderer/build.py sdk        SDK and r3hd.exe, after a change in tools/native_renderer/sdk
+
+Environment: R3HD_GAME_DIR (extracted game, required), R3HD_VCVARS, R3HD_LLVM_BIN, R3HD_JOBS as in docs/BUILDING.md.
+"""
+from pathlib import Path
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+TOOLS = ROOT / "tools"
+OUT = ROOT / "private/work/rex/out/build/win-amd64-release"
+STAMP = ROOT / "private/native_renderer_patches.txt"  # the patch chain has run completely
+VCVARS = [Path(base) / "Microsoft Visual Studio" / year / edition / "VC/Auxiliary/Build/vcvars64.bat"
+          for base in (r"C:\Program Files (x86)", r"C:\Program Files") for year in ("18", "2022")
+          for edition in ("BuildTools", "Community", "Professional", "Enterprise")]
+
+
+def replacement(name: str):
+    """Runs one SDK patch whose inputs are not public. Each gives the same source changes; only prebuilt shaders differ.
+
+    g6p89 (1.5x scale of the emulated renderer): the shader sources are missing and FXC is pinned to one version. The
+           emulated renderer then has no 1.5x; 1x, 2x, 3x and the native renderer do not use these shaders.
+    g6p182 (frame generation of the emulated renderer): compiled from the repository's source with the installed FXC.
+    g6p208, g6p209 (Vulkan): their SPIR-V compiler comes from a private folder. Vulkan is not built on Windows, but
+           later patches expect the changed text.
+    """
+    sys.path.insert(0, str(TOOLS))
+    if name == "g6p89_scale32_patch.py":
+        import g6p89_shader_build as shaders
+
+        def ensure(src, sdk, fxc):
+            made = []
+            for variant in shaders.VARIANTS:
+                path = Path(sdk) / "src/graphics/shaders/bytecode/d3d12_5_1" / f"{variant}.h"
+                if not path.exists():
+                    path.write_text(f"// Placeholder (tools/native_renderer/build.py): no 1.5x scale in this build.\n"
+                                    f"const BYTE {variant}[] = {{0}};\n", encoding="utf-8", newline="\n")
+                    made.append(path.name)
+            return made
+
+        shaders.ensure = ensure
+    elif name == "g6p182_framegen_patch.py":
+        import g6p184_shader_build as shaders
+        if shaders.DEFAULT_FXC.is_file():
+            shaders.FXC_SHA256 = shaders.sha256_bytes(shaders.DEFAULT_FXC.read_bytes())
+        verify = shaders.verify_against_manifest
+
+        def tolerant(result):
+            try:
+                verify(result)
+            except RuntimeError as e:
+                print(f"native renderer build: other FXC than the pinned one, shaders built from the same source ({e})")
+
+        shaders.verify_against_manifest = tolerant
+    else:
+        import g6p208_vulkan_scale32_patch as scale32
+        import g6p209_framegen_vulkan_patch as framegen
+        scale32.vk_shaders.ensure = lambda *a, **k: []
+        framegen.fg_shaders.ensure = lambda *a, **k: (False, {})
+        module = scale32 if name.startswith("g6p208") else framegen
+        raise SystemExit(module.main() or 0)
+    sys.argv = [name]
+    runpy.run_path(str(TOOLS / name), run_name="__main__")
+
+
+REPLACED = ("g6p89_scale32_patch.py", "g6p182_framegen_patch.py", "g6p208_vulkan_scale32_patch.py",
+            "g6p209_framegen_vulkan_patch.py")
+
+
+def fail(text: str):
+    raise SystemExit(f"NATIVE_RENDERER_BUILD FAIL {text}")
+
+
+def steps(mode: str) -> list:
+    bat = (TOOLS / "build_milestone8.bat").read_text(encoding="utf-8").splitlines()
+    first_patch = next(i for i, l in enumerate(bat) if l.startswith("python tools\\"))
+    sdk = next(i for i, l in enumerate(bat) if l.startswith("set \"R3HD_PATHMAP="))
+    prepare = next(i for i, l in enumerate(bat) if l.startswith("python tools\\m2_prepare.py"))
+    game = next(i for i, l in enumerate(bat) if l.startswith("cmake --build private/work/rex") and "--target r3hd " in l)
+    dlls = [l for l in bat if l.startswith("copy /y external\\rexglue-sdk")]
+    head = ['cd /d "%~dp0.."' if l.startswith("cd /d") else l for l in bat[:first_patch]]
+    native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l]
+    if mode == "quick":
+        own = ["python tools\\native_renderer\\prepare.py || exit /b 1"]
+        copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
+        return head + copy + own + bat[game:game + 2]
+    patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
+    if mode == "sdk":
+        return head + patches + bat[sdk:prepare] + bat[game:game + 2] + dlls
+    return head + patches + bat[sdk:game + 2] + dlls
+
+
+def copy_host():
+    """The m2_host files that m2_prepare.py copies into the generated project, without its other steps."""
+    target = ROOT / "private/work/rex/src"
+    for path in target.iterdir():
+        source = TOOLS / "m2_host" / path.name
+        if source.is_file() and source.read_bytes() != path.read_bytes():
+            shutil.copyfile(source, path)
+            print("native renderer build: updated", path.name)
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--replacement"]:
+        return replacement(args[1])
+    if args == ["--copy-host"]:
+        return copy_host()
+    mode = args[0] if args else "all"
+    if mode not in ("all", "quick", "sdk") or len(args) > 1:
+        raise SystemExit(__doc__)
+    if os.name != "nt" or sys.version_info < (3, 11):
+        fail("needs Windows and Python 3.11 or later")
+    env = os.environ
+    if not (Path(env.get("R3HD_GAME_DIR", "")) / "Default.xex").is_file() or not env.get("R3HD_GAME_DIR"):
+        fail("set R3HD_GAME_DIR to the extracted game (the folder with Default.xex and psm)")
+    vcvars = env.get("R3HD_VCVARS") or next((str(p) for p in VCVARS if p.is_file()), "")
+    if not vcvars:
+        fail("vcvars64.bat not found; set R3HD_VCVARS")
+    if mode != "all" and not (OUT / "build.ninja").is_file():
+        fail("run a complete build first")
+    env.update(R3HD_VCVARS=vcvars, R3HD_NATIVE_RENDERER="1", R3HD_BUILD_MODE="user", PYTHONUTF8="1")
+    env.setdefault("R3HD_JOBS", str(max(2, min(12, (os.cpu_count() or 4) - 2))))
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]  # the steps call "python"
+    if not (ROOT / "external/rexglue-sdk/out/build/win-amd64/CMakeCache.txt").is_file():
+        for step in ("fetch", "symlinks", "configure"):
+            if subprocess.run([sys.executable, str(TOOLS / "r3hd_bootstrap.py"), step], cwd=ROOT).returncode:
+                fail(f"SDK: {step}")
+
+    python = f'"{sys.executable}" '
+    lines = []
+    for line in steps(mode):
+        line = re.sub(r'^((?:if "%R3HD_NATIVE_RENDERER%"=="1" )?)python ', lambda m: m[1] + python, line)
+        for name in REPLACED:
+            line = line.replace(f"tools\\{name}", f"tools\\native_renderer\\build.py --replacement {name}")
+        lines.append(line)
+    script = ROOT / "private/native_renderer_build.bat"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text("\r\n".join(["@echo off", "chcp 65001 >nul", *(l for l in lines if l != "@echo off"), "exit /b 0", ""]),
+                      encoding="utf-8", newline="")
+    if subprocess.run(["cmd", "/d", "/c", str(script)], cwd=ROOT).returncode:
+        fail("see the messages above")
+    print(f"NATIVE_RENDERER_BUILD OK {OUT / 'r3hd.exe'}")
+
+
+if __name__ == "__main__":
+    main()
