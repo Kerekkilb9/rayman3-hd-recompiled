@@ -74,7 +74,7 @@ is elsewhere; that is expected.
 
 `set R3HD_NATIVE_RENDERER=1` before the build adds an experimental renderer that does not emulate the GPU. It also
 fetches two more pinned dependencies (Plume and SMAA, both MIT) into `external/`. Without the variable nothing changes.
-See [NATIVE_RENDERER.md](development/NATIVE_RENDERER.md), also for a build script that works without the inputs that are
+See [NATIVE_RENDERER.md](development/NATIVE_RENDERER.md), also for the Linux build and a script that works without the inputs that are
 missing in the public repository.
 
 ## 4. Play the local build

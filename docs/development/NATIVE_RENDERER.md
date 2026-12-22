@@ -1,10 +1,10 @@
 # Native renderer
 
-An optional second renderer for Windows. The normal one emulates the Xbox 360 GPU (Xenos). The native one reads the
-title's draw calls before they become Xenos commands and draws them with Direct3D 12 through
-[Plume](https://github.com/renderbag/plume).
+An optional second renderer for Windows and Linux. The normal one emulates the Xbox 360 GPU (Xenos). The native one reads
+the title's draw calls before they become Xenos commands and draws them through
+[Plume](https://github.com/renderbag/plume), with Direct3D 12 on Windows and Vulkan on Linux.
 
-It is experimental and off by default twice: the build leaves it out unless `R3HD_NATIVE_RENDERER=1` is set, and a build
+It is experimental and off by default twice: the build leaves it out unless it is asked for (see [Building](#building)), and a build
 that contains it still starts with the emulated renderer until the player chooses **PC Settings > Renderer > Native
 (experimental)**.
 
@@ -42,7 +42,7 @@ The translated game code is not changed, so its pinned digest stays the same.
 | Step | When | What |
 |---|---|---|
 | Conversion | build | `port_game_shaders.py` turns the title's HLSL into shader model 6 |
-| DXC | build | HLSL to DXIL, embedded in `r3hd.exe` |
+| DXC | build | HLSL to DXIL, embedded in `r3hd.exe` (Windows), or to SPIR-V for the shader pack (Linux) |
 | Driver | before the first frame | one pipeline per combination of shaders, blending and depth state |
 
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
@@ -61,6 +61,36 @@ that all of them can be compiled once instead.
 
 A combination that is in none of them is still compiled at its first draw and then added to the player's list. When a longer
 play session has added lines there, they belong into `kSeenPipelines`.
+
+### Shader pack
+
+The title's shaders are part of the game. A Windows build is for the person who builds it and has them built in. The Linux
+package is for other people, so its program contains none of them. Before a start with the native renderer the launcher
+calls `make_shader_pack.py`: it converts the shaders of the player's own game, compiles them with DXC, which is part of the
+package, and writes `cache/native_renderer_shaders.bin`. That takes a few seconds, and happens again only when the shaders
+or the converter have changed. If it fails, the game starts with the emulated renderer. `src/title_shaders.cpp` reads the
+pack, or the built-in shaders.
+
+## Vulkan
+
+`src/gpu_backend.h` has the few things that Plume does not cover: device features, memory use, the driver version for the
+pipeline cache, and debugging. `gpu_d3d12.cpp` and `gpu_vulkan.cpp` implement it, `platform_windows.cpp` and
+`platform_linux.cpp` do the same for windows, files, threads and time.
+
+- **Root descriptors** (a buffer address per draw) are push descriptors, so the driver needs `VK_KHR_push_descriptor`. In
+  the shaders their registers are in `space1`, which becomes their own descriptor set (`shaders/r3_gpu.hlsli`).
+- **Exact positions.** The title's passes over the same triangles only meet when the vertex positions are identical. The
+  Direct3D shaders multiply with `double`; SPIR-V uses pairs of `float`, because many Vulkan drivers have no doubles.
+- **Window.** The runtime creates it with SDL. `app_bridge.cpp` takes the X11 or Wayland handles from SDL, because the
+  swap chain needs them.
+- Windows can run Vulkan too, for tests: `R3HD_NATIVE_API=vulkan`. It needs a shader pack, for example
+
+```bat
+python tools\native_renderer\make_shader_pack.py C:\R3HD\data\content C:\R3HD\cache\native_renderer_shaders.bin --dxc PATH\dxc.exe
+```
+
+Tested with Mesa's software driver (X11 and Wayland, validation layers without errors): two captured frames differ from the
+Direct3D 12 picture by 0.9 and 1.7 of 255 on average. **Not tested yet with a graphics card on Linux.**
 
 ## Settings that change while the game runs
 
@@ -164,6 +194,15 @@ python tools\native_renderer\build.py
 that are not in the public repository. `build.py` reads its steps from that file and replaces the four affected SDK
 patches; its docstring lists them. The only known effect: the emulated renderer of such a build has no 1.5x scale.
 
+Linux, for a package that others can use, in a clone on Ubuntu 24.04 (also WSL 2):
+
+```sh
+python3 tools/native_renderer/build_linux.py --project /mnt/c/PATH/private/work/rex --out ~/package
+```
+
+`--project` is the generated project of a finished Windows build. The docstring of the script lists the packages it needs
+and its steps. Pass on both files that it writes: the package and the LGPL source archive.
+
 | Command | When |
 |---|---|
 | `build.py` | first build, or after an update of the repository |
@@ -177,22 +216,27 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | Path | Contents |
 |---|---|
 | `src/`, `shaders/` | the renderer; no code of the title |
+| `src/gpu_*`, `src/platform*` | what differs between Direct3D 12 and Vulkan, and between Windows and Linux |
+| `make_shader_pack.py`, `src/title_shaders.*` | the title's shaders as a file made on the player's computer |
 | `port_game_shaders.py` | converts the title's shaders into the ignored build folder |
 | `sdk/`, `sdk_patch.py` | null GPU backend and vblank on request for the SDK |
-| `fetch.py`, `plume_d3d12.patch` | pinned dependencies in `external/` and our change to Plume |
-| `third_party/xegtao` | XeGTAO, unchanged |
+| `fetch.py`, `plume_d3d12.patch`, `plume_vulkan.patch` | pinned dependencies in `external/` and our changes to Plume |
+| `third_party/xegtao`, `third_party/dxc` | XeGTAO, unchanged; licence of the DXC binaries in the Linux package |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
-| `build.py` | build without the private inputs |
+| `build.py` | Windows build without the private inputs |
+| `build_linux.py` | Linux build and package |
 
-**Never share** `private/work/rex/generated/native_renderer`, `cache/native_renderer_ao`, captures or `r3hd.exe`: they contain data or code of the
-game.
+**Never share** `private/work/rex/generated/native_renderer`, `cache/native_renderer_ao`, `cache/native_renderer_shaders.bin`,
+captures or an `r3hd.exe` with the native renderer: they contain data or shaders of the game.
 
 ## Debugging
 
 | Variable | Effect |
 |---|---|
 | `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `V` V-Sync |
+| `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
+| `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix
@@ -201,10 +245,10 @@ renderer, choose the emulated one in PC Settings and compare.
 
 ## Known limits
 
-- Windows and Direct3D 12 only.
+- On Linux tested with a software driver only.
 - HD texture mods do not show.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
-- Tested on one PC (NVIDIA) and not yet through the whole game.
+- On Windows tested on one PC (NVIDIA) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
   `shadowblendscene.psh`, `shadowblur.psh`) have not appeared in the levels played so far.
