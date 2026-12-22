@@ -1,0 +1,531 @@
+// See occlusion_bake.h.
+#include "occlusion_bake.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <thread>
+
+namespace r3plume {
+namespace {
+
+// Reach and falloff as the real-time effect (XeGTAO with radius 2.5): full effect up to 38 % of the reach, then fading.
+constexpr float kReach = 2.5f * 1.457f, kFull = kReach * (1.0f - 0.615f);
+constexpr int kRays = 128, kFirstRays = 32;
+constexpr float kSpacing = 0.45f;  // distance of the sample points; below the voxel size, so that every voxel gets some
+constexpr float kPatch = 4.0f;  // size at which a surface is no longer divided to find the parts with neighbors
+constexpr float kScenery = 150.0f;  // surfaces longer than this are mountains and sky around the level
+constexpr float kLift = 0.02f;  // start of a ray above its surface
+constexpr float kOpen = 0.992f;  // bricks that are nowhere darker are not stored
+
+struct Vec {
+  float x = 0, y = 0, z = 0;
+  float operator[](int i) const { return i == 0 ? x : i == 1 ? y : z; }
+};
+Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec operator*(Vec a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec Cross(Vec a, Vec b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+float Length(Vec a) { return std::sqrt(Dot(a, a)); }
+Vec Min(Vec a, Vec b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
+Vec Max(Vec a, Vec b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+
+struct Box {
+  Vec lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+  void Add(Vec p) {
+    lo = Min(lo, p);
+    hi = Max(hi, p);
+  }
+  void Add(const Box& b) {
+    lo = Min(lo, b.lo);
+    hi = Max(hi, b.hi);
+  }
+  float Area() const {
+    const Vec d = hi - lo;
+    return d.x < 0 ? 0.0f : d.x * d.y + d.y * d.z + d.z * d.x;
+  }
+  bool Overlaps(const Box& b) const {
+    return lo.x <= b.hi.x && hi.x >= b.lo.x && lo.y <= b.hi.y && hi.y >= b.lo.y && lo.z <= b.hi.z && hi.z >= b.lo.z;
+  }
+};
+
+struct Triangle {
+  Vec a, e1, e2, n;  // n: unit normal towards the visible side
+  bool scenery = false;
+};
+
+class Bvh {
+ public:
+  explicit Bvh(std::vector<Triangle> triangles) : tris_(std::move(triangles)) {
+    if (tris_.empty()) return;
+    boxes_.resize(tris_.size());
+    for (size_t i = 0; i < tris_.size(); ++i) {
+      boxes_[i].Add(tris_[i].a);
+      boxes_[i].Add(tris_[i].a + tris_[i].e1);
+      boxes_[i].Add(tris_[i].a + tris_[i].e2);
+    }
+    nodes_.reserve(tris_.size());
+    nodes_.push_back({});
+    Build(0, 0, uint32_t(tris_.size()), 0);
+  }
+
+  // Distance to the nearest triangle, or `reach`. *back: it was hit from its invisible side.
+  float Trace(Vec o, Vec d, float reach, bool* back) const {
+    *back = false;
+    if (nodes_.empty()) return reach;
+    const Vec inv{1.0f / Safe(d.x), 1.0f / Safe(d.y), 1.0f / Safe(d.z)};
+    uint32_t stack[64];
+    int top = 0;
+    stack[top++] = 0;
+    while (top) {
+      const Node& node = nodes_[stack[--top]];
+      if (!Hit(node.box, o, inv, reach)) continue;
+      if (node.count) {
+        for (uint32_t i = node.first; i < node.first + node.count; ++i) {
+          const Triangle& t = tris_[i];
+          const Vec p = Cross(d, t.e2);
+          const float det = Dot(t.e1, p);
+          if (std::abs(det) < 1e-9f) continue;
+          const Vec s = o - t.a;
+          const float u = Dot(s, p) / det;
+          if (u < 0.0f || u > 1.0f) continue;
+          const Vec q = Cross(s, t.e1);
+          const float v = Dot(d, q) / det;
+          if (v < 0.0f || u + v > 1.0f) continue;
+          const float dist = Dot(t.e2, q) / det;
+          if (dist > 1e-4f && dist < reach) {
+            reach = dist;
+            *back = Dot(d, t.n) > 0.0f;
+          }
+        }
+      } else {
+        stack[top++] = node.first;
+        stack[top++] = node.first + 1;
+      }
+    }
+    return reach;
+  }
+
+  // Is anything in the box in front of the plane through p with normal n? For scenery, other scenery does not count: where
+  // distant mountains meet, nobody comes close enough to see a shadow, and there is a lot of it.
+  bool AnyInFront(const Box& box, Vec p, Vec n, bool scenery) const {
+    if (nodes_.empty()) return false;
+    uint32_t stack[64];
+    int top = 0;
+    stack[top++] = 0;
+    while (top) {
+      const Node& node = nodes_[stack[--top]];
+      if (!node.box.Overlaps(box)) continue;
+      if (!node.count) {
+        stack[top++] = node.first;
+        stack[top++] = node.first + 1;
+        continue;
+      }
+      for (uint32_t i = node.first; i < node.first + node.count; ++i) {
+        if (!boxes_[i].Overlaps(box)) continue;
+        const Triangle& t = tris_[i];
+        if (scenery && t.scenery) continue;
+        const float d0 = Dot(t.a - p, n), front = std::max({d0, d0 + Dot(t.e1, n), d0 + Dot(t.e2, n)});
+        if (front > 0.03f) return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  struct Node {
+    Box box;
+    uint32_t first = 0, count = 0;  // count = 0: children first and first + 1
+  };
+  static float Safe(float v) { return std::abs(v) < 1e-12f ? (v < 0 ? -1e-12f : 1e-12f) : v; }
+  static bool Hit(const Box& b, Vec o, Vec inv, float reach) {
+    float near0 = 0.0f, far0 = reach;
+    for (int k = 0; k < 3; ++k) {
+      float t0 = (b.lo[k] - o[k]) * inv[k], t1 = (b.hi[k] - o[k]) * inv[k];
+      if (t0 > t1) std::swap(t0, t1);
+      near0 = std::max(near0, t0);
+      far0 = std::min(far0, t1);
+    }
+    return near0 <= far0;
+  }
+
+  void Build(uint32_t node, uint32_t first, uint32_t count, int depth) {
+    Box box, centers;
+    for (uint32_t i = first; i < first + count; ++i) {
+      box.Add(boxes_[i]);
+      centers.Add(boxes_[i].lo + boxes_[i].hi);
+    }
+    nodes_[node].box = box;
+    constexpr int kBins = 16;
+    float best = float(count) * box.Area();
+    int axis = -1, split = 0;
+    if (count > 2 && depth < 60) {
+      for (int k = 0; k < 3; ++k) {
+        const float lo = centers.lo[k], width = centers.hi[k] - lo;
+        if (!(width > 1e-6f)) continue;
+        Box bins[kBins];
+        uint32_t counts[kBins] = {};
+        for (uint32_t i = first; i < first + count; ++i) {
+          const int b = Bin((boxes_[i].lo + boxes_[i].hi)[k], lo, width, kBins);
+          bins[b].Add(boxes_[i]);
+          ++counts[b];
+        }
+        float right[kBins] = {};
+        Box acc;
+        uint32_t n = 0;
+        for (int b = kBins - 1; b > 0; --b) {
+          acc.Add(bins[b]);
+          n += counts[b];
+          right[b] = n ? acc.Area() * float(n) : 0.0f;
+        }
+        acc = {};
+        n = 0;
+        for (int b = 1; b < kBins; ++b) {
+          acc.Add(bins[b - 1]);
+          n += counts[b - 1];
+          if (n == 0 || n == count) continue;
+          const float cost = acc.Area() * float(n) + right[b] + box.Area() * 0.5f;
+          if (cost < best) {
+            best = cost;
+            axis = k;
+            split = b;
+          }
+        }
+      }
+    }
+    if (axis < 0) {
+      nodes_[node].first = first;
+      nodes_[node].count = count;
+      return;
+    }
+    const float lo = centers.lo[axis], width = centers.hi[axis] - lo;
+    uint32_t mid = first;
+    for (uint32_t i = first; i < first + count; ++i) {
+      if (Bin((boxes_[i].lo + boxes_[i].hi)[axis], lo, width, kBins) >= split) continue;
+      std::swap(boxes_[i], boxes_[mid]);
+      std::swap(tris_[i], tris_[mid]);
+      ++mid;
+    }
+    const uint32_t child = uint32_t(nodes_.size());
+    nodes_.push_back({});
+    nodes_.push_back({});
+    nodes_[node].first = child;
+    Build(child, first, mid - first, depth + 1);
+    Build(child + 1, mid, first + count - mid, depth + 1);
+  }
+  static int Bin(float c, float lo, float width, int bins) { return std::min(bins - 1, int((c - lo) / width * float(bins))); }
+
+  std::vector<Triangle> tris_;
+  std::vector<Box> boxes_;
+  std::vector<Node> nodes_;
+};
+
+struct Sample {
+  Vec p, n;
+  float open = 1, area = 0;
+};
+
+// The same set of directions for all points (cosine-weighted, Hammersley): what is left of its error is even, not noise.
+std::vector<Vec> Directions() {
+  std::vector<Vec> d(kRays);
+  for (int i = 0; i < kRays; ++i) {
+    uint32_t b = uint32_t(i);
+    b = (b << 16) | (b >> 16);
+    b = ((b & 0x55555555u) << 1) | ((b & 0xAAAAAAAAu) >> 1);
+    b = ((b & 0x33333333u) << 2) | ((b & 0xCCCCCCCCu) >> 2);
+    b = ((b & 0x0F0F0F0Fu) << 4) | ((b & 0xF0F0F0F0u) >> 4);
+    b = ((b & 0x00FF00FFu) << 8) | ((b & 0xFF00FF00u) >> 8);
+    const float u = (float(i) + 0.5f) / kRays, a = 6.2831853f * float(b * 2.3283064365386963e-10);
+    const float r = std::sqrt(u);
+    constexpr int kStep = kRays / kFirstRays;  // the first kFirstRays are spread over the whole hemisphere
+    d[size_t(i / kStep + (i % kStep) * kFirstRays)] = {r * std::cos(a), r * std::sin(a), std::sqrt(1.0f - u)};
+  }
+  return d;
+}
+
+class Sampler {
+ public:
+  Sampler(const Bvh& bvh, const std::vector<Vec>& directions, const std::atomic<bool>& cancel, std::vector<Sample>& out)
+      : bvh_(bvh), directions_(directions), cancel_(cancel), out_(out) {}
+
+  // Divides the surface and leaves out the parts that have nothing in front of them within reach.
+  void Surface(Vec a, Vec b, Vec c, Vec n, bool scenery) {
+    if (cancel_) return;
+    Box box;
+    for (const Vec p : {a, b, c}) {
+      box.Add(p - Vec{kReach, kReach, kReach});
+      box.Add(p + Vec{kReach, kReach, kReach});
+    }
+    if (!bvh_.AnyInFront(box, a, n, scenery)) return;
+    const float ab = Length(b - a), bc = Length(c - b), ca = Length(a - c), longest = std::max({ab, bc, ca});
+    if (longest > kPatch) {
+      if (longest == ab) {
+        const Vec m = (a + b) * 0.5f;
+        Surface(a, m, c, n, scenery);
+        Surface(m, b, c, n, scenery);
+      } else if (longest == bc) {
+        const Vec m = (b + c) * 0.5f;
+        Surface(a, b, m, n, scenery);
+        Surface(a, m, c, n, scenery);
+      } else {
+        const Vec m = (c + a) * 0.5f;
+        Surface(a, b, m, n, scenery);
+        Surface(m, b, c, n, scenery);
+      }
+      return;
+    }
+    // Rows of points parallel to the longest edge, so that thin triangles do not get more points than others.
+    Vec p = a, q = b, top = c;
+    if (longest == bc) p = b, q = c, top = a;
+    else if (longest == ca) p = c, q = a, top = b;
+    const float area = 0.5f * Length(Cross(b - a, c - a));
+    const int rows = std::max(1, int(std::ceil(2.0f * area / longest / kSpacing)));
+    for (int i = 0; i < rows; ++i) {
+      const float h = (float(i) + 0.5f) / float(rows), width = 1.0f - h;
+      const int n1 = std::max(1, int(std::ceil(longest * width / kSpacing)));
+      const float share = area * 2.0f * width / float(rows) / float(n1);
+      for (int j = 0; j < n1; ++j) Point(p + (top - p) * h + (q - p) * (width * (float(j) + 0.5f) / float(n1)), n, share);
+    }
+  }
+
+ private:
+  void Point(Vec p, Vec n, float area) {
+    const float sign = n.z < 0 ? -1.0f : 1.0f, f = -1.0f / (sign + n.z), g = n.x * n.y * f;
+    const Vec t{1.0f + sign * n.x * n.x * f, sign * g, -sign * n.x}, s{g, sign + n.y * n.y * f, -n.y};
+    const Vec o = p + n * kLift;
+    float closed = 0;
+    int back = 0;
+    int traced = 0;
+    for (const Vec& d : directions_) {
+      if (traced++ == kFirstRays && closed == 0.0f) break;  // nothing near in any direction
+      bool fromBehind;
+      const float dist = bvh_.Trace(o, t * d.x + s * d.y + n * d.z, kReach, &fromBehind);
+      closed += std::clamp((kReach - dist) / (kReach - kFull), 0.0f, 1.0f);
+      back += fromBehind;
+    }
+    // A point inside another object (the floor under a crate) is never seen, but would darken the voxels around it.
+    if (back * 4 > kRays) return;
+    out_.push_back({p, n, 1.0f - closed / kRays, area});
+  }
+
+  const Bvh& bvh_;
+  const std::vector<Vec>& directions_;
+  const std::atomic<bool>& cancel_;
+  std::vector<Sample>& out_;
+};
+
+template <class F>
+void Parallel(unsigned threads, const std::function<void()>& prepare, F&& f) {
+  std::vector<std::thread> pool;
+  for (unsigned i = 1; i < threads; ++i)
+    pool.emplace_back([&f, &prepare, i] {
+      if (prepare) prepare();
+      f(i);
+    });
+  if (prepare) prepare();
+  f(0);
+  for (auto& t : pool) t.join();
+}
+
+int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
+
+// The voxels of one brick from the samples around it.
+bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const std::pair<uint32_t, uint32_t>* first,
+               const std::pair<uint32_t, uint32_t>* last, uint8_t* out) {
+  constexpr int kN = kAoBrick;
+  static thread_local std::array<float, kN * kN * kN * 6> sum, weight;
+  sum.fill(0.0f);
+  weight.fill(0.0f);
+  for (; first != last; ++first) {
+    const Sample& s = samples[first->second];
+    const Vec g = s.p * (1.0f / kAoVoxel) - Vec{float(bx * kAoCells), float(by * kAoCells), float(bz * kAoCells)};
+    const int x0 = int(std::floor(g.x)), y0 = int(std::floor(g.y)), z0 = int(std::floor(g.z));
+    for (int c = 0; c < 8; ++c) {
+      const int x = x0 + (c & 1), y = y0 + ((c >> 1) & 1), z = z0 + (c >> 2);
+      if (unsigned(x) >= unsigned(kN) || unsigned(y) >= unsigned(kN) || unsigned(z) >= unsigned(kN)) continue;
+      // Very dark points are mostly hidden ones, in gaps and behind walls: they must not darken a visible surface next to them.
+      const float w = s.area * (0.02f + s.open) * (1.0f - std::abs(g.x - float(x))) * (1.0f - std::abs(g.y - float(y))) * (1.0f - std::abs(g.z - float(z)));
+      for (int k = 0; k < 3; ++k) {
+        const float n = s.n[k];
+        const size_t at = size_t(((z * kN + y) * kN + x) * 6 + k + (n < 0 ? 3 : 0));
+        sum[at] += w * n * n * s.open;
+        weight[at] += w * n * n;
+      }
+    }
+  }
+  float darkest = 1.0f;
+  for (int z = 0; z < kN; ++z)
+    for (int y = 0; y < kN; ++y)
+      for (int x = 0; x < kN; ++x)
+        for (int k = 0; k < 6; ++k) {
+          const size_t at = size_t(((z * kN + y) * kN + x) * 6 + k);
+          float v = 1.0f;
+          if (weight[at] > 1e-7f) {
+            v = sum[at] / weight[at];
+          } else {  // no surface here: as the neighbors, so that a surface that ends does not get lighter at its edge
+            float s = 0, w = 0;
+            for (const auto& o : {std::array{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}}) {
+              const int i = x + o[0], j = y + o[1], l = z + o[2];
+              if (unsigned(i) >= unsigned(kN) || unsigned(j) >= unsigned(kN) || unsigned(l) >= unsigned(kN)) continue;
+              const size_t q = size_t(((l * kN + j) * kN + i) * 6 + k);
+              s += sum[q];
+              w += weight[q];
+            }
+            if (w > 1e-7f) v = s / w;
+          }
+          darkest = std::min(darkest, v);
+          const size_t t = size_t(((((k < 3 ? 0 : kN) + z) * kN + y) * kN + x) * 4 + k % 3);
+          out[t] = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+  return darkest < kOpen;
+}
+
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 1;  // "R3AO"; the version changes with the method or the format
+struct Header {
+  uint32_t magic = kMagic, version = kVersion;
+  uint64_t source = 0;
+  uint32_t bricks = 0, brickBytes = kAoBrickBytes, objects = 0, reserved = 0;
+};
+
+FILE* Open(const std::filesystem::path& path, bool write) {
+#ifdef _WIN32
+  return _wfopen(path.c_str(), write ? L"wb" : L"rb");
+#else
+  return std::fopen(path.c_str(), write ? "wb" : "rb");
+#endif
+}
+
+}  // namespace
+
+bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& moving, unsigned threads,
+                   const std::function<void()>& prepare, const std::atomic<bool>& cancel, BakedAo& out) {
+  threads = std::clamp(threads, 1u, 64u);
+  out = {};
+  out.moving = moving;
+  out.moving.resize(level.objects.size());
+  std::vector<Triangle> surfaces;
+  for (const auto& e : level.elements) {
+    if (out.moving[e.object]) continue;
+    for (uint32_t i = e.firstTriangle; i < e.firstTriangle + e.triangles; ++i) {
+      const auto& t = level.triangles[i];
+      Triangle r;
+      r.a = {t[0], t[1], t[2]};
+      r.e1 = Vec{t[3], t[4], t[5]} - r.a;
+      r.e2 = Vec{t[6], t[7], t[8]} - r.a;
+      const Vec n = Cross(r.e1, r.e2);
+      const float l = Length(n);
+      if (!(l > 1e-8f)) continue;
+      r.n = n * (1.0f / l);
+      r.scenery = std::max({Length(r.e1), Length(r.e2), Length(r.e2 - r.e1)}) > kScenery;
+      if (level.occluder[i]) surfaces.push_back(r);
+    }
+  }
+  const Bvh bvh(surfaces);
+  const std::vector<Vec> directions = Directions();
+
+  // 1. Openness at points on the surfaces.
+  std::vector<std::vector<Sample>> parts(threads);
+  std::atomic<size_t> next{0};
+  Parallel(threads, prepare, [&](unsigned id) {
+    Sampler sampler(bvh, directions, cancel, parts[id]);
+    for (size_t i; (i = next.fetch_add(16)) < surfaces.size() && !cancel;)
+      for (size_t j = i; j < std::min(i + 16, surfaces.size()); ++j)
+        sampler.Surface(surfaces[j].a, surfaces[j].a + surfaces[j].e1, surfaces[j].a + surfaces[j].e2, surfaces[j].n,
+                        surfaces[j].scenery);
+  });
+  if (cancel) return false;
+  std::vector<Sample> samples;
+  for (auto& p : parts) {
+    samples.insert(samples.end(), p.begin(), p.end());
+    p = {};
+  }
+
+  // 2. Which bricks each point touches. A point counts for its 8 voxels, and a brick shares its last layer with the next.
+  std::vector<std::pair<uint32_t, uint32_t>> touch;  // brick key, sample
+  touch.reserve(samples.size() * 2);
+  for (uint32_t i = 0; i < uint32_t(samples.size()); ++i) {
+    int lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) {
+      const int v = int(std::floor(samples[i].p[k] / kAoVoxel));
+      lo[k] = FloorDiv(v - 1, kAoCells);
+      hi[k] = FloorDiv(v + 1, kAoCells);
+    }
+    for (int z = lo[2]; z <= hi[2]; ++z)
+      for (int y = lo[1]; y <= hi[1]; ++y)
+        for (int x = lo[0]; x <= hi[0]; ++x)
+          if (const uint32_t key = AoBrickKey(x, y, z); key != 0xFFFFFFFFu) touch.push_back({key, i});
+  }
+  std::sort(touch.begin(), touch.end());
+  std::vector<size_t> starts;
+  for (size_t i = 0; i < touch.size(); ++i)
+    if (!i || touch[i].first != touch[i - 1].first) starts.push_back(i);
+
+  // 3. The bricks.
+  std::vector<uint8_t> all(starts.size() * kAoBrickBytes, 0), keep(starts.size(), 0);
+  next = 0;
+  Parallel(threads, prepare, [&](unsigned) {
+    for (size_t i; (i = next.fetch_add(1)) < starts.size() && !cancel;) {
+      const uint32_t key = touch[starts[i]].first;
+      const size_t end = i + 1 < starts.size() ? starts[i + 1] : touch.size();
+      keep[i] = FillBrick(int(key & 1023) - 512, int((key >> 10) & 1023) - 512, int(key >> 20) - 512, samples,
+                          touch.data() + starts[i], touch.data() + end, all.data() + i * kAoBrickBytes);
+    }
+  });
+  if (cancel) return false;
+  for (size_t i = 0; i < starts.size(); ++i) {
+    if (!keep[i]) continue;
+    out.keys.push_back(touch[starts[i]].first);
+    out.texels.insert(out.texels.end(), all.begin() + ptrdiff_t(i * kAoBrickBytes), all.begin() + ptrdiff_t((i + 1) * kAoBrickBytes));
+  }
+  return true;
+}
+
+bool SaveBakedAo(const std::filesystem::path& file, uint64_t source, const BakedAo& ao) {
+  std::error_code ec;
+  std::filesystem::create_directories(file.parent_path(), ec);
+  std::filesystem::path temp = file;
+  temp += ".tmp";  // a broken write never leaves a half file under the real name
+  FILE* f = Open(temp, true);
+  if (!f) return false;
+  Header h;
+  h.source = source;
+  h.bricks = uint32_t(ao.keys.size());
+  h.objects = uint32_t(ao.moving.size());
+  bool ok = std::fwrite(&h, sizeof h, 1, f) == 1;
+  ok = ok && std::fwrite(ao.keys.data(), 4, ao.keys.size(), f) == ao.keys.size();
+  ok = ok && std::fwrite(ao.moving.data(), 1, ao.moving.size(), f) == ao.moving.size();
+  ok = ok && std::fwrite(ao.texels.data(), 1, ao.texels.size(), f) == ao.texels.size();
+  ok = std::fclose(f) == 0 && ok;
+  if (ok) std::filesystem::rename(temp, file, ec);
+  if (!ok || ec) std::filesystem::remove(temp, ec);
+  return ok && !ec;
+}
+
+bool LoadBakedAo(const std::filesystem::path& file, uint64_t source, BakedAo& ao) {
+  std::error_code ec;
+  const uint64_t size = std::filesystem::file_size(file, ec);
+  if (ec) return false;
+  FILE* f = Open(file, false);
+  if (!f) return false;
+  Header h, want;
+  ao = {};
+  bool ok = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == want.magic && h.version == want.version && h.source == source &&
+            h.brickBytes == kAoBrickBytes && size == sizeof h + h.objects + uint64_t(h.bricks) * (4 + kAoBrickBytes);
+  if (ok) {
+    ao.keys.resize(h.bricks);
+    ao.texels.resize(size_t(h.bricks) * kAoBrickBytes);
+    ao.moving.resize(h.objects);
+    ok = std::fread(ao.keys.data(), 4, h.bricks, f) == h.bricks &&
+         std::fread(ao.moving.data(), 1, h.objects, f) == h.objects &&
+         std::fread(ao.texels.data(), 1, ao.texels.size(), f) == ao.texels.size();
+  }
+  std::fclose(f);
+  if (!ok) ao = {};
+  return ok;
+}
+
+}  // namespace r3plume

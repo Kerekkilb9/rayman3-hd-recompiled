@@ -76,9 +76,14 @@ saves them as before. With the emulated renderer they still wait for the next st
 
 ## Ambient occlusion
 
-An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**. The
-settings `plume_ao` (0 = off, 1 = medium, 2 = high, 3 = ultra) and `plume_ao_strength` (percent) of the runtime are in its
-own overlay (`play.ps1 -DevOverlay`). It uses XeGTAO by Intel (`third_party/xegtao`).
+An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**. The player chooses
+between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1-3 = real-time medium, high, ultra,
+4 = baked) and `plume_ao_strength` (percent) of the runtime are in its
+own overlay (`play.ps1 -DevOverlay`).
+
+### Real-time
+
+It uses XeGTAO by Intel (`third_party/xegtao`).
 
 - **Input.** XeGTAO needs the depth and the projection. The title only gives the product of world, view and projection
   matrix, but for objects without scale the projection can be taken out of it (`SceneCamera`). The camera that most draws
@@ -94,6 +99,29 @@ own overlay (`play.ps1 -DevOverlay`). It uses XeGTAO by Intel (`third_party/xegt
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
 - **Cost.** High at 2560x1440 takes 1.33 ms per frame on the test PC (GPU 0.87 -> 2.20 ms, 892 -> 393 FPS without a limit,
   189 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms. With the denoiser of XeGTAO it was 0.96 ms.
+
+### Baked
+
+For graphics cards that have no time for the real-time effect. The shadows of a level are calculated once and only read
+while playing.
+
+1. `level_geometry.cpp` reads the static geometry from the level file of the player, as `tools/r3hd_level_scene.py` does.
+2. `occlusion_bake.cpp` sends 128 rays from points on its surfaces, 0.45 units apart, on half of the processor's threads
+   with the lowest priority. The first visit of a level takes some seconds; until then the picture is without shadows.
+3. The result is a sparse grid in world coordinates (`occlusion_bake.h` describes it), 16 to 70 MB per level. It is kept in
+   `cache/native_renderer_ao` and is made again when the level file or the method changes. **Private data, never share it.**
+4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass.
+
+Why a grid and not a light map: the title's meshes have no second set of texture coordinates, and its triangles are too
+large for values per vertex (in typical scenes half of the area is in triangles with edges above 11 units). A grid needs no
+change to the meshes or to the title's shaders.
+
+- **Camera.** The pass needs view * projection in world coordinates. A static vertex buffer starts with the same bytes as
+  its element in the level file (`MeshKey`), so the renderer knows which object a draw is and where it stands.
+- **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
+  object is noted and the level is baked again without it.
+- **Limits.** Characters and moving objects have no shadow on the level, but the level darkens them. Fences and leaves
+  (alpha test) neither cast nor count. Changes to the geometry by mods are not seen.
 
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
@@ -147,17 +175,18 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `sdk/`, `sdk_patch.py` | null GPU backend and vblank on request for the SDK |
 | `fetch.py`, `plume_d3d12.patch` | pinned dependencies in `external/` and our change to Plume |
 | `third_party/xegtao` | XeGTAO, unchanged |
+| `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | build without the private inputs |
 
-**Never share** `private/work/rex/generated/native_renderer`, captures or `r3hd.exe`: they contain data or code of the
+**Never share** `private/work/rex/generated/native_renderer`, `cache/native_renderer_ao`, captures or `r3hd.exe`: they contain data or code of the
 game.
 
 ## Debugging
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `R` resolution, `S` soft particles, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `V` V-Sync |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix
@@ -168,7 +197,7 @@ renderer, choose the emulated one in PC Settings and compare.
 
 - Windows and Direct3D 12 only.
 - HD texture mods do not show.
-- Ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
+- Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
 - Tested on one PC (NVIDIA) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,

@@ -31,7 +31,7 @@ REXCVAR_DEFINE_INT32(plume_anisotropy, 16, "Plume", "Anisotropic filtering, 1 = 
 REXCVAR_DEFINE_BOOL(plume_game_filtering, false, "Plume", "Texture filtering exactly as on the console");
 REXCVAR_DEFINE_BOOL(plume_soft_particles, true, "Plume", "Soft particles");
 REXCVAR_DEFINE_BOOL(plume_shadows, true, "Plume", "Character shadows");
-REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = ultra").range(0, 3);
+REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = ultra, 4 = baked").range(0, 4);
 REXCVAR_DEFINE_INT32(plume_ao_strength, 100, "Plume", "Ambient occlusion: strength in percent").range(0, 200);
 REXCVAR_DEFINE_BOOL(plume_gamma, true, "Plume", "The game's gamma curve");
 REXCVAR_DEFINE_BOOL(plume_vsync, true, "Plume", "V-Sync");
@@ -77,7 +77,7 @@ int CurrentValue(std::string_view n) {
 }
 
 // Values of the settings in config/settings/registry.json.
-constexpr const char* kAoLevels[] = {"off", "medium", "high", "ultra"};  // ambient_occlusion -> plume_ao
+constexpr const char* kAoLevels[] = {"off", "medium", "high", "ultra", "baked"};  // ambient_occlusion -> plume_ao
 
 void ApplySetting(const char* name, int value) {
   SetSetting(name, value);  // so that the settings overlay of the runtime shows it
@@ -259,7 +259,7 @@ void AttachOverlays(rex::ui::ImGuiDrawer* drawer) {
 std::map<std::string, std::string> LiveSettings() {
   if (!g_plumeOn) return {};
   std::map<std::string, std::string> out;
-  out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 3)];
+  out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 4)];
   out["render_scale"] = g_renderScale.empty() ? std::to_string(REXCVAR_GET(plume_resolution_scale)) : g_renderScale;
   if (!FrameGeneration()) out["display_vsync"] = REXCVAR_GET(plume_vsync) ? "on" : "off";
   return out;
@@ -269,6 +269,11 @@ void SetLiveSetting(const std::string& key, const std::string& value) {
   if (key == "ambient_occlusion") ApplyAmbientOcclusion(value);
   else if (key == "render_scale") ApplyRenderScale(value);
   else if (key == "display_vsync") ApplySetting("plume_vsync", value == "on");
+}
+
+std::filesystem::path GameFolder() {
+  const rex::Runtime* runtime = rex::Runtime::instance();
+  return runtime ? runtime->game_data_root() : std::filesystem::path();
 }
 
 void Shutdown() {

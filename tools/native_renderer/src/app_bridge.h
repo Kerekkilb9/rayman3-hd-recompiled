@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -36,6 +37,7 @@ void Shutdown();  // OnShutdown, before the window and the overlays are destroye
 // --- hooks and renderer (any thread) ---
 extern bool g_plumeOn;
 void* GameWindow();  // HWND
+std::filesystem::path GameFolder();  // the extracted game
 // R3HD_NATIVE_DEBUG=1: shortcuts (Ctrl + letter), F9 capture and performance log.
 bool DebugMode();
 // 16:10 (D-437): the size of the window comes from the renderer instead of the presenter. AspectY: y scale for the

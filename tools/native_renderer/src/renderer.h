@@ -99,6 +99,7 @@ struct Batch {
   uint32_t offscreen = 0;  // draw to an off-screen target (EDRAM outside the scene, e.g. the 640x360 glow)
   uint16_t offW = 0, offH = 0;  // size of that target in the title's pixels (at 1280x720)
   bool softDepth = false;  // soft particles: copy the scene depth first (once per frame)
+  uint64_t mesh = 0;  // static vertex buffer: MeshKey of its first triangle (level_geometry.h), 0 = none
   float viewport[4] = {0, 0, 1280, 720};  // viewport of the title (x, y, width, height), device + 13024-13036
 };
 
@@ -123,6 +124,7 @@ struct Frame {
   float aspectY = 1.0f;  // 1 = 16:9; 16:10: (window width / height) / (16/9), i.e. 0.9 (R3HDAspectProjectionYScale)
   std::chrono::steady_clock::time_point started{};  // when the game started this frame (return of the previous SubmitFrame)
   uint64_t seq = 0;  // number given by SubmitFrame
+  char level[32] = {};  // name of the level that the title has loaded
   std::chrono::steady_clock::time_point submitted{};  // when it was submitted (pace of the game for frame generation)
   uint32_t clearColor = 0;  // clear color of the scene (ARGB): black, or the background color with HD+ sky_clear
 };

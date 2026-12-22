@@ -154,8 +154,8 @@ param(
     # emulated = the SDK's Xenos GPU emulation; native = tools/native_renderer, if the build contains it
     # (docs/development/NATIVE_RENDERER.md).
     [ValidateSet('emulated', 'native')][string]$Renderer = 'emulated',
-    # Native renderer only: XeGTAO on the scene depth. Not part of the title, so off everywhere.
-    [ValidateSet('off', 'medium', 'high', 'ultra')][string]$AmbientOcclusion = 'off',
+    # Native renderer only: baked from the level geometry, or in real time (XeGTAO). Not part of the title, so off everywhere.
+    [ValidateSet('off', 'baked', 'medium', 'high', 'ultra')][string]$AmbientOcclusion = 'off',
     # D-220: host display V-Sync (D3D12 Present sync interval 1, launch-time preference). Not the SDK's `vsync`
     # cvar (guest vblank scheduling, E-265). Off keeps the pinned Present(0) with tearing allowed.
     [ValidateSet('off', 'on')][string]$VSync = 'off',

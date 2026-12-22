@@ -87,18 +87,18 @@
     },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
-      "help": "Adds soft shadows where surfaces meet: in corners, under characters and between objects. The game itself does not have this effect. Works only with the Native renderer; higher quality costs graphics card time.",
+      "help": "Adds soft shadows where surfaces meet. The game itself does not have this effect. Baked is the fastest: the shadows of each level are calculated once on the processor, for some seconds at the first visit, and only the level itself has them. Real-time also includes characters and moving objects and costs graphics card time. Works only with the Native renderer.",
       "group": "display",
       "category": "enhancement",
       "scope": "preference",
-      "values": ["off", "medium", "high", "ultra"],
-      "value_labels": {"off": "Off", "medium": "Medium", "high": "High", "ultra": "Ultra"},
+      "values": ["off", "baked", "medium", "high", "ultra"],
+      "value_labels": {"off": "Off", "baked": "Baked (fastest)", "medium": "Real-time, Medium", "high": "Real-time, High", "ultra": "Real-time, Ultra"},
       "vanilla": "off",
       "hdplus": "off",
       "requires": {"renderer": "native"},
       "launcher": "AmbientOcclusion",
       "decision": "docs/development/NATIVE_RENDERER.md",
-      "why": "Windows only, tools/native_renderer: XeGTAO (Intel, MIT) on the scene depth before the blended draws; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
+      "why": "Windows only, tools/native_renderer: baked = rays against the level geometry, kept in a grid (occlusion_bake.cpp); medium, high, ultra = XeGTAO (Intel, MIT) on the scene depth; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
     },
     "render_scale": {
       "label": "Rendering resolution",

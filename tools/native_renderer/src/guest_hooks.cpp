@@ -31,6 +31,7 @@
 
 #include "app_bridge.h"
 #include "guest_access.h"
+#include "level_geometry.h"
 #include "renderer.h"
 #include "texture_decode.h"
 
@@ -46,6 +47,7 @@
 namespace {
 constexpr unsigned kDevSize = 16384;
 constexpr unsigned kOffVS = 13072, kOffPS = 13068, kOffDecl = 12240, kOffIB = 12812;
+constexpr unsigned kLevelName = 0x82C06221;  // kLevelNameAddr in tools/m2_host/r3hd_native120.h
 constexpr unsigned kOffStream = 12836, kOffTex = 12920;
 
 bool g_capturing = false;
@@ -732,6 +734,7 @@ struct StaticEntry {
   uint32_t checked = 0;  // frame of the last check
   uint8_t changes = 0;  // consecutive changes
   bool dynamic = false, valid = false;
+  uint64_t mesh = 0;  // r3plume::MeshKey of its first triangle
 };
 std::unordered_map<uint64_t, StaticEntry> g_static;  // (address of vertex 0 << 32) | bytes
 uint32_t g_arenaTop = 0;
@@ -751,12 +754,13 @@ uint64_t SampleHash(const unsigned char* src, uint32_t bytes) {
 }
 
 // Offset of vertex 0 of a stream in the GPU buffer (arena), or false if the stream has to take the dynamic path.
-bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0) {
+bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0, uint64_t* mesh) {
   StaticEntry& e = g_static[(uint64_t(st.addr) << 32) | st.size];
   if (e.dynamic) return false;
   if (e.checked == g_resolveFrame) {  // already checked in this frame
     if (!e.valid) return false;
     *vertex0 = e.offset;
+    *mesh = e.mesh;
     return true;
   }
   e.checked = g_resolveFrame;
@@ -773,6 +777,7 @@ bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0) {
     rc.hashedBytes += 256;
     e.valid = true;
     *vertex0 = e.offset;
+    *mesh = e.mesh;
     return true;
   }
   const uint64_t h = r3host::Hash(src, st.size);
@@ -783,6 +788,7 @@ bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0) {
       if (e.stable < 255) ++e.stable;
       e.valid = true;
       *vertex0 = e.offset;
+      *mesh = e.mesh;
       return true;
     }
     e.stable = 0;
@@ -810,8 +816,10 @@ bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0) {
   rc.staticUpBytes += st.size;
   e.hash = h;
   e.sample = SampleHash(src, st.size);
+  e.mesh = st.stride >= 12 && st.size >= 3 * st.stride ? r3plume::MeshKey(src, src + st.stride, src + 2 * st.stride) : 0;
   e.valid = true;
   *vertex0 = e.offset;
+  *mesh = e.mesh;
   return true;
 }
 
@@ -1525,6 +1533,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   }
   const unsigned first = pd.base + lo, last = pd.base + hi;
   uint32_t bases[8] = {};
+  uint64_t meshKey = 0;
   for (unsigned s = 0; s < 8; ++s) {
     if (!(pd.mask & (1u << s))) continue;
     const PendingStream& st = pd.streams[s];
@@ -1549,6 +1558,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       continue;
     }
     uint32_t v0;
+    uint64_t mesh = 0;
     const size_t bytes = size_t(last - first + 1) * st.stride;
     if (const unsigned char* frozen = pd.Frozen(st.addr + first * st.stride, bytes)) {
       const size_t w0 = rc.frame.verts.size();
@@ -1557,7 +1567,8 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       SwapCopy(rc.frame.verts.data() + w0, frozen, bytes & ~size_t(3));
       rc.vertBytes += bytes;
       bases[s] = r3plume::kStaticArenaBytes + uint32_t(w0 * 4);
-    } else if (StaticStream(rc, st, &v0)) {
+    } else if (StaticStream(rc, st, &v0, &mesh)) {
+      if (s == 0) meshKey = mesh;
       bases[s] = v0 + first * st.stride;
       rc.reusedBytes += uint64_t(last - first + 1) * st.stride;
     } else if (!VertRange(rc, st, first, last, &bases[s])) {
@@ -1583,6 +1594,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   r3plume::Batch batch = pd.batch;
   batch.firstIndex = uint32_t(rc.frame.indices.size());
   batch.indexCount = uint32_t(ind.size());
+  batch.mesh = pd.base == 0 ? meshKey : 0;
   const size_t i0 = rc.frame.indices.size();
   rc.frame.indices.resize(i0 + ind.size());
   uint32_t* io = rc.frame.indices.data() + i0;
@@ -1612,6 +1624,7 @@ void LivePresentImpl() {
   g_perf.vertBytes += rc.vertBytes;
   g_perf.reusedBytes += rc.reusedBytes;
   g_perf.resolveSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  if (!Read(kLevelName, rc.frame.level, sizeof(rc.frame.level) - 1)) rc.frame.level[0] = 0;
   r3plume::SubmitFrame(std::move(rc.frame));
   g_liveDir.clear();
   g_frame = r3plume::TakeFrame();

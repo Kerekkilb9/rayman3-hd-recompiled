@@ -8,7 +8,8 @@ get_filename_component(R3NR_EXTERNAL "${R3NR}/../../external" ABSOLUTE)
 set(R3NR_GAME "${CMAKE_CURRENT_SOURCE_DIR}/generated/native_renderer")  # port_game_shaders.py: private data
 enable_language(C)  # compiled shaders are embedded as .c files
 
-set(R3NR_SOURCES guest_hooks renderer texture_decode app_bridge)
+set(R3NR_SOURCES guest_hooks renderer texture_decode app_bridge baked_occlusion
+  level_geometry occlusion_bake)
 list(TRANSFORM R3NR_SOURCES PREPEND "${R3NR}/src/")
 list(TRANSFORM R3NR_SOURCES APPEND ".cpp")
 target_sources(r3hd PRIVATE ${R3NR_SOURCES})
@@ -57,4 +58,6 @@ foreach (NAME Depth MainMedium MainHigh MainUltra Blur0 Blur1 Blur2 Blur3)
 endforeach ()
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3GtaoApplyVs ApplyVS)
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3GtaoApplyPs ApplyPS)
+plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_baked_ao.hlsl" r3BakedAoVs ApplyVS)
+plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_baked_ao.hlsl" r3BakedAoPs ApplyPS)
 target_link_libraries(r3hd PRIVATE plume d3d12 dxgi)

@@ -9,6 +9,7 @@
 // be reused without further bookkeeping.
 
 #include "ambient_occlusion.h"
+#include "baked_occlusion.h"
 #include "frame_generation.h"
 #include "renderer.h"
 #include "worker_pool.h"
@@ -59,6 +60,8 @@
 #include "shaders/r3SmaaBlendPs.hlsl.dxil.h"
 #include "shaders/r3RedPs.hlsl.dxil.h"
 #include "shaders/r3FgFullVs.hlsl.dxil.h"
+#include "shaders/r3BakedAoPs.hlsl.dxil.h"
+#include "shaders/r3BakedAoVs.hlsl.dxil.h"
 #include "shaders/r3GtaoApplyPs.hlsl.dxil.h"
 #include "shaders/r3GtaoApplyVs.hlsl.dxil.h"
 #include "shaders/r3GtaoBlur0Cs.hlsl.dxil.h"
@@ -301,7 +304,8 @@ std::atomic<float> g_sceneScaleY{1.0f};  // height of the scene target / 720 (Sc
 std::atomic<int> g_aniso{16};  // anisotropic filtering of the sharp mode (1 = off)
 // Character shadows.
 std::atomic<bool> g_shadowsOn{true};
-std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1-3 = medium, high, ultra
+std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1-3 = medium, high, ultra in real time, 4 = baked
+constexpr int kAoBaked = 4;
 std::atomic<int> g_aoStrength{100};  // percent
 
 // --- Statistics ------------------------------------------------------------------------------------------
@@ -330,6 +334,7 @@ void HandleKey(char key) {
     case 'S': SetOption("plume_soft_particles", !g_softOn); break;
     case 'A': SetOption("plume_aa", !g_aaOn); break;
     case 'O': SetOption("plume_ao", g_ao ? 0 : 2); break;
+    case 'B': SetOption("plume_ao", g_ao == kAoBaked ? 2 : kAoBaked); break;
     case 'L': g_lowLatency = !g_lowLatency; break;
     case 'K': g_frameGen = !g_frameGen; break;
     case 'R': {
@@ -348,7 +353,7 @@ void PollGameWindowKeys(HWND hwnd) {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
   const bool active = GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_CONTROL) & 0x8000);
-  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'R', 'K', 'L'}) {
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L'}) {
     const bool now = active && (GetAsyncKeyState(k) & 0x8000);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
@@ -425,6 +430,7 @@ struct Renderer final {
   // current frame.
   FrameGen fg;
   AmbientOcclusion ao;
+  BakedOcclusion baked;
   bool aoLogged = false;
   std::unique_ptr<RenderTexture> real;
   std::unique_ptr<RenderDescriptorSet> realSet;
@@ -698,6 +704,12 @@ struct Renderer final {
     DrainDebug(what);
     p.reset();
     return false;
+  }
+
+  static bool ValidPipeline(const RenderPipeline* p) {
+    const auto* base = static_cast<const D3D12Pipeline*>(p);
+    return base->type == D3D12Pipeline::Type::Compute ? static_cast<const D3D12ComputePipeline*>(base)->d3d != nullptr
+                                                      : static_cast<const D3D12GraphicsPipeline*>(base)->d3d != nullptr;
   }
 
   // Copies messages of the validation layer (R3HD_NATIVE_D3D12_DEBUG) and the state after a lost device to the log.
@@ -1286,6 +1298,7 @@ struct Renderer final {
     smaaOut.reset();
     fg.Release();
     ao.Release();
+    baked.Release();
     realSet.reset();
     real.reset();
     sceneColorFb.reset();
@@ -1677,12 +1690,14 @@ struct Renderer final {
                  R3_AO_BLOB(Blur0Cs), R3_AO_BLOB(Blur1Cs), R3_AO_BLOB(Blur2Cs), R3_AO_BLOB(Blur3Cs)},
                 R3_AO_BLOB(ApplyVs),
                 R3_AO_BLOB(ApplyPs)},
-               kSwapFormat, RenderShaderFormat::DXIL, [](const RenderPipeline* p) {
-                 const auto* base = static_cast<const D3D12Pipeline*>(p);
-                 return base->type == D3D12Pipeline::Type::Compute ? static_cast<const D3D12ComputePipeline*>(base)->d3d != nullptr
-                                                                   : static_cast<const D3D12GraphicsPipeline*>(base)->d3d != nullptr;
-               });
+               kSwapFormat, RenderShaderFormat::DXIL, ValidPipeline);
 #undef R3_AO_BLOB
+      baked.Setup(device.get(), {r3BakedAoVsBlobDXIL, sizeof(r3BakedAoVsBlobDXIL)}, {r3BakedAoPsBlobDXIL, sizeof(r3BakedAoPsBlobDXIL)},
+                  kSwapFormat, RenderShaderFormat::DXIL, ValidPipeline,
+                  [](const char* text) {
+                    if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text), std::fflush(f);
+                  },
+                  r3port::GameFolder(), PipelineListPath().replace_filename("native_renderer_ao"));
       RenderSamplerDesc lin;
       lin.minFilter = lin.magFilter = RenderFilter::LINEAR;
       lin.mipmapMode = RenderMipmapMode::NEAREST;
@@ -2023,7 +2038,16 @@ struct Renderer final {
       };
       AmbientOcclusion::View aoView;
       const Batch* aoLens = nullptr;
-      const size_t aoAt = g_ao > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
+      const int aoMode = g_ao;
+      baked.NextFrame();
+      std::array<double, 16> aoWorldView{};
+      size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
+      if (aoMode == kAoBaked) {
+        baked.Update(fr);
+        if (!baked.FindView(fr, aoWorldView)) aoAt = 0;
+      } else {
+        baked.Stop();
+      }
       auto applyOcclusion = [&] {
         useTarget(0, 0, 0);
         const RenderViewport p = sceneViewport(*aoLens);
@@ -2031,9 +2055,13 @@ struct Renderer final {
         aoView.y = p.y;
         aoView.w = p.width;
         aoView.h = p.height;
-        anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoView, g_ao,
-                       float(g_aoStrength) / 100.0f);
-        if (!aoLogged) {
+        const float strength = float(g_aoStrength) / 100.0f;
+        if (aoMode == kAoBaked)
+          anyAo = baked.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoWorldView,
+                            {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}}, strength);
+        else
+          anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoView, aoMode, strength);
+        if (!aoLogged && aoMode != kAoBaked) {
           aoLogged = true;
           if (FILE* f = DebugLog())
             std::fprintf(f, "ambient occlusion: %s, picture %.0fx%.0f of %ux%u, projection %.4f %.4f, near %.4f, fog %.0f %.0f-%.0f\n",
@@ -2681,7 +2709,7 @@ void SetHostOption(std::string_view name, int v) {
   else if (name == "plume_game_filtering") g_gameFiltering = v != 0;
   else if (name == "plume_soft_particles") g_softOn = v != 0;
   else if (name == "plume_shadows") g_shadowsOn = v != 0;
-  else if (name == "plume_ao") g_ao = std::clamp(v, 0, 3);
+  else if (name == "plume_ao") g_ao = std::clamp(v, 0, kAoBaked);
   else if (name == "plume_ao_strength") g_aoStrength = std::clamp(v, 0, 200);
   else if (name == "plume_gamma") g_gammaOn = v != 0;
   else if (name == "plume_vsync") g_vsync = v != 0;
