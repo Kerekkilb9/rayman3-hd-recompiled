@@ -2388,7 +2388,7 @@ def selftest() -> int:
             check("D-114: a confirmed removal of the user data removes dev_overlay_config\\ with it",
                   not dev_dir.exists() and "dev_overlay_config" in r["user_data_removed"] and not h11.exists())
             check("describe-options lists the shown adjustable settings only (M31: cursor and save clock hidden)",
-                  [o["key"] for o in describe_options()] == ["display", "window_size", "render_scale", "display_vsync", "frame_rate_limit", "frame_gen", "combo_close", "layer_coords",
+                  [o["key"] for o in describe_options()] == ["display", "window_size", "renderer", "render_scale", "display_vsync", "frame_rate_limit", "frame_gen", "combo_close", "layer_coords",
                                                              "red_correction", "texture_orient", "sky_clear", "lit_uv_scroll",
                                                              "power_swirl", "beam_color", "lockon_far_color", "crown_cutout",  # D-218 / D-219 / D-221 / D-363
                                                              "gameplay_subtitles", "subtitle_background", "hud_toggle", "controller_prompts",
