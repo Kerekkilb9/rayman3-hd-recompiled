@@ -22,6 +22,8 @@
 //   file <size> <absolute path of a game file>
 //   grow <file index from 0> <size the guest sees>                  (M36, D-073: VS.sub only, see below)
 //   range <file index from 0> <offset> <length> <hash of the game's bytes> <hash of the new bytes> <mod id> <path>
+//   movie <size> <absolute path of a movie of the game>              (another movie is played instead, see below)
+//   movie-file <movie index from 0> <size> <hash of its first 64 KB> <mod id> <absolute path>
 //   gameplay <mod id>                                                (D-224: a listed mod changes game logic)
 //   end <file count> <range count>
 //
@@ -38,6 +40,11 @@
 // only its part inside the file (a range wholly past the end hashes no bytes). Reads stop at the guest size with the
 // host's own end-of-file result. Without a `grow` record nothing about a file's size changes; a runtime before M36
 // refuses such a plan as a whole (unknown_record).
+//
+// Movies: a `movie` record and its `movie-file` name a movie of the game (a .bik file) and the file of a mod that is
+// opened in its place. Unlike a range it is not held in memory, because a movie has up to 100 MB: HostPathEntry gets
+// the other file's path and size (MovieFile below), so every read goes to that file. Its size and the hash of its
+// first 64 KB are checked when the plan is loaded; tools/r3hd_mods.py has checked the whole file before.
 //
 // G5-P1 (D-243, DEVELOPMENT BUILDS ONLY): with R3HD_DEV_STRUCTURAL_TX defined at compile time (never in a production
 // build: tools/experiments/modding_feasibility/g5p1_dev_gate.py adds the define to the SDK's installed copy for a
@@ -96,6 +103,8 @@ constexpr size_t kMaxLine = 4096;
 constexpr uint64_t kMaxGrowBytes = 1ull << 20;
 constexpr const char* kGrowNames[] = {"VS.sub"};
 constexpr size_t kMaxGrowLogLines = 64;
+constexpr size_t kMaxMovies = 64;
+constexpr uint64_t kMovieHashed = 65536;  // MOVIE_HASHED of tools/r3hd_mods.py
 
 // The plan's path from R3HD_MODS_PLAN, read as UTF-16 on Windows (M33 review: the ANSI code page would turn a home
 // folder with non-ASCII letters into an unreadable path). Empty = no plan.
@@ -358,10 +367,17 @@ struct Target {
   bool tx_changed_logged = false;
 #endif
 };
+struct Movie {
+  std::filesystem::path path, file;  // the game's movie, the mod's movie
+  uint64_t size = 0, file_size = 0;
+  std::string mod;
+  bool logged = false;
+};
 struct Plan {
   std::vector<std::string> mods;  // "id version"
   std::vector<std::string> gameplay;  // D-224: ids of mods that change game logic
   std::vector<Target> files;
+  std::vector<Movie> movies;
   size_t range_count = 0;
   uint64_t bytes = 0;
   bool grown = false;  // M36: some file has guest_size > size
@@ -462,6 +478,19 @@ inline bool GrowAllowed(const std::filesystem::path& p) {
     if (same) return true;
   }
   return false;
+}
+
+// ASCII letters without case.
+inline bool IsMovieName(const std::filesystem::path& p) {
+  const auto ext = p.extension().native();
+  const char* want = ".bik";
+  if (ext.size() != 4) return false;
+  for (size_t i = 0; i < 4; ++i) {
+    auto c = ext[i];
+    if (c >= 'A' && c <= 'Z') c = c + 32;
+    if (c != decltype(c)(want[i])) return false;
+  }
+  return true;
 }
 
 // Reads and verifies a plan. Returns an empty string on success, otherwise the reason (and `out` is unusable).
@@ -633,6 +662,39 @@ inline std::string Load(const std::filesystem::path& plan_path, Plan& out) {
       if (std::find(out.gameplay.begin(), out.gameplay.end(), id) != out.gameplay.end())
         return fail("duplicate_gameplay");
       out.gameplay.push_back(id);
+    } else if (kind == "movie") {
+      std::string size_text, rest;
+      ls >> size_text;
+      std::getline(ls >> std::ws, rest);
+      Movie m;
+      if (!ParseU64(size_text, m.size) || rest.empty()) return fail("bad_movie");
+      m.path = FromUtf8(rest);
+      uint64_t actual = 0;
+      if (!m.path.is_absolute() || !IsMovieName(m.path) || !PlainFile(m.path, &actual)) return fail("movie_missing");
+      if (actual != m.size) return fail("movie_size");
+      if (out.movies.size() >= kMaxMovies) return fail("too_many_movies");
+      out.movies.push_back(std::move(m));
+    } else if (kind == "movie-file") {
+      std::string index_text, size_text, hash_text, mod, rest;
+      ls >> index_text >> size_text >> hash_text >> mod;
+      std::getline(ls >> std::ws, rest);
+      uint64_t index = 0, size = 0, hash = 0, actual = 0;
+      if (!ParseU64(index_text, index) || !ParseU64(size_text, size) || !ParseHex64(hash_text, hash) ||
+          !SafeToken(mod) || rest.empty() || index >= out.movies.size() || out.movies[size_t(index)].file_size)
+        return fail("bad_movie_file");
+      bool known = false;
+      for (const auto& m : out.mods) known |= m.substr(0, m.find(' ')) == mod;
+      if (!known) return fail("movie_mod");
+      Movie& m = out.movies[size_t(index)];
+      m.file = FromUtf8(rest);
+      if (!m.file.is_absolute() || !IsMovieName(m.file) || !PlainFile(m.file, &actual)) return fail("movie_file_missing");
+      if (actual != size || size < 4) return fail("movie_file_size");
+      std::vector<uint8_t> head;
+      if (!ReadAt(m.file, 0, std::min(size, kMovieHashed), head) || Fnv1a(head.data(), head.size()) != hash)
+        return fail("movie_file_hash");
+      if (std::memcmp(head.data(), "BIKi", 4) != 0) return fail("movie_file_kind");
+      m.file_size = size;
+      m.mod = mod;
     } else if (kind == "end") {
       uint64_t files = 0, ranges = 0;
       std::string a, b;
@@ -648,6 +710,8 @@ inline std::string Load(const std::filesystem::path& plan_path, Plan& out) {
   }
   if (n == 0) return "plan_empty";
   if (!ended) return "plan_truncated";
+  for (const auto& m : out.movies)
+    if (!m.file_size) return "movie_incomplete";
   for (auto& t : out.files) {
     std::sort(t.ranges.begin(), t.ranges.end(), [](const Range& a, const Range& b) { return a.offset < b.offset; });
     for (size_t i = 1; i < t.ranges.size(); ++i)
@@ -763,7 +827,8 @@ inline void EnsureLoaded(State& s, const std::filesystem::path& plan_path) {
   s.active = true;
   Log(s, "M33 mods state=active mods=" + std::to_string(s.plan.mods.size()) + " files=" +
              std::to_string(s.plan.files.size()) + " ranges=" + std::to_string(s.plan.range_count) +
-             " bytes=" + std::to_string(s.plan.bytes));
+             " bytes=" + std::to_string(s.plan.bytes) +
+             (s.plan.movies.empty() ? "" : " movies=" + std::to_string(s.plan.movies.size())));
   for (const auto& t : s.plan.files)
     if (t.guest_size > t.size)
       Log(s, "M36 grow file=" + t.path.filename().string() + " host_size=" + std::to_string(t.size) +
@@ -880,6 +945,34 @@ inline size_t GuestSize(const std::filesystem::path& host_path, size_t size, voi
                " guest_size=" + std::to_string(t->guest_size));
   }
   return size_t(t->guest_size);
+}
+
+// For a game file whose entry is being created: whether the active plan plays another movie in its place. Then `file`
+// and `size` are those of the mod's movie. The entry keeps the name that the guest knows.
+inline bool MovieFile(const std::filesystem::path& host_path, std::filesystem::path* file, size_t* size,
+                      void (*log)(const char*) = nullptr, const std::filesystem::path* force_plan = nullptr) {
+  if (!(force_plan || Enabled()) || !IsMovieName(host_path)) return false;
+  State& s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  if (log) s.log = log;
+  if (!s.loaded) EnsureLoaded(s, force_plan ? *force_plan : PlanVariable());
+  if (!s.active) return false;
+  for (auto& m : s.plan.movies) {
+    std::error_code ec;
+    if (!SameFileName(m.path, host_path) || !std::filesystem::equivalent(m.path, host_path, ec) || ec) continue;
+    uint64_t now = 0;
+    const bool same = PlainFile(m.file, &now) && now == m.file_size;  // changed since the plan: play the game's own
+    if (!m.logged) {
+      m.logged = true;
+      Log(s, "M33 mods movie file=" + m.path.filename().string() + " mod=" + m.mod + " size=" +
+                 std::to_string(m.file_size) + (same ? " state=replaced" : " state=changed_on_disk"));
+    }
+    if (!same) return false;
+    *file = m.file;
+    *size = size_t(now);
+    return true;
+  }
+  return false;
 }
 
 // M36 (D-073): right after the host read of `length` bytes at `offset` (result `host_ok`, count in *bytes_read) of a

@@ -24,6 +24,7 @@ Nothing automatically disables, removes or changes a mod. Settings language affe
 | `text` | one string of the game's text (menus, dialogue, item names) | its place in `GAMEDATAbin/fix.lvl` (offset) and a hash of the original string |
 | `glyph` | adds Turkish letters ğ Ğ ş Ş ı İ, ellipsis …, or Œ œ | the character; composed from glyphs, small accents or PNG layers |
 | `subtitle` | the text of one cutscene subtitle | `vs.<language>.<movie>.<cue>` and a hash of the original cue |
+| `movie` | one of the game's movies, with picture and sound (see "Movies" below) | the movie's name, such as `menu10` |
 
 Experimental gameplay-changing overrides: `script-constant`,
 `macro-constant`, `designer-default`, `actor-position` and `waypoint-position`: one number inside an existing behaviour script, macro or
@@ -80,7 +81,7 @@ cannot change.
   mod needs (0.36.0 is fine for everything described here).
 - `requires` / `conflicts` list other mods' `id`s. A Turkish letter (or …) in a `text` needs a `glyph` for it in the
   same mod or in a mod it `requires`.
-- Allowed files: `.json`, `.png`, `.txt`, `.md`. Limits: 2,048 files, 64 MB per file, 256 MB in all, 4,096
+- Allowed files: `.json`, `.png`, `.txt`, `.md`, and `.bik` for a `movie` (192 MB per movie, 1 GB in all). Limits: 2,048 files, 64 MB per file, 256 MB in all, 4,096
   overrides, pictures up to 4096 x 4096.
 
 ### Finding what to change
@@ -202,6 +203,22 @@ The `text` replaces the string at `offset` if the string there still has the has
 different game file is refused, not misapplied). A text may be longer than the original if the mod's other text
 overrides free enough room; when it does not fit, validation says by how many bytes to shorten. The game's font has
 no `; < > { }`; it has no `…` either unless a `glyph` adds it (see above).
+
+### Movies
+
+A `movie` plays a file of the mod in place of one of the game's movies (`Videos\<name>.bik`), for example a dubbed one:
+
+```json
+{"type": "movie", "movie": "menu10", "file": "movies/menu10.bik"}
+```
+
+- The file is a Bink movie of the same kind as the game's: version `BIKi`, the same picture size (1280x720) and the
+  same audio tracks. The five-track movies hold one language per track: 1 English, then the other languages in the
+  order of the original file. The length may differ, but the subtitle times stay those of the game.
+- The audio must have the compression of the Xbox 360 movies (DCT). The game plays the kind that the PC version uses as
+  noise, so such a file is refused.
+- The movie is read from the mod's folder while it plays. It is never copied into the game's files.
+- **Do not share movies that come from a game.** Share a script that makes them from the player's own files instead.
 
 ### Script constants (experimental)
 

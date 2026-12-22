@@ -77,6 +77,8 @@ python tools\m31_runtime_patch.py || exit /b 1
 python tools\m32_runtime_patch.py || exit /b 1
 python tools\m33_runtime_patch.py || exit /b 1
 python tools\m36_runtime_patch.py || exit /b 1
+rem r3hd_movie_mods_patch.py: movies of mods (after M36, on the same file).
+python tools\r3hd_movie_mods_patch.py || exit /b 1
 python tools\m44_runtime_patch.py || exit /b 1
 python tools\m45_runtime_patch.py || exit /b 1
 python tools\m46_runtime_patch.py || exit /b 1

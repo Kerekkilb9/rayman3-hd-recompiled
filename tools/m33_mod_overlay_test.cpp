@@ -217,6 +217,69 @@ static void GrowTests(const fs::path& dir) {
   }
 }
 
+// Movies: the plan's file is opened in place of the game's own; anything that does not fit refuses the whole plan.
+static void MovieTests(const fs::path& dir) {
+  const fs::path game = dir / "Menu10.BIK", other = dir / "intro.bik", file = dir / "mod menu10.bik", plan = dir / "movies.txt";
+  auto bytes = Pattern(200000, 21);
+  std::memcpy(bytes.data(), "BIKi", 4);
+  Write(game, Pattern(1000, 20));
+  Write(other, Pattern(500, 22));
+  Write(file, bytes);
+  const std::string hash = Hex(m33mods::Fnv1a(bytes.data(), 65536));
+  const std::string good = "R3HD_MOD_PLAN 1\nmod test.m 1.0\nmovie 1000 " + U8(game) + "\nmovie-file 0 200000 " + hash +
+                           " test.m " + U8(file) + "\nend 0 0\n";
+  auto run = [&](const std::string& text, const fs::path& asked, fs::path* got, size_t* size) {
+    WriteText(plan, text);
+    m33mods::ResetForTest();
+    g_log.clear();
+    *got = asked;
+    *size = 7;
+    return m33mods::MovieFile(asked, got, size, &Collect, &plan);
+  };
+  fs::path got;
+  size_t size = 0;
+  Check(run(good, game, &got, &size) && got == file && size == 200000, "movie: the mod's file and size");
+  bool line = false;
+  for (const auto& l : g_log) line |= l == "M33 mods movie file=Menu10.BIK mod=test.m size=200000 state=replaced";
+  Check(line, "movie: one log line");
+  Check(m33mods::MovieFile(dir / "menu10.bik", &got, &size, &Collect, &plan) == fs::exists(dir / "menu10.bik"),
+        "movie: letter case follows the file system");
+  Check(!run(good, other, &got, &size) && got == other && size == 7, "movie: another movie is unchanged");
+  WriteText(plan, good);
+  m33mods::ResetForTest();
+  g_log.clear();
+  m33mods::MovieFile(other, &got, &size, &Collect, &plan);  // loads the plan
+  Write(file, Pattern(100, 23));
+  got = game;
+  Check(!m33mods::MovieFile(game, &got, &size, &Collect, &plan) && got == game, "movie: a file changed later is not used");
+  Write(file, bytes);
+  auto swap = [&](const std::string& a, const std::string& b) {
+    std::string t = good;
+    t.replace(t.find(a), a.size(), b);
+    return t;
+  };
+  Write(dir / "x.txt", bytes);
+  auto wrong = bytes;
+  wrong[3] = 'b';
+  Write(dir / "old.bik", wrong);
+  struct Case { std::string text; const char* reason; };
+  for (const Case& c : {Case{swap("movie 1000", "movie 1001"), "movie_size"}, Case{swap("200000", "200001"), "movie_file_size"},
+                        Case{swap(hash, Hex(1)), "movie_file_hash"}, Case{swap(hash + " test.m", hash + " test.z"), "movie_mod"},
+                        Case{swap("movie-file 0", "movie-file 1"), "bad_movie_file"},
+                        Case{swap(U8(file), U8(dir / "x.txt")), "movie_file_missing"},
+                        Case{swap(U8(file), U8(dir / "none.bik")), "movie_file_missing"},
+                        Case{swap(U8(game), U8(dir / "x.txt")), "movie_missing"},
+                        Case{swap(hash + " test.m " + U8(file), Hex(m33mods::Fnv1a(wrong.data(), 65536)) + " test.m " +
+                                  U8(dir / "old.bik")), "movie_file_kind"},
+                        Case{good.substr(0, good.find("movie-file")) + "end 0 0\n", "movie_incomplete"}}) {
+    const bool used = run(c.text, game, &got, &size);
+    bool refused = false;
+    for (const auto& l : g_log) refused |= l.rfind(std::string("M33 mods state=refused reason=") + c.reason, 0) == 0;
+    if (used || !refused) std::printf("  movie case: %s\n", c.reason);
+    Check(!used && refused && got == game, "movie: a bad record refuses the plan for its own reason");
+  }
+}
+
 int main() {
   // M33 review: a folder name with non-ASCII letters (a Turkish home folder), in the plan and in the files it names.
   const fs::path dir = fs::temp_directory_path() / (std::wstring(L"m33_overlay_test_\u00C7\u011F\u00FC_") +
@@ -371,6 +434,7 @@ int main() {
     }
   }
   GrowTests(dir);
+  MovieTests(dir);
   std::error_code ec;
   fs::remove_all(dir, ec);
   std::printf("M33_OVERLAY_TEST %s %d/%d\n", failures ? "FAIL" : "PASS", checks - failures, checks);
