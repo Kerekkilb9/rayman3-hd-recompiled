@@ -119,7 +119,9 @@ change to the meshes or to the title's shaders.
 - **Camera.** The pass needs view * projection in world coordinates. A static vertex buffer starts with the same bytes as
   its element in the level file (`MeshKey`), so the renderer knows which object a draw is and where it stands.
 - **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
-  object is noted and the level is baked again without it.
+  object is noted and the level is baked again without it. The list is saved with the result, so this happens once.
+- **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);
+  real-time High in the same place 1.32 ms (391 FPS). Baking took 1 s for Intro_17 and 5.5 s for the map menu on 8 threads.
 - **Limits.** Characters and moving objects have no shadow on the level, but the level darkens them. Fences and leaves
   (alpha test) neither cast nor count. Changes to the geometry by mods are not seen.
 

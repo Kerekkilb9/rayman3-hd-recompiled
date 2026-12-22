@@ -104,8 +104,10 @@ class BakedOcclusion {
   std::shared_ptr<Job> job_;
   std::shared_ptr<const LevelGeometry> geometry_;
   std::unordered_map<uint64_t, std::vector<uint32_t>> meshes_;  // MeshKey -> elements
-  std::vector<uint8_t> moving_;
-  bool movingChanged_ = false;
+  std::vector<uint8_t> moving_;  // per object: it was seen away from its place in the level file
+  std::vector<uint8_t> casts_;  // per object: it has opaque surfaces, so it counts in the result
+  bool rebake_ = false;  // the result contains an object that moves
+  std::chrono::seconds patience_{};  // time without a new moving object before the level is baked again
   Clock::time_point movingAt_{}, shownAt_{};
 
   std::unique_ptr<plume::RenderPipelineLayout> layout_;

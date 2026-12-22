@@ -152,6 +152,9 @@ void BakedOcclusion::TakeGeometry(std::shared_ptr<const LevelGeometry> geometry)
   meshes_.clear();
   for (uint32_t i = 0; i < uint32_t(geometry_->elements.size()); ++i) meshes_[geometry_->elements[i].key].push_back(i);
   moving_.assign(geometry_->objects.size(), 0);
+  casts_.assign(geometry_->objects.size(), 0);
+  for (const auto& e : geometry_->elements)
+    for (uint32_t i = e.firstTriangle; i < e.firstTriangle + e.triangles; ++i) casts_[e.object] |= geometry_->occluder[i];
 }
 
 void BakedOcclusion::NextFrame() {
@@ -166,7 +169,7 @@ void BakedOcclusion::Stop() {
   geometry_.reset();
   meshes_.clear();
   incoming_ = {};
-  uploading_ = ready_ = movingChanged_ = false;
+  uploading_ = ready_ = rebake_ = false;
   retired_.push_back({3, nullptr, std::move(grid_), std::move(set_)});
   retired_.push_back({3, nullptr, std::move(next_), nullptr});
   grid_ = {};
@@ -182,10 +185,12 @@ void BakedOcclusion::Update(const Frame& frame) {
     Stop();
     if (!plain) return;
     level_ = lower;
+    patience_ = std::chrono::seconds(2);
     Start(level_, nullptr, {});
   }
-  if (!job_ && geometry_ && movingChanged_ && Clock::now() - movingAt_ > std::chrono::seconds(2)) {
-    movingChanged_ = false;
+  if (!job_ && geometry_ && rebake_ && Clock::now() - movingAt_ > patience_) {
+    rebake_ = false;
+    patience_ = std::min(patience_ * 2, std::chrono::seconds(60));  // a level with many doors is not baked again for each
     Start(level_, geometry_, moving_);  // once more without the objects that have moved; the old result stays until then
   }
   if (!job_) return;
@@ -193,9 +198,10 @@ void BakedOcclusion::Update(const Frame& frame) {
   if (!job_->done) return;
   if (log_ && !job_->note.empty()) log_(job_->note.c_str());
   if (geometry_ && job_->result.moving.size() == geometry_->objects.size()) {
+    rebake_ = false;
     for (size_t i = 0; i < moving_.size(); ++i) {
       if (job_->result.moving[i]) moving_[i] = 1;
-      else if (moving_[i]) movingChanged_ = true;  // found while this result was being made
+      else if (moving_[i] && casts_[i]) rebake_ = true;  // found while this result was being made
     }
     incoming_ = std::move(job_->result);
     uploading_ = true;
@@ -211,7 +217,8 @@ void BakedOcclusion::Update(const Frame& frame) {
 void BakedOcclusion::MarkMoving(uint32_t object) {
   if (moving_[object]) return;
   moving_[object] = 1;
-  movingChanged_ = true;
+  if (!casts_[object]) return;  // a cone of light: not part of the result
+  rebake_ = true;
   movingAt_ = Clock::now();
 }
 
