@@ -46,7 +46,7 @@ class AmbientOcclusion {
     const void* data;
     size_t size;
   };
-  enum Pass { kDepth, kMedium, kHigh, kUltra, kDenoise, kDenoiseLast, kPassCount };
+  enum Pass { kDepth, kMedium, kHigh, kUltra, kBlur0, kBlur1, kBlur2, kBlur3, kPassCount };
   struct Shaders {
     Blob cs[kPassCount];
     Blob vs, ps;
@@ -97,10 +97,10 @@ class AmbientOcclusion {
     auto state = [&](RenderBarrierStages stage, RenderTexture* t, RenderTextureLayout l) {
       list->barriers(stage, RenderTextureBarrier(t, l));
     };
-    auto run = [&](Pass p, SetId set, uint32_t cell) {
+    auto run = [&](Pass p, SetId set) {
       list->setPipeline(pipe_[p].get());
       list->setComputeDescriptorSet(sets_[set].get(), 0);
-      list->dispatch((w + cell - 1) / cell, (h + 7) / 8, 1);
+      list->dispatch((w + 7) / 8, (h + 7) / 8, 1);
     };
     list->setComputePipelineLayout(layout_.get());
     list->setComputePushConstants(0, &c);
@@ -112,18 +112,17 @@ class AmbientOcclusion {
     list->dispatch((w + 15) / 16, (h + 15) / 16, 1);
 
     state(cs, depth_.get(), RenderTextureLayout::SHADER_READ);
-    state(cs, edges_.get(), RenderTextureLayout::GENERAL);
+    state(cs, edges_.get(), RenderTextureLayout::GENERAL);  // XeGTAO writes it for its own denoiser; not read here
     state(cs, term_[0].get(), RenderTextureLayout::GENERAL);
-    run(quality <= 1 ? kMedium : quality == 2 ? kHigh : kUltra, sMain, 8);
+    run(quality <= 1 ? kMedium : quality == 2 ? kHigh : kUltra, sMain);
 
-    state(cs, edges_.get(), RenderTextureLayout::SHADER_READ);
-    for (int i = 0; i < kDenoisePasses; ++i) {  // term 0 -> 1 -> 0 -> 1; each group makes 16 pixels in a row
+    for (int i = 0; i < 4; ++i) {  // term 0 -> 1 -> 0 -> 1 -> 0
       state(cs, term_[i & 1].get(), RenderTextureLayout::SHADER_READ);
       state(cs, term_[~i & 1].get(), RenderTextureLayout::GENERAL);
-      run(i == kDenoisePasses - 1 ? kDenoiseLast : kDenoise, i & 1 ? sDenoise1 : sDenoise0, 16);
+      run(Pass(kBlur0 + i), i & 1 ? sBlur1 : sBlur0);
     }
 
-    state(ps, term_[1].get(), RenderTextureLayout::SHADER_READ);
+    state(ps, term_[0].get(), RenderTextureLayout::SHADER_READ);
     state(ps, depth_.get(), RenderTextureLayout::SHADER_READ);
     list->setFramebuffer(color);
     list->setViewports(RenderViewport(0.0f, 0.0f, float(w), float(h)));
@@ -138,14 +137,13 @@ class AmbientOcclusion {
   }
 
  private:
-  static constexpr int kDenoisePasses = 3;  // odd: the result is in term_[1]
   static constexpr uint32_t kMips = 5;
   // In units of the title (Rayman is about 2 high). Smaller: thin dark lines along the edges; larger: whole walls darken.
   static constexpr float kRadius = 2.5f;
   // The scene has the gamma of the display. An exponent of 1 / 2.2 would be the same light as in linear space, 1 is what
   // most games of that time did; 0.8 is chosen by eye.
   static constexpr float kExponent = 0.8f;
-  enum SetId { sDepth, sMain, sDenoise0, sDenoise1, sApply, kSetCount };
+  enum SetId { sDepth, sMain, sBlur0, sBlur1, sApply, kSetCount };
 
   struct Consts {  // as cbuffer R3Gtao: GTAOConstants of XeGTAO.h, then our own
     int32_t size[2];
@@ -183,7 +181,7 @@ class AmbientOcclusion {
     c.falloff = 0.615f;  // these are the defaults of XeGTAO
     c.radiusMul = 1.457f;
     c.power = 2.2f;
-    c.blurBeta = 1.2f;
+    c.blurBeta = 1.2f;  // only for XeGTAO_Denoise
     c.samplePower = 2.0f;
     c.mipOffset = 3.3f;
     for (int i = 0; i < 3; ++i) c.fog[i] = v.fog[i];
@@ -209,7 +207,8 @@ class AmbientOcclusion {
       applyLayout_ = device_->createPipelineLayout(ld);
     }
     if (!layout_ || !applyLayout_) return false;
-    static const char* const kEntry[kPassCount] = {"DepthCS", "MainMediumCS", "MainHighCS", "MainUltraCS", "DenoiseCS", "DenoiseLastCS"};
+    static const char* const kEntry[kPassCount] = {"DepthCS", "MainMediumCS", "MainHighCS", "MainUltraCS", "Blur0CS", "Blur1CS",
+                                                   "Blur2CS", "Blur3CS"};
     for (int i = 0; i < kPassCount; ++i) {
       cs_[i] = device_->createShader(shaders_.cs[i].data, shaders_.cs[i].size, kEntry[i], shaderFormat_);
       pipe_[i] = device_->createComputePipeline(RenderComputePipelineDesc(layout_.get(), cs_[i].get(), 8, 8, 1));
@@ -263,7 +262,7 @@ class AmbientOcclusion {
     auto set = [&](SetId id) {
       sets_[id] = device_->createDescriptorSet(RenderDescriptorSetDesc(ranges_, kRanges));
       sets_[id]->setTexture(0, depth_.get(), kRead, depthView_.get());
-      sets_[id]->setTexture(1, edges_.get(), kRead);
+      sets_[id]->setTexture(1, depth_.get(), kRead, depthView_.get());
       for (uint32_t i = 0; i < kMips; ++i) sets_[id]->setTexture(2 + i, depth_.get(), kWrite, mipView_[i].get());
       sets_[id]->setSampler(2 + kMips, sampler_.get());
       return sets_[id].get();
@@ -273,12 +272,12 @@ class AmbientOcclusion {
     m->setTexture(2, term_[0].get(), kWrite);
     m->setTexture(3, edges_.get(), kWrite);
     for (int i = 0; i < 2; ++i) {
-      RenderDescriptorSet* d = set(i ? sDenoise1 : sDenoise0);
+      RenderDescriptorSet* d = set(i ? sBlur1 : sBlur0);
       d->setTexture(0, term_[i].get(), kRead);
       d->setTexture(2, term_[i ^ 1].get(), kWrite);
     }
     sets_[sApply] = device_->createDescriptorSet(RenderDescriptorSetDesc(ranges_, 2));
-    sets_[sApply]->setTexture(0, term_[1].get(), kRead);
+    sets_[sApply]->setTexture(0, term_[0].get(), kRead);
     sets_[sApply]->setTexture(1, depth_.get(), kRead, depthView_.get());
   }
 

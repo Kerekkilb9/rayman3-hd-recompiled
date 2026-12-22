@@ -86,10 +86,13 @@ own overlay (`play.ps1 -DevOverlay`). It uses XeGTAO by Intel (`third_party/xegt
 - **Normals** are made from the depth, because the title does not write any.
 - **Place.** It is multiplied onto the scene after the last opaque draw. Glow, particles, soft fog layers and the HUD come
   later and stay as they are. Distance fog is part of the opaque draws, so the occlusion fades out with it.
-- **No history.** XeGTAO is made for a renderer with temporal anti-aliasing. Here the noise is the same in every frame,
-  with three denoising passes instead of one.
+- **No history.** XeGTAO is made for a renderer with temporal anti-aliasing, which averages its noise over several frames.
+  Here the noise is the same in every frame, and its own denoiser left visible grain that crawled over the walls when the
+  camera moved. So `R3Blur` in `r3_gtao.hlsl` replaces that denoiser: four passes of 16 pixels, weighted by the distance to
+  the plane through the pixel. In a test on six captured frames, shifted by a few pixels, 30 % of the shaded pixels changed
+  by more than 3 of 255 before, and 5 % now.
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
-- **Cost.** High at 2560x1440 took 0.96 ms per frame on the test PC (GPU 0.81 -> 1.77 ms, 983 -> 492 FPS without a limit,
+- **Cost.** With the denoiser of XeGTAO, High at 2560x1440 took 0.96 ms per frame on the test PC (GPU 0.81 -> 1.77 ms, 983 -> 492 FPS without a limit,
   129 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms.
 
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The

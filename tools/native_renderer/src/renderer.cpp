@@ -61,8 +61,10 @@
 #include "shaders/r3FgFullVs.hlsl.dxil.h"
 #include "shaders/r3GtaoApplyPs.hlsl.dxil.h"
 #include "shaders/r3GtaoApplyVs.hlsl.dxil.h"
-#include "shaders/r3GtaoDenoiseCs.hlsl.dxil.h"
-#include "shaders/r3GtaoDenoiseLastCs.hlsl.dxil.h"
+#include "shaders/r3GtaoBlur0Cs.hlsl.dxil.h"
+#include "shaders/r3GtaoBlur1Cs.hlsl.dxil.h"
+#include "shaders/r3GtaoBlur2Cs.hlsl.dxil.h"
+#include "shaders/r3GtaoBlur3Cs.hlsl.dxil.h"
 #include "shaders/r3GtaoDepthCs.hlsl.dxil.h"
 #include "shaders/r3GtaoMainHighCs.hlsl.dxil.h"
 #include "shaders/r3GtaoMainMediumCs.hlsl.dxil.h"
@@ -1672,7 +1674,7 @@ struct Renderer final {
 #define R3_AO_BLOB(n) {r3Gtao##n##BlobDXIL, sizeof(r3Gtao##n##BlobDXIL)}
       ao.Setup(device.get(),
                {{R3_AO_BLOB(DepthCs), R3_AO_BLOB(MainMediumCs), R3_AO_BLOB(MainHighCs), R3_AO_BLOB(MainUltraCs),
-                 R3_AO_BLOB(DenoiseCs), R3_AO_BLOB(DenoiseLastCs)},
+                 R3_AO_BLOB(Blur0Cs), R3_AO_BLOB(Blur1Cs), R3_AO_BLOB(Blur2Cs), R3_AO_BLOB(Blur3Cs)},
                 R3_AO_BLOB(ApplyVs),
                 R3_AO_BLOB(ApplyPs)},
                kSwapFormat, RenderShaderFormat::DXIL, [](const RenderPipeline* p) {

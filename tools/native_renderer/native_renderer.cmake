@@ -52,7 +52,7 @@ plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_framegen.hlsl" r3FgFullVs Full
 foreach (NAME Luma Down Cut CutSum Match Smooth Synth)
   plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_framegen.hlsl" r3Fg${NAME}Ps ${NAME}PS)
 endforeach ()
-foreach (NAME Depth MainMedium MainHigh MainUltra Denoise DenoiseLast)
+foreach (NAME Depth MainMedium MainHigh MainUltra Blur0 Blur1 Blur2 Blur3)
   plume_compile_compute_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3Gtao${NAME}Cs ${NAME}CS)
 endforeach ()
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3GtaoApplyVs ApplyVS)
