@@ -423,7 +423,7 @@ BakedOcclusion::Consts BakedOcclusion::Constants(const std::array<double, 16>& v
   c.atlas[0] = c.atlas[1] = 1.0f / float(kPerRow * kAoBrick);
   c.atlas[2] = 1.0f / float(grid_.depth);
   const float shown = std::chrono::duration<float>(Clock::now() - shownAt_).count();
-  constexpr float kExponent = 0.9f;  // about as dark as the real-time effect
+  constexpr float kExponent = 1.8f;  // the contrast of the real-time effect, see kReach in occlusion_bake.cpp
   c.atlas[3] = kExponent * strength * std::clamp(shown, 0.0f, 1.0f);
   c.size[0] = grid_.entries - 1;
   c.size[1] = w;

@@ -12,14 +12,16 @@
 namespace r3plume {
 namespace {
 
-// Reach and falloff as the real-time effect (XeGTAO with radius 2.5): full effect up to 38 % of the reach, then fading.
-constexpr float kReach = 2.5f * 1.457f, kFull = kReach * (1.0f - 0.615f);
+// How far a surface darkens its surroundings; the effect fades evenly with the distance. Fitted to the picture of the
+// real-time effect together with kExponent in baked_occlusion.cpp. With the settings of XeGTAO (3.64 units, full effect up
+// to 38 % of it) the shadows were wide and pale: XeGTAO sees only what is on the screen and is darkest close to an edge.
+constexpr float kReach = 2.5f;
 constexpr int kRays = 128, kFirstRays = 32;
 constexpr float kSpacing = 0.45f;  // distance of the sample points; below the voxel size, so that every voxel gets some
 constexpr float kPatch = 4.0f;  // size at which a surface is no longer divided to find the parts with neighbors
 constexpr float kScenery = 150.0f;  // surfaces longer than this are mountains and sky around the level
 constexpr float kLift = 0.02f;  // start of a ray above its surface
-constexpr float kOpen = 0.992f;  // bricks that are nowhere darker are not stored
+constexpr float kOpen = 0.996f;  // bricks that are nowhere darker are not stored
 
 struct Vec {
   float x = 0, y = 0, z = 0;
@@ -304,7 +306,7 @@ class Sampler {
       if (traced++ == kFirstRays && closed == 0.0f) break;  // nothing near in any direction
       bool fromBehind;
       const float dist = bvh_.Trace(o, t * d.x + s * d.y + n * d.z, kReach, &fromBehind);
-      closed += std::clamp((kReach - dist) / (kReach - kFull), 0.0f, 1.0f);
+      closed += std::clamp(1.0f - dist / kReach, 0.0f, 1.0f);
       back += fromBehind;
     }
     // A point inside another object (the floor under a crate) is never seen, but would darken the voxels around it.
@@ -384,7 +386,7 @@ bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const
   return darkest < kOpen;
 }
 
-constexpr uint32_t kMagic = 0x4F413352, kVersion = 1;  // "R3AO"; the version changes with the method or the format
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 2;  // "R3AO"; the version changes with the method or the format
 struct Header {
   uint32_t magic = kMagic, version = kVersion;
   uint64_t source = 0;

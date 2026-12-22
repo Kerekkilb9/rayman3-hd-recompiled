@@ -122,6 +122,10 @@ change to the meshes or to the title's shaders.
   object is noted and the level is baked again without it. The list is saved with the result, so this happens once.
 - **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);
   real-time High in the same place 1.32 ms (391 FPS). Baking took 1 s for Intro_17 and 5.5 s for the map menu on 8 threads.
+- **Strength.** Reach (2.5 units), falloff (even) and exponent (1.8) are fitted to the real-time effect on three captures
+  of Intro_17: average darkening 6.2 % (real-time 5.7 %), contrast around edges 104 %. With the reach and falloff of
+  XeGTAO the shadows were wide and pale, with 80 % of the contrast. Single places still differ: the real-time
+  effect does not see what is outside the screen or behind something, the baked one does not see fine detail (0.5 units).
 - **Limits.** Characters and moving objects have no shadow on the level, but the level darkens them. Fences and leaves
   (alpha test) neither cast nor count. Changes to the geometry by mods are not seen.
 
