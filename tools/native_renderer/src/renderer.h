@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "texture_decode.h"
+
 namespace r3plume {
 
 // Constant blocks of one draw (layout: r3_common.hlsli), multiples of 256 bytes as D3D12 requires.
@@ -100,12 +102,14 @@ struct Batch {
   float viewport[4] = {0, 0, 1280, 720};  // viewport of the title (x, y, width, height), device + 13024-13036
 };
 
-// Texture to upload (decoded to RGBA8, rows of width * 4 bytes).
+// Texture to upload: either RGBA8 (rows of width * 4 bytes), or guest bytes that the renderer decodes on its worker threads.
 struct TextureUpload {
   uint64_t key = 0;
   uint32_t width = 0, height = 0;
   std::vector<uint8_t> rgba;
   bool mips = true;  // make a mip chain (not for movie frames and helper tables)
+  XenosTextureInfo guest;    // format of `raw`
+  std::vector<uint8_t> raw;  // from ReadTexture; empty: rgba is ready
 };
 
 struct Frame {

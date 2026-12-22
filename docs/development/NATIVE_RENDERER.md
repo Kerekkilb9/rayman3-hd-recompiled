@@ -65,6 +65,7 @@ play session has added lines there, they belong into `kSeenPipelines`.
 | Static arena for vertex buffers | level geometry is uploaded once and then only compared by hash |
 | SMAA instead of the title's MLAA | successor by the same authors, made for current GPUs |
 | Positions in double precision (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
+| Textures decoded on worker threads | the game thread only copies the bytes; a level load decodes many at once |
 | Textures compared by a fingerprint | the title loads new textures over old ones at the same address |
 | Frame generation as pixel shader passes | same algorithm as `tools/g6p184_framegen_shaders_src.py`; it needs only what Plume offers |
 | Substitute shaders and a log line for everything unknown | a missing part is visible in the log instead of only on the screen |

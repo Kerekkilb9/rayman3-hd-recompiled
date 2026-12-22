@@ -173,7 +173,9 @@ void CaptureDraw(PPCContext& c, const char* kind) {
       r3plume::XenosTextureInfo ti = r3plume::ParseTextureFetch(fetch);
       std::vector<uint8_t> rgba;
       auto rd = [](uint32_t a, void* dd, size_t n) { return Read(a, dd, n); };
-      if (r3plume::DecodeTexture(ti, rd, rgba)) {
+      std::vector<uint8_t> raw;
+      if (r3plume::ReadTexture(ti, rd, raw)) {
+        r3plume::DecodeTexture(ti, raw, rgba);
         std::snprintf(name, sizeof(name), "tex_%08X_%ux%u_f%u.rgba", t0, ti.width, ti.height, ti.format);
         Save(g_dir / name, rgba.data(), rgba.size());
       }
@@ -639,7 +641,8 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
       std::memcpy(d, p, n);
       return true;
     };
-    if (!r3plume::DecodeTexture(ti, rd, up.rgba)) {
+    up.guest = ti;
+    if (!r3plume::ReadTexture(ti, rd, up.raw)) {
       if (fresh) {
         g_texSent.erase(key);
         return 0;

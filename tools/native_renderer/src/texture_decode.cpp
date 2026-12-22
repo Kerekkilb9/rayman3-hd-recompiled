@@ -140,25 +140,36 @@ uint32_t TextureBytes(const XenosTextureInfo& t) {
   return (pitch / blockW) * blockBytes * ((t.height + oy + blockW - 1) / blockW);
 }
 
-bool DecodeTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector<uint8_t>& rgba) {
+namespace {
+struct Layout {
+  bool dxt;
+  uint32_t blockW, blockBytes, rowBytes, rows;
+};
+Layout LayoutOf(const XenosTextureInfo& t) {
+  Layout l;
+  l.dxt = t.format == kFmtDXT1 || t.format == kFmtDXT3 || t.format == kFmtDXT5;
+  l.blockW = l.dxt ? 4 : 1;
+  l.blockBytes = t.format == kFmtDXT1 ? 8 : l.dxt ? 16 : (t.format == kFmt8888 ? 4 : (t.format == kFmt8 ? 1 : 2));
+  l.rowBytes = ((t.pitch ? t.pitch : t.width) / l.blockW) * l.blockBytes;
+  l.rows = (t.height + l.blockW - 1) / l.blockW;
+  return l;
+}
+}  // namespace
+
+bool ReadTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector<uint8_t>& raw) {
   if (!CanDecode(t)) return false;
-  const bool dxt = t.format == kFmtDXT1 || t.format == kFmtDXT3 || t.format == kFmtDXT5;
-  const uint32_t blockW = dxt ? 4 : 1;
-  const uint32_t blockBytes = t.format == kFmtDXT1 ? 8 : dxt ? 16
-                              : (t.format == kFmt8888 ? 4 : (t.format == kFmt8 ? 1 : 2));
-  const uint32_t pitch = t.pitch ? t.pitch : t.width;
-  const uint32_t rowBytes = (pitch / blockW) * blockBytes;
-  const uint32_t rows = (t.height + blockW - 1) / blockW;
+  const Layout l = LayoutOf(t);
   uint32_t ox, oy;
   BaseOffset(t, ox, oy);
-  if (ox + t.width > pitch) ox = 0;  // should not happen
-  const size_t skip = size_t(oy / blockW) * rowBytes + size_t(ox / blockW) * blockBytes;
-  std::vector<uint8_t> raw(size_t(rowBytes) * rows);
-  if (raw.empty() || !read(t.base + uint32_t(skip), raw.data(), raw.size())) return false;
-  Swap(raw.data(), raw.size(), t.endian);
+  if (ox + t.width > (t.pitch ? t.pitch : t.width)) ox = 0;  // should not happen
+  const size_t skip = size_t(oy / l.blockW) * l.rowBytes + size_t(ox / l.blockW) * l.blockBytes;
+  raw.resize(size_t(l.rowBytes) * l.rows);
+  return !raw.empty() && read(t.base + uint32_t(skip), raw.data(), raw.size());
+}
 
+void DecodeTexture(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, std::vector<uint8_t>& rgba) {
+  const auto [dxt, blockW, blockBytes, rowBytes, rows] = LayoutOf(t);
   rgba.resize(size_t(t.width) * t.height * 4);
-  if (dxt) std::fill(rgba.begin(), rgba.end(), uint8_t(255));
   // k_8: every component is the value; swizzle at once (component 0-3 -> value, 4 -> 0, 5 -> 255).
   uint32_t k8Mask = 0, k8Or = 0;
   for (int c = 0; c < 4; ++c) {
@@ -167,8 +178,11 @@ bool DecodeTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector
     else if (s == 5) k8Or |= 0xFFu << (8 * c);
   }
   uint8_t comp[4];
+  std::vector<uint8_t> swapped(rowBytes);
   for (uint32_t by = 0; by < rows; ++by) {
-    const uint8_t* row = raw.data() + size_t(by) * rowBytes;
+    std::memcpy(swapped.data(), raw.data() + size_t(by) * rowBytes, rowBytes);
+    Swap(swapped.data(), rowBytes, t.endian);
+    const uint8_t* row = swapped.data();
     if (dxt) {
       for (uint32_t bx = 0; bx < (t.width + 3) / 4; ++bx) {
         const uint8_t* b = row + bx * blockBytes;
@@ -223,7 +237,85 @@ bool DecodeTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector
       }
     }
   }
-  return true;
+}
+
+namespace {
+
+// Textures that are cut out by the alpha test (leaves, grass, grates): averaging alpha makes them thinner with distance
+// until they vanish. For textures with nearly binary alpha (90% of the texels < 16 or > 239) the alpha of every level is
+// scaled so that the share of texels with alpha >= 0.5 stays that of level 0 (coverage preserving, after Castano). Smooth
+// alpha (smoke, particles) is left alone.
+void PreserveAlphaCoverage(const std::vector<uint8_t>& rgba, std::vector<std::vector<uint8_t>>& levels) {
+  const size_t n0 = rgba.size() / 4;
+  if (levels.empty() || n0 == 0) return;
+  auto histogram = [](const std::vector<uint8_t>& px, size_t (&count)[256]) {
+    for (size_t i = 3; i < px.size(); i += 4) ++count[px[i]];
+  };
+  size_t count0[256] = {}, binary = 0, covered = 0;
+  histogram(rgba, count0);
+  for (int a = 0; a < 256; ++a) {
+    if (a < 16 || a > 239) binary += count0[a];
+    if (a >= 128) covered += count0[a];
+  }
+  if (binary * 10 < n0 * 9 || covered == 0 || covered == n0) return;
+  const double target = double(covered) / double(n0);
+  for (auto& level : levels) {
+    size_t count[256] = {};
+    histogram(level, count);
+    const double n = double(level.size() / 4);
+    double lo = 0.0, hi = 8.0;
+    for (int it = 0; it < 12; ++it) {
+      const double mid = 0.5 * (lo + hi);
+      size_t c = 0;
+      for (int a = 0; a < 256; ++a)
+        if (a * mid >= 127.5) c += count[a];
+      if (double(c) / n < target) lo = mid; else hi = mid;
+    }
+    uint8_t scaled[256];
+    for (int a = 0; a < 256; ++a) scaled[a] = uint8_t(std::min(255.0, a * hi + 0.5));
+    for (size_t i = 3; i < level.size(); i += 4) level[i] = scaled[level[i]];
+  }
+}
+
+}  // namespace
+
+// Average of 2x2 texels; with an odd size the last column / row counts twice. Only level 0 of a guest texture is decoded,
+// because its mipmaps have another, partly packed layout. Without mipmaps the distance flickered.
+void BuildMips(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba, std::vector<std::vector<uint8_t>>& levels) {
+  uint32_t pw = width, ph = height;
+  const uint8_t* prev = rgba.data();
+  size_t count = 0;
+  while (pw > 1 || ph > 1) {
+    const uint32_t w = pw > 1 ? pw / 2 : 1, h = ph > 1 ? ph / 2 : 1;
+    if (levels.size() <= count) levels.emplace_back();
+    std::vector<uint8_t>& level = levels[count++];
+    level.resize(size_t(w) * h * 4);
+    const uint32_t right = pw > 1 ? 4 : 0;  // pw / 2 pairs never reach the odd last column, so only a width of 1 repeats
+    for (uint32_t y = 0; y < h; ++y) {
+      const uint8_t* top = prev + size_t(std::min(2 * y, ph - 1)) * pw * 4;
+      const uint8_t* bottom = prev + size_t(std::min(2 * y + 1, ph - 1)) * pw * 4;
+      uint8_t* out = level.data() + size_t(y) * w * 4;
+      for (uint32_t x = 0; x < w; ++x) {
+        uint32_t a, b, c, d;
+        std::memcpy(&a, top + 8 * size_t(x), 4);
+        std::memcpy(&b, top + 8 * size_t(x) + right, 4);
+        std::memcpy(&c, bottom + 8 * size_t(x), 4);
+        std::memcpy(&d, bottom + 8 * size_t(x) + right, 4);
+        // Two channels at a time in 16-bit halves: (a + b + c + d + 2) / 4 cannot overflow into the next one.
+        constexpr uint32_t kMask = 0x00FF00FFu, kRound = 0x00020002u;
+        const uint32_t even = (((a & kMask) + (b & kMask) + (c & kMask) + (d & kMask) + kRound) >> 2) & kMask;
+        const uint32_t odd =
+            ((((a >> 8) & kMask) + ((b >> 8) & kMask) + ((c >> 8) & kMask) + ((d >> 8) & kMask) + kRound) >> 2) & kMask;
+        const uint32_t v = even | (odd << 8);
+        std::memcpy(out + 4 * size_t(x), &v, 4);
+      }
+    }
+    prev = level.data();
+    pw = w;
+    ph = h;
+  }
+  levels.resize(count);
+  PreserveAlphaCoverage(rgba, levels);
 }
 
 }  // namespace r3plume

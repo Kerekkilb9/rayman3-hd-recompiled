@@ -27,7 +27,14 @@ bool CanDecode(const XenosTextureInfo& t);
 // Bytes of level 0 in guest memory (rows of `pitch`).
 uint32_t TextureBytes(const XenosTextureInfo& t);
 
-// Decodes level 0 to RGBA8 (rows of width * 4 bytes, no padding).
-bool DecodeTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector<uint8_t>& rgba);
+// Copies the bytes of level 0 from guest memory. Has to happen at the draw; decoding them can wait.
+bool ReadTexture(const XenosTextureInfo& t, const GuestRead& read, std::vector<uint8_t>& raw);
+
+// Decodes what ReadTexture returned to RGBA8 (rows of width * 4 bytes, no padding). Any thread. The vectors can be used
+// again for the next texture, which saves the page faults of new ones; the same for BuildMips.
+void DecodeTexture(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, std::vector<uint8_t>& rgba);
+
+// Mip chain (levels 1..n) from level 0 in RGBA8. Any thread.
+void BuildMips(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba, std::vector<std::vector<uint8_t>>& levels);
 
 }  // namespace r3plume

@@ -10,6 +10,7 @@
 
 #include "frame_generation.h"
 #include "renderer.h"
+#include "worker_pool.h"
 
 // Before <windows.h>, which defines min / max.
 #include <rex/types.h>
@@ -101,7 +102,7 @@ struct D3D12DebugAtStartup {
 
 // What took time in the current frame of the renderer thread (hitch log in Draw).
 struct FrameCost {
-  double pipeMs = 0, uploadMs = 0;
+  double pipeMs = 0, uploadMs = 0, decodeMs = 0;  // decodeMs: the part of uploadMs on the worker threads
   int pipes = 0, uploads = 0;
 } g_cost;
 double MsSince(std::chrono::steady_clock::time_point t) {
@@ -436,6 +437,9 @@ struct Renderer final {
   std::vector<std::pair<uint64_t, std::unique_ptr<RenderPipeline>>> warmReady;
   std::atomic<int> warmLeft{0};
   int warmTotal = 0;
+  WorkerPool workers;
+  std::unique_ptr<RenderBuffer> staging;  // texture uploads (Upload)
+  uint64_t stagingSize = 0;
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = kGameVs (nullptr = none)
   std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = kGamePs (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
@@ -1313,104 +1317,51 @@ struct Renderer final {
     }
   }
 
-  // Mip chain (levels 1..n) from level 0 in RGBA8: average of 2x2 texels; with an odd size the last column / row counts
-  // twice. Only level 0 of a guest texture is decoded, because its mipmaps have another, partly packed layout. Without
-  // mipmaps the distance flickered.
-  static void BuildMips(const TextureUpload& u, std::vector<std::vector<uint8_t>>& levels) {
-    uint32_t pw = u.width, ph = u.height;
-    const uint8_t* prev = u.rgba.data();
-    while (pw > 1 || ph > 1) {
-      const uint32_t w = pw > 1 ? pw / 2 : 1, h = ph > 1 ? ph / 2 : 1;
-      std::vector<uint8_t> lv(size_t(w) * h * 4);
-      for (uint32_t y = 0; y < h; ++y) {
-        const uint32_t y0 = std::min(2 * y, ph - 1), y1 = std::min(2 * y + 1, ph - 1);
-        for (uint32_t x = 0; x < w; ++x) {
-          const uint32_t x0 = std::min(2 * x, pw - 1), x1 = std::min(2 * x + 1, pw - 1);
-          const uint8_t* a = prev + (size_t(y0) * pw + x0) * 4;
-          const uint8_t* b = prev + (size_t(y0) * pw + x1) * 4;
-          const uint8_t* c = prev + (size_t(y1) * pw + x0) * 4;
-          const uint8_t* d = prev + (size_t(y1) * pw + x1) * 4;
-          uint8_t* o = &lv[(size_t(y) * w + x) * 4];
-          for (int k = 0; k < 4; ++k) o[k] = uint8_t((a[k] + b[k] + c[k] + d[k] + 2) / 4);
-        }
-      }
-      levels.push_back(std::move(lv));
-      prev = levels.back().data();
-      pw = w;
-      ph = h;
-    }
-    PreserveAlphaCoverage(u, levels);
-  }
-
-  // Textures that are cut out by the alpha test (leaves, grass, grates): averaging alpha makes them thinner with
-  // distance until they vanish. For textures with nearly binary alpha (90% of the texels < 16 or > 239) the alpha of
-  // every level is scaled so that the share of texels with alpha >= 0.5 stays that of level 0 (coverage preserving,
-  // after Castano). Smooth alpha (smoke, particles) is left alone.
-  static void PreserveAlphaCoverage(const TextureUpload& u, std::vector<std::vector<uint8_t>>& levels) {
-    const size_t n0 = size_t(u.width) * u.height;
-    if (levels.empty() || n0 == 0) return;
-    size_t binary = 0, covered = 0;
-    for (size_t i = 0; i < n0; ++i) {
-      const uint8_t a = u.rgba[4 * i + 3];
-      binary += (a < 16 || a > 239);
-      covered += (a >= 128);
-    }
-    if (binary * 10 < n0 * 9 || covered == 0 || covered == n0) return;
-    const double target = double(covered) / double(n0);
-    for (auto& lv : levels) {
-      const size_t n = lv.size() / 4;
-      auto coverage = [&](double scale) {
-        size_t c = 0;
-        for (size_t i = 0; i < n; ++i) c += (lv[4 * i + 3] * scale >= 127.5);
-        return double(c) / double(n);
-      };
-      double lo = 0.0, hi = 8.0;
-      for (int it = 0; it < 12; ++it) {
-        const double mid = 0.5 * (lo + hi);
-        if (coverage(mid) < target) lo = mid; else hi = mid;
-      }
-      const double scale = hi;
-      for (size_t i = 0; i < n; ++i) lv[4 * i + 3] = uint8_t(std::min(255.0, lv[4 * i + 3] * scale + 0.5));
-    }
-  }
-
-  // Creates the textures of the list and records their upload at the start of the command list. Returns the staging
-  // buffer, which has to live until the end of the frame.
-  std::unique_ptr<RenderBuffer> Upload(const std::vector<TextureUpload>& ups) {
-    if (ups.empty()) return nullptr;
+  // Decodes the textures of the list on the worker threads, creates them and records their upload at the start of the
+  // command list. The upload buffer is kept: every frame waits for the GPU, and a new one costs page faults.
+  void Upload(const std::vector<TextureUpload>& ups) {
+    if (ups.empty()) return;
+    const auto start = std::chrono::steady_clock::now();
     struct Level {
       uint32_t w, h;
-      const uint8_t* px;
       uint64_t offset;
     };
-    std::vector<std::vector<std::vector<uint8_t>>> mips(ups.size());
     std::vector<std::vector<Level>> levels(ups.size());
     uint64_t total = 0;
     for (size_t i = 0; i < ups.size(); ++i) {
-      const auto& u = ups[i];
-      if (u.mips) BuildMips(u, mips[i]);
-      auto add = [&](uint32_t w, uint32_t h, const uint8_t* px) {
+      uint32_t w = ups[i].width, h = ups[i].height;
+      for (;;) {
         total = (total + 511) & ~uint64_t(511);  // D3D12: offsets are aligned to 512 bytes
-        levels[i].push_back({w, h, px, total});
+        levels[i].push_back({w, h, total});
         total += uint64_t((w + 63) & ~63u) * 4 * h;  // rows are aligned to 256 bytes
-      };
-      add(u.width, u.height, u.rgba.data());
-      uint32_t w = u.width, h = u.height;
-      for (const auto& lv : mips[i]) {
-        w = w > 1 ? w / 2 : 1;
-        h = h > 1 ? h / 2 : 1;
-        add(w, h, lv.data());
+        if (!ups[i].mips || (w == 1 && h == 1)) break;
+        w = std::max(w / 2, 1u);
+        h = std::max(h / 2, 1u);
       }
     }
-    auto staging = device->createBuffer(RenderBufferDesc::UploadBuffer(total));
+    constexpr uint64_t kKeepBytes = 64u << 20;  // a larger one (level load) is replaced at the next upload
+    if (total > stagingSize || stagingSize > kKeepBytes) {
+      staging = device->createBuffer(RenderBufferDesc::UploadBuffer(total));
+      stagingSize = total;
+    }
     auto* dst = static_cast<uint8_t*>(staging->map());
-    for (const auto& lvs : levels)
-      for (const Level& l : lvs) {
-        const uint32_t rowPixels = (l.w + 63) & ~63u;
+    workers.For(ups.size(), [&](size_t i) {
+      static thread_local std::vector<uint8_t> decoded;
+      static thread_local std::vector<std::vector<uint8_t>> mips;
+      const TextureUpload& u = ups[i];
+      if (!u.raw.empty()) DecodeTexture(u.guest, u.raw, decoded);
+      const std::vector<uint8_t>& rgba = u.raw.empty() ? u.rgba : decoded;
+      if (u.mips) BuildMips(u.width, u.height, rgba, mips);
+      for (size_t m = 0; m < levels[i].size(); ++m) {
+        const Level& l = levels[i][m];
+        const uint8_t* px = m ? mips[m - 1].data() : rgba.data();
+        const size_t rowBytes = size_t((l.w + 63) & ~63u) * 4;
         for (uint32_t y = 0; y < l.h; ++y)
-          std::memcpy(dst + l.offset + size_t(y) * rowPixels * 4, l.px + size_t(y) * l.w * 4, size_t(l.w) * 4);
+          std::memcpy(dst + l.offset + y * rowBytes, px + size_t(y) * l.w * 4, size_t(l.w) * 4);
       }
+    });
     staging->unmap();
+    g_cost.decodeMs = MsSince(start);
     for (size_t i = 0; i < ups.size(); ++i) {
       const auto& u = ups[i];
       const uint32_t count = uint32_t(levels[i].size());
@@ -1448,7 +1399,6 @@ struct Renderer final {
       }
       list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
     }
-    return staging;
   }
 
   bool Init(HWND hwnd) {
@@ -1671,7 +1621,7 @@ struct Renderer final {
     TextureUpload search{kSearchTexKey, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, {}, false};
     search.rgba.resize(size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT * 4, 0);
     for (size_t i = 0; i < size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT; ++i) search.rgba[4 * i] = searchTexBytes[i];
-    auto staging = Upload({white, area, search});
+    Upload({white, area, search});
     list->end();
     const RenderCommandList* cmd = list.get();
     queue->executeCommandLists(&cmd, 1, nullptr, 0, nullptr, 0, fence.get());
@@ -1847,7 +1797,7 @@ struct Renderer final {
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
-    auto staging = Upload(fr.uploads);
+    Upload(fr.uploads);
     g_cost.uploadMs = MsSince(tu);
     g_cost.uploads = int(fr.uploads.size());
     RenderTexture* tex = swap->getTexture(image);
@@ -2197,9 +2147,9 @@ struct Renderer final {
         ++slowLogs;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms), GPU and screen %.1f ms\n",
+        std::fprintf(f, "%02d:%02d:%02d.%03d hitch: CPU %.1f ms (pipelines %d: %.1f ms, textures %d: %.1f ms, of which decoding %.1f ms), GPU and screen %.1f ms\n",
                      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, cpuMs, g_cost.pipes, g_cost.pipeMs, g_cost.uploads,
-                     g_cost.uploadMs, gpuMs);
+                     g_cost.uploadMs, g_cost.decodeMs, gpuMs);
         std::fflush(f);
       }
     }
@@ -2353,7 +2303,7 @@ void ThreadMain(HWND hwnd) {
   RECT lastRect{};
   GetClientRect(hwnd, &lastRect);
 
-  Renderer r;
+  Renderer& r = *new Renderer;  // never destroyed: its threads live until the end of the process
   const bool ok = r.Init(hwnd);
   {
     std::lock_guard<std::mutex> l(g_mu);
