@@ -133,7 +133,7 @@ uint32_t BinkShader(bool pixel);
 // Recognizes a shader of the title by its microcode (table made by port_game_shaders.py).
 struct ShaderId {
   int index = 0;  // 0 = unknown (substitute), 1.. = table entry
-  bool skip = false;  // vertex shader of a pass that is not drawn (MLAA, copies)
+  bool skip = false;  // shader of a pass that is not drawn (MLAA, copies)
   uint32_t samplers = 1;  // pixel shader: mask of the samplers 0-3 in use
   // 1 = vertex shader that casts a shadow (skinningshadow.vsh), 2 = shadow pass (shadowmap.psh),
   // 3 = first pass of the MLAA (mlaa_edge.psh), 4 = 2D vertex shader (HUD, menus),

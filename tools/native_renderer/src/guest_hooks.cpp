@@ -1023,7 +1023,7 @@ void LiveDrawUP(PPCContext& c) {
       return;
     }
     const r3plume::ShaderId vsId = ShaderFor(false, Be32(d + kOffVS));
-    if (vsId.skip) {  // further MLAA passes, copies of scene and depth: the renderer has its own
+    if (vsId.skip || psId.skip) {  // further MLAA passes, copies of scene and depth: the renderer has its own
       ReportMiss(Miss::SkippedVs, vsId.index, psId.index, 1, [&] {
         return Text("DrawIndexedPrimitiveUP, type %u, %u indices", c.r4.u32, c.r7.u32);
       });
