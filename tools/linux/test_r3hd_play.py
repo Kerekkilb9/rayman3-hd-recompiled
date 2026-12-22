@@ -322,6 +322,23 @@ class ModernFeaturesG6P206(unittest.TestCase):
         self.assertNotIn("--vulkan_allow_present_mode_immediate=false", p_vsync["arguments"])
         self.assertTrue(any("Hybrid Frame Generation" in n for n in p_vsync["notes"]))
 
+    def test_native_renderer(self):
+        """R3HD_RENDERER as in play.ps1; the shader pack is made before the start, a failure means emulated."""
+        self.assertEqual(plan()["env"]["R3HD_RENDERER"], "xenos")
+        p = plan(("set", ["renderer=native", "ambient_occlusion=baked", "display_vsync=off"]))
+        env = p["env"]
+        self.assertEqual((env["R3HD_RENDERER"], env["R3HD_NATIVE_AO"], env["R3HD_NATIVE_VSYNC"]), ("plume", "baked", "off"))
+        done = P.subprocess.CompletedProcess([], 0, "NATIVE_RENDERER_PACK OK", "")
+        with mock.patch.object(P.subprocess, "run", return_value=done) as run:
+            P.prepare_native_shaders(p)
+        self.assertEqual(env["R3HD_NATIVE_SHADERS"], run.call_args[0][0][-1])
+        self.assertTrue(env["R3HD_NATIVE_SHADERS"].endswith("cache/native_renderer_shaders.bin"))
+        failed = P.subprocess.CompletedProcess([], 1, "", "no DXC")
+        with mock.patch.object(P.subprocess, "run", return_value=failed):
+            P.prepare_native_shaders(p)
+        self.assertEqual(env["R3HD_RENDERER"], "xenos")
+        self.assertIn("no DXC", p["notes"][-1])
+
     def test_scale_15_vulkan_and_detailed_texrepl_log(self):
         p = plan(("set", ["render_scale=1.5", "diagnostics=detailed"]))
         self.assertIn("--resolution_scale=1", p["arguments"])

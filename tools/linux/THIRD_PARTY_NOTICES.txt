@@ -50,6 +50,20 @@ The SPIRV-Tools optimizer/validation SDK is not bundled. Optional developer
 validation can load a separately installed host SDK; it is not required to play.
 Exact dependency pins are recorded in BUILDINFO.json beside the release archive.
 
+Native renderer (only in packages that contain it)
+-------------------------------------------------
+Compiled into bin/r3hd:
+  Plume (renderbag/plume 7b112a6), changed      MIT   licenses/Plume-LICENSE.txt
+  volk and Vulkan-Headers (inside Plume)        MIT   licenses/volk-LICENSE.md, licenses/Vulkan-Headers-MIT.txt
+  Vulkan Memory Allocator (inside Plume)        MIT   licenses/VulkanMemoryAllocator-LICENSE.txt
+  SMAA (iryoku/smaa 71c806a)                    MIT   licenses/SMAA-LICENSE.txt
+  XeGTAO 1.30 (GameTechDev/XeGTAO a5b1686)      MIT   licenses/XeGTAO-LICENSE.txt
+Separate programs in tools/native_renderer/dxc, unchanged: the DirectX Shader Compiler
+(dxc, libdxcompiler.so; Microsoft and LLVM contributors), University of Illinois/NCSA
+and the component notices in licenses/DirectXShaderCompiler-package-LICENSE.txt. They
+compile the title's shaders on the player's computer. The package contains no shader of
+the title, neither original nor converted; the result stays in the player's cache folder.
+
 Replaceable LGPL libraries
 -------------------------
 bin/libffmpeg.so: FFmpeg libavcodec/libavutil, wmarti/FFmpeg commit

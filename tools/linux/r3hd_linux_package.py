@@ -39,7 +39,23 @@ TOP = "Rayman3HDRecompiled-Linux"
 MTIME = 315532800  # 1980-01-01, as the Windows ZIP's fixed date
 BINARIES = {"bin/r3hd": "bin", "bin/librexgpu-xenos.so": "bin", "bin/librexruntime.so": "lib",
             "bin/libffmpeg.so": "lib", "bin/libmspack.so": "lib"}
-EXECUTABLE = {"bin/r3hd", "Play.sh", "Settings.sh"}
+# The native renderer (docs/development/NATIVE_RENDERER.md), when bin/r3hd contains it: the tools that make the shader
+# pack from the player's own game, the shader compiler they need (DXC, --dxc) and the licences of its parts.
+NATIVE_MARK = b"R3PLUME renderer=plume"
+NATIVE_DIR = "app/tools/native_renderer/"
+NATIVE_DXC = {NATIVE_DIR + "dxc/dxc": ("dxc", "dxc-linux", "bin/x64/dxc-linux"),
+              NATIVE_DIR + "dxc/libdxcompiler.so": ("libdxcompiler.so", "lib/x64/libdxcompiler.so")}
+NATIVE_FILES = {
+    **{NATIVE_DIR + n: "tools/native_renderer/" + n
+       for n in ("make_shader_pack.py", "port_game_shaders.py", "shaders/r3_common.hlsli", "shaders/r3_fetch.hlsli",
+                 "shaders/r3_gpu.hlsli")},
+    "app/licenses/Plume-LICENSE.txt": "external/plume/LICENSE",
+    "app/licenses/volk-LICENSE.md": "external/plume/contrib/volk/LICENSE.md",
+    "app/licenses/SMAA-LICENSE.txt": "external/smaa/LICENSE.txt",
+    "app/licenses/XeGTAO-LICENSE.txt": "tools/native_renderer/third_party/xegtao/LICENSE",
+    "app/licenses/DirectXShaderCompiler-package-LICENSE.txt": "tools/native_renderer/third_party/dxc/LICENSE.TXT",
+}
+EXECUTABLE = {"bin/r3hd", "Play.sh", "Settings.sh", NATIVE_DIR + "dxc/dxc"}
 WINDOWS_ONLY = {"app/tools/play.ps1", "app/tools/play_savekeeper.ps1", "app/play.cmd", "app/settings.cmd"}
 LINUX_APP = {"app/tools/r3hd_portable.py": "tools/r3hd_portable.py",
              "app/tools/linux/r3hd_play.py": "tools/linux/r3hd_play.py",
@@ -150,14 +166,26 @@ def elf_ok(data):
         int.from_bytes(data[18:20], "little") == 62
 
 
-def definition_files():
+def find_dxc(folder):
+    """{package path: data} of DXC, from the renderbag/dxc-bin checkout that the build uses or a plain folder."""
+    found = {}
+    for dest, names in NATIVE_DXC.items():
+        source = next((Path(folder) / n for n in names if (Path(folder) / n).is_file()), None)
+        if source is None:
+            raise ValueError(f"no {names[0]} in {folder}")
+        found[dest] = source.read_bytes()
+    return found
+
+
+def definition_files(native=False):
     d = json.loads((ROOT / "config/release/payload.json").read_bytes())
     sdk = ROOT / "external/rexglue-sdk"  # the pinned checkout the licences come from (payload.json "licenses")
     files = {}
     for dest, src in d["app_files"].items():
         if dest not in WINDOWS_ONLY:
             files[dest] = (ROOT / src).read_bytes().replace(b"\r\n", b"\n")
-    if d.get("controller_prompts"):
+    # The glyph art is not in the public repository. Without it the Xbox prompts stay (r3hd_button_prompts.py).
+    if d.get("controller_prompts") and (ROOT / d["controller_prompts"]["source_manifest"]).is_file():
         import r3hd_prompt_bundle
         resources = r3hd_prompt_bundle.collect(ROOT, d["controller_prompts"])
         if set(resources) & set(files):
@@ -167,6 +195,14 @@ def definition_files():
         files[dest] = (sdk / src).read_bytes()
     for dest, src in LINUX_APP.items():
         files[dest] = (ROOT / src).read_bytes().replace(b"\r\n", b"\n")
+    if native:
+        for dest, src in NATIVE_FILES.items():
+            files[dest] = (ROOT / src).read_bytes().replace(b"\r\n", b"\n")
+    linux = json.loads((ROOT / "config/release/linux-1.1.0.json").read_bytes())  # licences of the Vulkan parts
+    for dest, row in linux["license_additions"].items():
+        files[dest] = (ROOT / row["source"]).read_bytes()
+    files["app/THIRD_PARTY_NOTICES.txt"] = (ROOT / "tools/linux/THIRD_PARTY_NOTICES.txt").read_bytes() \
+        .replace(b"\r\n", b"\n")
     files["app/README-LINUX.txt"] = (ROOT / "tools/linux/README-LINUX.txt").read_bytes().replace(b"\r\n", b"\n")
     # E-379: the application's neutral icons (r3hd.exe / Settings shortcut artwork, MIT Fluent, drawn by
     # make_r3hd_icon.py) for the desktop entries when no game-derived icon exists. No game artwork is shipped.
@@ -203,7 +239,7 @@ def lgpl_source(path, version):
     return {"archive": path.name, "sha256": digest(path.read_bytes()), "files": len(man["files"]), "commits": commits}
 
 
-def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None):
+def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", development_id):
         raise ValueError("Use a short development identifier, not a release version")
     if out.exists() or Path(str(out) + ".partial").exists():
@@ -219,7 +255,12 @@ def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None):
             stale = [str(e)]
     if stale:
         raise ValueError("game build is not current with its host inputs: " + "; ".join(stale))
-    d, files = definition_files()
+    native = NATIVE_MARK in (bin_dir / "r3hd").read_bytes()
+    d, files = definition_files(native)
+    if native:
+        if dxc is None:
+            raise ValueError("this r3hd has the native renderer: --dxc FOLDER (DXC for the shader pack) is required")
+        files.update(find_dxc(dxc))
     shipped = {r.split("/", 1)[1] for r in BINARIES}
     deps, baseline, reqs = {}, {"glibc": [], "glibcxx": []}, {}
     for rel, where in BINARIES.items():
@@ -307,8 +348,9 @@ def check(path):
         if len(files[rel]) != row["size"] or digest(files[rel]) != row["sha256"]:
             raise ValueError(f"Archive checksum mismatch: {rel}")
     payload = json.loads(files["payload.json"])
-    _, expected = definition_files()
-    if set(payload["files"]) != set(expected) | set(BINARIES):
+    native = NATIVE_MARK in files["bin/r3hd"]
+    _, expected = definition_files(native)
+    if set(payload["files"]) != set(expected) | set(BINARIES) | (set(NATIVE_DXC) if native else set()):
         raise ValueError("Payload differs from the release definition (Linux)")
     if set(manifest["files"]) != set(payload["files"]) | {"payload.json", "Play.sh", "Settings.sh"}:
         raise ValueError("Unexpected package contents (including possible user data)")
@@ -359,6 +401,8 @@ def main():
     b.add_argument("--development-id", required=True)
     b.add_argument("--lgpl-source", type=Path,
                    help="B3b: r3hd-lgpl-source-<version>-linux-x86_64.zip, distributed beside the package (recorded)")
+    b.add_argument("--dxc", type=Path,
+                   help="native renderer: folder with the Linux dxc and libdxcompiler.so (tools/native_renderer/fetch.py)")
     c = sub.add_parser("check")
     c.add_argument("archive", type=Path)
     c.add_argument("--public-release", action="store_true", help="Audit the reviewed public Linux distribution")
@@ -373,7 +417,7 @@ def main():
     a = ap.parse_args()
     try:
         if a.cmd == 'build':
-            report = build(a.bin, a.lib, a.out, a.development_id, a.lgpl_source)
+            report = build(a.bin, a.lib, a.out, a.development_id, a.lgpl_source, a.dxc)
         elif a.cmd == 'check' and not a.public_release:
             if a.lgpl_source:
                 raise ValueError('--lgpl-source for check requires --public-release')

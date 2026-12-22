@@ -125,6 +125,28 @@ def main() -> int:
                 check(f"refused: {label}", False, "built")
             except ValueError as e:
                 check(f"refused: {label}", "neither packaged nor system" in str(e), e)
+        # Native renderer: an r3hd that contains it needs DXC, and the package gets the tools of its shader pack.
+        nb = t / "native"
+        nb.mkdir()
+        for rel, where in P.BINARIES.items():
+            if where == "bin":
+                name = rel.split("/", 1)[1]
+                (nb / name).write_bytes((t / "bin" / name).read_bytes() + (P.NATIVE_MARK if name == "r3hd" else b""))
+        try:
+            P.build(nb, t / "lib", t / "native-no-dxc.tar.gz", "lx-test")
+            check("native renderer without --dxc is refused", False, "built")
+        except ValueError as e:
+            check("native renderer without --dxc is refused", "--dxc" in str(e), e)
+        if all((P.ROOT / src).is_file() for src in P.NATIVE_FILES.values()):  # after tools/native_renderer/fetch.py
+            for name in ("dxc", "libdxcompiler.so"):
+                (nb / name).write_bytes(b"stand-in")
+            P.build(nb, t / "lib", t / "native.tar.gz", "lx-test", None, nb)
+            with tarfile.open(t / "native.tar.gz") as z:
+                modes = {m.name.split("/", 1)[1]: m.mode for m in z.getmembers()}
+            check("native renderer: shader pack tools and DXC are packaged",
+                  set(P.NATIVE_FILES) <= set(modes) and modes[P.NATIVE_DIR + "dxc/dxc"] == 0o755)
+        check("no shader pack tools without the native renderer",
+              not any(P.NATIVE_DIR in n for n in tarfile.open(out).getnames()))
         check("never overwrites", _refuses(lambda: P.build(t / "bin", t / "lib", out, "lx-test")))
         # B3b (E-378): the Linux corresponding-source archive is verified and recorded in portable.json.
         import hashlib

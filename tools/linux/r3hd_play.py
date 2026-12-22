@@ -312,6 +312,9 @@ def build_plan(a, now=None):
     env = {k: v[p] for k, p in ENV_FROM_PARAM.items()}
     env.update(rate_env)
     env["R3HD_RENDER_SCALE_3_2"] = "1" if scale_3_2 else ""
+    # play.ps1: the native renderer keeps V-Sync on under frame generation and reads its own scale and AO settings.
+    env["R3HD_RENDERER"] = "plume" if v["Renderer"] == "native" else "xenos"
+    env["R3HD_NATIVE_VSYNC"] = v["VSync"] if rate_mode not in ("fg", "fg_legacy120") else "on"
     env.update({
         "R3HD_PLAY": "1",
         "R3HD_PAD_MAP": str(controller.get("env") or ""),
@@ -536,8 +539,35 @@ def prepare_button_prompt_plan(plan, run=None):
     print(note, file=sys.stderr)
 
 
+def prepare_native_shaders(plan):
+    """Native renderer: make its shader pack from the player's game, or start with the emulated renderer.
+
+    The program contains no shader of the title (docs/development/NATIVE_RENDERER.md). The pack stays in the cache of
+    this home and is made again only after a change of the game's shaders or of the converter."""
+    if plan["env"].get("R3HD_RENDERER") != "plume":
+        return
+    paths = dict(arg[2:].split("=", 1) for arg in plan["arguments"] if "=" in arg)
+    pack = Path(paths["cache_root"]) / "native_renderer_shaders.bin"
+    print("Native renderer: preparing its shaders (only the first start takes some seconds)...", flush=True)
+    try:
+        r = subprocess.run([sys.executable, str(TOOLS / "native_renderer" / "make_shader_pack.py"),
+                            paths["game_data_root"], str(pack)], capture_output=True, text=True, check=False)
+        reason = (r.stderr or r.stdout).strip()[-600:] if r.returncode else ""
+        failed = r.returncode != 0
+    except OSError as e:
+        reason, failed = str(e), True
+    if not failed:
+        plan["env"]["R3HD_NATIVE_SHADERS"] = str(pack)
+        return
+    plan["env"]["R3HD_RENDERER"] = "xenos"
+    note = f"Native renderer: its shaders could not be prepared, this session uses the emulated renderer ({reason})."
+    plan.setdefault("notes", []).append(note)
+    print(note, file=sys.stderr)
+
+
 def launch(plan, bin_dir):
     prepare_button_prompt_plan(plan)
+    prepare_native_shaders(plan)
     session = Path(plan["session"])
     for name in plan.get("prune_sessions", []):  # M31: only timestamp-named session folders of an installed home
         shutil.rmtree(session.parent / name, ignore_errors=True)

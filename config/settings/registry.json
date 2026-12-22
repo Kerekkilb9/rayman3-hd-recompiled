@@ -83,7 +83,7 @@
       "hdplus": "emulated",
       "launcher": "Renderer",
       "decision": "docs/development/NATIVE_RENDERER.md",
-      "why": "Windows only: emulated = the SDK's Xenos GPU emulation (D3D12); native = tools/native_renderer, which draws the title's own draw calls without GPU emulation. A build without it (R3HD_NATIVE_RENDERER unset) logs a warning and stays with emulated"
+      "why": "emulated = the SDK's Xenos GPU emulation; native = tools/native_renderer (D3D12 on Windows, Vulkan on Linux), which draws the title's own draw calls without GPU emulation. A build without it (R3HD_NATIVE_RENDERER unset) logs a warning and stays with emulated"
     },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
@@ -98,7 +98,7 @@
       "requires": {"renderer": "native"},
       "launcher": "AmbientOcclusion",
       "decision": "docs/development/NATIVE_RENDERER.md",
-      "why": "Windows only, tools/native_renderer: baked = rays against the level geometry, kept in a grid (occlusion_bake.cpp); medium, high, ultra = XeGTAO (Intel, MIT) on the scene depth; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
+      "why": "tools/native_renderer: baked = rays against the level geometry, kept in a grid (occlusion_bake.cpp); medium, high, ultra = XeGTAO (Intel, MIT) on the scene depth; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
     },
     "render_scale": {
       "label": "Rendering resolution",

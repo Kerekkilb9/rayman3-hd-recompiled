@@ -61,6 +61,9 @@ Features and platform parity
 - HD+ corrections (water layers, lit UV scroll, HD lighting, sky colors, texture
   orientation, power swirl, canister beam, lock-on color, Grand Minimus crown,
   and Combo Meter exit animation).
+- Optional Native renderer (Settings, Display, Renderer; experimental, off by
+  default) in packages that contain it: draws the game directly through Vulkan
+  instead of emulating the Xbox 360 GPU, with optional ambient occlusion. See below.
 - F4 opens PC Settings in game. Normal Play suppresses SDK development overlays.
 
 Known Windows-only features (not silently faked on Linux):
@@ -68,6 +71,19 @@ Known Windows-only features (not silently faked on Linux):
   the PC Save Converter are Windows-only.
 - Stored keyboard/controller mappings are preserved; the Linux Settings window
   does not yet include the Windows binding editor.
+
+Native renderer (experimental)
+------------------------------
+The package contains no shader of the game. The first start with the Native
+renderer converts the shaders of your own game copy (some seconds) and keeps
+them in cache/native_renderer_shaders.bin. This file is made from your game: do
+not share it. The graphics driver then prepares its pipelines, so short stutters
+are possible in the first minutes. The driver must support VK_KHR_push_descriptor
+(Mesa and NVIDIA drivers do). High-resolution texture mods do not show in it yet.
+If the shaders cannot be prepared, the game starts with the Emulated renderer and
+says so in the terminal and in session.json. It was tested with a software Vulkan
+driver only, not yet with a graphics card on Linux. Please report problems with
+the support_report.txt of the session.
 
 SteamOS and Steam Deck
 ----------------------
