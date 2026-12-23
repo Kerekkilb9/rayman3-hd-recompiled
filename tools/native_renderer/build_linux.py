@@ -186,9 +186,10 @@ def package(builds: dict, out: Path, number: int):
     name = f"build{number:02}"
     archive = archive_path(out, number)
     out.mkdir(parents=True, exist_ok=True)
-    if not any(out.glob("r3hd-lgpl-source-*-linux-x86_64.zip")):
+    version = json.loads((ROOT / "config/release/payload.json").read_text(encoding="utf-8"))["version"]
+    source = out / f"r3hd-lgpl-source-{version}-linux-x86_64.zip"  # that of an older version can be there as well
+    if not source.is_file():
         python("tools/m46_lgpl.py", "package", "--platform", "linux", "--out", out)
-    source = next(out.glob("r3hd-lgpl-source-*-linux-x86_64.zip"))
     python("tools/linux/r3hd_linux_package.py", "build", "--bin", build, "--lib",
            SDK / f"out/install/{linux.SDK_PRESET}/lib", "--dxc", dxc_folder(build), "--development-id", name,
            "--lgpl-source", source, "--out", archive,
