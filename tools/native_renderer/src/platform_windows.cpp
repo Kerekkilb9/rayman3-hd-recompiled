@@ -15,7 +15,9 @@ std::FILE* Open(const std::filesystem::path& path, const char* mode) {
 std::filesystem::path CacheFolder() {
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  const std::filesystem::path dir = std::filesystem::path(exe).parent_path(), cache = dir.parent_path() / "cache";
+  std::filesystem::path dir = std::filesystem::path(exe).parent_path();
+  if (dir.filename() == L"avx2" || dir.filename() == L"avx512") dir = dir.parent_path();  // build.py, CPU_BUILDS
+  const std::filesystem::path cache = dir.parent_path() / "cache";
   std::error_code ec;
   return dir.filename() == L"bin" && std::filesystem::is_directory(cache, ec) ? cache : dir;
 }

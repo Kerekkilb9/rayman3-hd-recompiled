@@ -329,7 +329,46 @@ function Resolve-R3hdPath([string]$Explicit, [string]$EnvName, [string]$HomeRela
     return (Join-Path $repo $Legacy)
 }
 $bin = Resolve-R3hdPath $BinDir 'R3HD_BIN_DIR' 'bin' 'private/work/rex/out/build/win-amd64-release'
-$exe = Join-Path $bin 'r3hd.exe'
+
+function Test-R3hdProcessorFeature([int]$Feature) {
+    # Windows' own answer for this processor and this Windows version; $false if it cannot tell.
+    try {
+        if (-not ('R3hd.Processor' -as [type])) {
+            Add-Type -Namespace R3hd -Name Processor -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);'
+        }
+        return [R3hd.Processor]::IsProcessorFeaturePresent([uint32]$Feature)
+    } catch { return $false }
+}
+
+function Select-R3hdProgram([string]$Bin, [string]$Wanted) {
+    # The same r3hd.exe can be there for newer processors as well: BIN\avx2 and BIN\avx512, each with its own copy of the
+    # libraries (tools\native_renderer\build.py). The best one that this processor runs is started. R3HD_CPU=standard,
+    # avx2 or avx512 asks for one; one that the processor cannot run is never chosen.
+    # 40 = PF_AVX2_INSTRUCTIONS_AVAILABLE. 41 = PF_AVX512F_INSTRUCTIONS_AVAILABLE; every processor for PCs that has it
+    # has the other AVX-512 parts of the x86-64-v4 level too.
+    $folders = @{ standard = $Bin }
+    $usable = @('standard')
+    foreach ($level in @(@('avx2', 40), @('avx512', 41))) {
+        $folder = Join-Path $Bin $level[0]
+        if ((Test-Path -LiteralPath (Join-Path $folder 'r3hd.exe') -PathType Leaf) -and (Test-R3hdProcessorFeature $level[1])) {
+            $usable += $level[0]
+            $folders[$level[0]] = $folder
+        }
+    }
+    $name = $usable[-1]
+    $note = ''
+    if ($Wanted) {
+        if ($usable -contains $Wanted) { $name = $Wanted.ToLowerInvariant() }
+        else { $note = "R3HD_CPU=$Wanted is not possible here ($($usable -join ', ')); using $name" }
+    }
+    return [ordered]@{ name = $name; folder = $folders[$name]; note = $note }
+}
+
+$program = Select-R3hdProgram $bin $env:R3HD_CPU
+$cpuBuild = $program.name
+$exeDir = $program.folder
+$exe = Join-Path $exeDir 'r3hd.exe'
+if ($program.note) { Write-Host $program.note }
 $game = Resolve-R3hdPath $GameDir 'R3HD_GAME_DIR' 'data\content' 'private/extracted/5841123F'
 $play = Resolve-R3hdPath $PlayRoot 'R3HD_PLAY_ROOT' '' 'private/play'
 $legacyPlay = ($play -eq (Join-Path $repo 'private/play'))
@@ -819,9 +858,9 @@ $binHint = if ($installed) { 'run the installer again and choose this folder to 
 $dataHint = if ($installed) { 'run the installer again and choose this folder to repair it; it may ask for your game package' } else { 'see tools\r3hd_intake.py' }
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $problems += "Executable missing: $exe ($binHint)" }
 foreach ($dll in 'rexruntime.dll', 'rexgpu-xenos.dll', 'ffmpeg.dll', 'mspack.dll') {
-    if (-not (Test-Path -LiteralPath (Join-Path $bin $dll) -PathType Leaf)) { $problems += "Runtime library missing next to the executable: $dll ($binHint)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $exeDir $dll) -PathType Leaf)) { $problems += "Runtime library missing next to the executable: $dll ($binHint)" }
 }
-$problems += @(Get-R3hdRuntimeProblems $homeRoot $bin $env:SystemRoot)
+$problems += @(Get-R3hdRuntimeProblems $homeRoot $exeDir $env:SystemRoot)
 $xex = Join-Path $game 'Default.xex'
 if (-not (Test-Path -LiteralPath $xex -PathType Leaf)) { $problems += "Extracted game content missing: $xex ($dataHint)" }
 elseif ((Get-FileSha256 $xex) -ne $xexSha256) { $problems += "Default.xex does not match the hash this build was translated from ($dataHint)" }
@@ -848,7 +887,7 @@ if ($MouseButtons -eq 'on') { $arguments += '--mnk_mouse_buttons=true' }
 # D-114: the SDK's developer settings overlay (F4) is off unless -DevOverlay; BIN\r3hd.toml is set aside likewise.
 if (-not $DevOverlay) { $arguments += '--bind_settings=None' }
 if (-not $DevOverlay) { $arguments += '--bind_debug_overlay=None' }
-$devConfig = Get-DevConfigPlan $bin $play $stamp $DevOverlay.IsPresent
+$devConfig = Get-DevConfigPlan $exeDir $play $stamp $DevOverlay.IsPresent
 $devText = switch ($devConfig.state) {
     'none' { "$(if ($DevOverlay) { 'on' } else { 'off' }); no $($devConfig.source)" }
     'kept' { "on (-DevOverlay); $($devConfig.source) is loaded as is" }
@@ -948,6 +987,7 @@ $pcsetText = if ($pcsetHome) { "F4; saves to $pcsetHome" } else { 'F4; this sess
 if ($DryRun) {
     Write-Host 'DRY RUN - nothing was started.'
     Write-Host "executable : $exe"
+    Write-Host "processor  : $cpuBuild"
     Write-Host "sha256     : $(Get-FileSha256 $exe)"
     Write-Host "session    : $session"
     Write-Host "profile    : $user"
@@ -1011,7 +1051,7 @@ New-Item -ItemType Directory -Path $session, $user, $cache -Force | Out-Null
 # Written before the launch so the selected licence mode is on record even if this script is interrupted.
 # G6-P177 (D-393): supervisor_pid is this script's own process, so the RecompLauncher Settings relay can follow the
 # exact session supervisor of this home (r3hd_portable.py recomplauncher_settings) instead of any r3hd.exe.
-[ordered]@{ session = $stamp; supervisor_pid = $PID; profile = $Profile; preset = $presetLabel; renderer = $Renderer; ambient_occlusion = $AmbientOcclusion; settings_file = $SettingsFile; license_mode = $License; license_mask = $licenseMask; display = $Display; window = $window; render_scale = $scaleRecord; render_scale_option = $RenderScale; pacing = $Pacing; revisit = $Revisit; cursor = $Cursor; save_clock = $SaveClock; game_language = $GameLanguage; layer_coords = $LayerCoords; texture_orient = $TextureOrient; red_correction = $RedCorrection; sky_clear = $SkyClear; lit_uv_scroll = $LitUvScroll; power_swirl = $PowerSwirl; beam_color = $BeamColor; lockon_far_color = $LockonColor; crown_cutout = $CrownCutout; display_vsync = $VSync; display_vsync_preference = $storedVSync; frame_gen = $effectiveFrameGen; frame_rate_limit = $FrameRateLimit; frame_rate_mode = $rateMode; frame_rate_output_fps = $(if ($rateSource -eq 'settings') { [string]$ratePlan.output_fps } else { $null }); frame_rate_source_fps = $(if ($rateSource -eq 'settings') { [string]$ratePlan.source_fps } else { $null }); frame_gen_output_fps = $(if ($ExperimentalHybridFrameGen) { if ($ExperimentalFrameGenOutputFps) { $ExperimentalFrameGenOutputFps } else { 240 } } else { $null }); combo_close = $ComboClose; gameplay_subtitles = $GameplaySubtitles; hud_toggle = $HudToggle; diagnostics = $Diagnostics; dualsense_light = $DualSenseLight; dualsense_trigger = $DualSenseTrigger; dualsense_trigger_strength = $DualSenseTriggerStrength; dualsense_speaker = $DualSenseSpeaker; dualsense_speaker_volume = $DualSenseSpeakerVolume; mouse_camera = $MouseCamera; mouse_sensitivity = $MouseSensitivity; mouse_buttons = $MouseButtons; keyboard = $keyText; controller = $padText; controller_left_deadzone = $ControllerLeftDeadzone; controller_right_deadzone = $ControllerRightDeadzone; controller_camera_sensitivity = $ControllerCameraSensitivity; controller_prompts = $ButtonPrompts; mods = $modsText; mods_notes = $modsNotes; dev_overlay = $devText; sessions_removed = $pruned; render_target = $target; arguments = $arguments } |
+[ordered]@{ session = $stamp; supervisor_pid = $PID; profile = $Profile; preset = $presetLabel; cpu_build = $cpuBuild; renderer = $Renderer; ambient_occlusion = $AmbientOcclusion; settings_file = $SettingsFile; license_mode = $License; license_mask = $licenseMask; display = $Display; window = $window; render_scale = $scaleRecord; render_scale_option = $RenderScale; pacing = $Pacing; revisit = $Revisit; cursor = $Cursor; save_clock = $SaveClock; game_language = $GameLanguage; layer_coords = $LayerCoords; texture_orient = $TextureOrient; red_correction = $RedCorrection; sky_clear = $SkyClear; lit_uv_scroll = $LitUvScroll; power_swirl = $PowerSwirl; beam_color = $BeamColor; lockon_far_color = $LockonColor; crown_cutout = $CrownCutout; display_vsync = $VSync; display_vsync_preference = $storedVSync; frame_gen = $effectiveFrameGen; frame_rate_limit = $FrameRateLimit; frame_rate_mode = $rateMode; frame_rate_output_fps = $(if ($rateSource -eq 'settings') { [string]$ratePlan.output_fps } else { $null }); frame_rate_source_fps = $(if ($rateSource -eq 'settings') { [string]$ratePlan.source_fps } else { $null }); frame_gen_output_fps = $(if ($ExperimentalHybridFrameGen) { if ($ExperimentalFrameGenOutputFps) { $ExperimentalFrameGenOutputFps } else { 240 } } else { $null }); combo_close = $ComboClose; gameplay_subtitles = $GameplaySubtitles; hud_toggle = $HudToggle; diagnostics = $Diagnostics; dualsense_light = $DualSenseLight; dualsense_trigger = $DualSenseTrigger; dualsense_trigger_strength = $DualSenseTriggerStrength; dualsense_speaker = $DualSenseSpeaker; dualsense_speaker_volume = $DualSenseSpeakerVolume; mouse_camera = $MouseCamera; mouse_sensitivity = $MouseSensitivity; mouse_buttons = $MouseButtons; keyboard = $keyText; controller = $padText; controller_left_deadzone = $ControllerLeftDeadzone; controller_right_deadzone = $ControllerRightDeadzone; controller_camera_sensitivity = $ControllerCameraSensitivity; controller_prompts = $ButtonPrompts; mods = $modsText; mods_notes = $modsNotes; dev_overlay = $devText; sessions_removed = $pruned; render_target = $target; arguments = $arguments } |
     ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $session 'launch.json') -Encoding UTF8
 $testOnly = 'R3HD_NONINTRUSIVE', 'R3HD_TEST_SECONDS', 'R3HD_INPUT_SCHEDULE', 'R3HD_INPUT_FOLLOW', 'R3HD_M5_CAPTURE',
     'R3HD_FRAME_REQUEST', 'R3HD_AUDIO_CAPTURE', 'R3HD_AUDIO_AFTER', 'R3HD_M5_VB_RESIDENCY_CACHE', 'R3HD_PLAY', 'R3HD_TRIAL',
@@ -1258,6 +1298,7 @@ if ($startError) {
         start_error = $startText
         save_snapshots = $(if ($keeper) { $keeper.Index } else { 0 })
         save_history = $(if ($keeper -and $keeper.Index) { $(if ($legacyPlay) { "private/play/save_history/$stamp" } else { Join-Path $play "save_history/$stamp" }) } else { $null })
+        cpu_build = $cpuBuild
         executable_sha256 = $(if (Test-Path -LiteralPath $exe -PathType Leaf) { Get-FileSha256 $exe } else { $null })
         arguments = $arguments
     }
@@ -1318,6 +1359,7 @@ if ($startError) {
         crash_report = (Test-Path -LiteralPath $crash)
         save_snapshots = $(if ($keeper) { $keeper.Index } else { 0 })
         save_history = $(if ($keeper -and $keeper.Index) { $(if ($legacyPlay) { "private/play/save_history/$stamp" } else { Join-Path $play "save_history/$stamp" }) } else { $null })
+        cpu_build = $cpuBuild
         executable_sha256 = Get-FileSha256 $exe
         arguments = $arguments
         log = $census

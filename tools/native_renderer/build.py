@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Builds r3hd.exe with the native renderer, from a clean clone or again after a change.
 
-The steps are read from tools/build_milestone8.bat, so there is one build description. This script differs in four ways:
+The steps are read from tools/build_milestone8.bat, so there is one build description. This script differs in five ways:
   * it sets R3HD_NATIVE_RENDERER=1 and R3HD_BUILD_MODE=user,
   * it fetches and configures the SDK if that has not been done (tools/r3hd_bootstrap.py),
   * four SDK patches need inputs that are not in this repository; see `replacement` below,
-  * it stops after r3hd.exe and leaves out the test programs that follow.
+  * it stops after r3hd.exe and leaves out the test programs that follow,
+  * it builds r3hd.exe two more times, for AVX2 and AVX-512 processors, into the folders avx2 and avx512 beside the
+    normal one. tools/play.ps1 starts the best one that the processor can run.
 
     python tools/native_renderer/build.py            everything (hours at first, because of the SDK and the game code)
     python tools/native_renderer/build.py quick      only r3hd.exe, after a change in tools/native_renderer or m2_host
     python tools/native_renderer/build.py sdk        SDK and r3hd.exe, after a change in tools/native_renderer/sdk
 
-Environment: R3HD_GAME_DIR (extracted game, required), R3HD_VCVARS, R3HD_LLVM_BIN, R3HD_JOBS as in docs/BUILDING.md.
+Environment: R3HD_GAME_DIR (extracted game, required), R3HD_VCVARS, R3HD_LLVM_BIN, R3HD_JOBS as in docs/BUILDING.md;
+R3HD_CPU_BUILDS=none, avx2 or avx512 builds fewer programs (default: avx2,avx512).
 """
 from pathlib import Path
 import os
@@ -25,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 TOOLS = ROOT / "tools"
 OUT = ROOT / "private/work/rex/out/build/win-amd64-release"
+CPU_BUILDS = {"avx2": "x86-64-v3", "avx512": "x86-64-v4"}  # as in build_linux.py
 STAMP = ROOT / "private/native_renderer_patches.txt"  # the patch chain has run completely
 VCVARS = [Path(base) / "Microsoft Visual Studio" / year / edition / "VC/Auxiliary/Build/vcvars64.bat"
           for base in (r"C:\Program Files (x86)", r"C:\Program Files") for year in ("18", "2022")
@@ -87,7 +91,33 @@ def fail(text: str):
     raise SystemExit(f"NATIVE_RENDERER_BUILD FAIL {text}")
 
 
-def steps(mode: str) -> list:
+def cpu_steps(bat: list, names: list) -> list:
+    """The same configure and build commands again for each processor level, in a build folder of its own."""
+    start = next(i for i, l in enumerate(bat) if l.startswith('set "R3HD_PATHMAP='))
+    lines = [l for l in bat[start:start + 4] if 'set "R3HD_PATHMAP=' in l]
+    configure = next(l for l in bat if l.startswith("cmake -S private/work/rex "))
+    build = next(l for l in bat if l.startswith("cmake --build private/work/rex") and "--target r3hd " in l)
+    flags, folder, out = '"-DCMAKE_CXX_FLAGS=', "private/work/rex/out/build/win-amd64-", r"private\work\rex\out\build\win-amd64-"
+    dxc = f' "-DFETCHCONTENT_SOURCE_DIR_PLUME_DXC=%CD:\\=/%/{folder}release/_deps/plume_dxc-src"'  # no second download
+    for text in (configure, build):
+        if folder + "release " not in text:
+            fail("the game's build commands in build_milestone8.bat have changed")
+    if flags not in configure:
+        fail("the compiler flags in build_milestone8.bat have changed")
+    for name in names:
+        own = lambda text: text.replace(folder + "release ", f"{folder}{name} ")  # noqa: E731
+        # -ffp-contract=off: the compiler must not make FMAs of its own. Then all programs calculate the same.
+        march = f"{flags}-march={CPU_BUILDS[name]} -ffp-contract=off "
+        lines += [f"echo native renderer build: r3hd.exe for {name} processors",
+                  own(configure).replace(flags, march) + dxc, "if errorlevel 1 exit /b 1",
+                  own(build), "if errorlevel 1 exit /b 1",
+                  f"mkdir {out}release\\{name} || exit /b 1",
+                  f"copy /y {out}release\\*.dll {out}release\\{name}\\ >nul || exit /b 1",
+                  f"copy /y {out}{name}\\r3hd.exe {out}release\\{name}\\ >nul || exit /b 1"]
+    return lines
+
+
+def steps(mode: str, names: list) -> list:
     bat = (TOOLS / "build_milestone8.bat").read_text(encoding="utf-8").splitlines()
     first_patch = next(i for i, l in enumerate(bat) if l.startswith("python tools\\"))
     sdk = next(i for i, l in enumerate(bat) if l.startswith("set \"R3HD_PATHMAP="))
@@ -100,11 +130,11 @@ def steps(mode: str) -> list:
     if mode == "quick":
         own = ["python tools\\native_renderer\\prepare.py || exit /b 1"]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
-        return head + copy + own + bat[game:game + 2]
+        return head + copy + own + bat[game:game + 2] + cpu_steps(bat, names)
     patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
     if mode == "sdk":
-        return head + patches + bat[sdk:prepare] + bat[game:game + 2] + dlls
-    return head + patches + bat[sdk:game + 2] + dlls
+        return head + patches + bat[sdk:prepare] + bat[game:game + 2] + dlls + cpu_steps(bat, names)
+    return head + patches + bat[sdk:game + 2] + dlls + cpu_steps(bat, names)
 
 
 def copy_host():
@@ -131,6 +161,9 @@ def main():
     env = os.environ
     if not (Path(env.get("R3HD_GAME_DIR", "")) / "Default.xex").is_file() or not env.get("R3HD_GAME_DIR"):
         fail("set R3HD_GAME_DIR to the extracted game (the folder with Default.xex and psm)")
+    wanted = env.get("R3HD_CPU_BUILDS", ",".join(CPU_BUILDS)).replace(",", " ").split()
+    if set(wanted) - {"none", *CPU_BUILDS}:
+        fail(f"R3HD_CPU_BUILDS: none, {' or '.join(CPU_BUILDS)}")
     vcvars = env.get("R3HD_VCVARS") or next((str(p) for p in VCVARS if p.is_file()), "")
     if not vcvars:
         fail("vcvars64.bat not found; set R3HD_VCVARS")
@@ -144,9 +177,13 @@ def main():
             if subprocess.run([sys.executable, str(TOOLS / "r3hd_bootstrap.py"), step], cwd=ROOT).returncode:
                 fail(f"SDK: {step}")
 
+    for name in CPU_BUILDS:  # an older program must not stay beside a newer r3hd.exe, also when this build fails
+        if (OUT / name).exists():
+            shutil.rmtree(OUT / name)
+
     python = f'"{sys.executable}" '
     lines = []
-    for line in steps(mode):
+    for line in steps(mode, [name for name in CPU_BUILDS if name in wanted]):
         line = re.sub(r'^((?:if "%R3HD_NATIVE_RENDERER%"=="1" )?)python ', lambda m: m[1] + python, line)
         for name in REPLACED:
             line = line.replace(f"tools\\{name}", f"tools\\native_renderer\\build.py --replacement {name}")

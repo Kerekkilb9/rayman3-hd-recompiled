@@ -1676,7 +1676,7 @@ def support_report(home: Path, session: str = "", env=None) -> Path:
              "Review it before sharing. Saves, profiles, game files and memory dumps are not included.", "",
              f"version: {version}", f"session: {session}", redact(host) if linux else host,
              f"executable_sha256: {info.get('executable_sha256') or 'unknown'}"]
-    if linux and info.get("cpu_build"):
+    if info.get("cpu_build"):
         lines.append(f"cpu_build: {info['cpu_build']}")
     if info.get("outcome") == "start_failed":
         # G6-P73 (D-322): play.ps1's launcher-only record of a start Windows refused; there is no game exit to report.

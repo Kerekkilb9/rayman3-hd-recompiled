@@ -194,7 +194,24 @@ python tools\native_renderer\build.py
 that are not in the public repository. `build.py` reads its steps from that file and replaces the four affected SDK
 patches; its docstring lists them. The only known effect: the emulated renderer of such a build has no 1.5x scale.
 
-Linux, for a package that others can use, in a clone on Ubuntu 24.04 (also WSL 2):
+### Programs for newer processors
+
+The title's code uses fused multiply-adds everywhere. A program for every 64-bit processor has to call a library function for
+each; with AVX2 it is one instruction. So `build.py` compiles `r3hd.exe` three times: the normal one, and one each for
+AVX2 (`x86-64-v3`) and AVX-512 (`x86-64-v4`) in the folders `avx2` and `avx512` beside it. `play.ps1` starts the best one
+that the processor can run and writes its name to `session.json` and `support_report.txt` (`cpu_build`).
+
+- The program is called `r3hd.exe` in all three folders, because the Settings app, the installer and other tools look
+  for that process. Each folder has its own copy of the libraries.
+- All programs calculate the same: the compiler may not make fused multiply-adds of its own (`-ffp-contract=off`).
+- `R3HD_CPU=standard`, `avx2` or `avx512` before the start chooses one, to compare them.
+- `R3HD_CPU_BUILDS=none` before `build.py` builds only the normal one, which saves time during development.
+- A per-application graphics setting of Windows belongs to one path, so it has to be made for the program that is used.
+- The tools for the installer and the portable ZIP do not pack the two folders yet.
+
+### Linux
+
+For a package that others can use, in a clone on Ubuntu 24.04 (also WSL 2):
 
 ```sh
 python3 tools/native_renderer/build_linux.py --project /mnt/c/PATH/private/work/rex --out ~/package --build 4
@@ -239,6 +256,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 |---|---|
 | `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
+| `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 

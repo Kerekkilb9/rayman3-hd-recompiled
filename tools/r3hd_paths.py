@@ -45,6 +45,9 @@ HOME_REL = {"game_dir": Path("data") / "content", "bin_dir": Path("bin"), "play_
 HOME_MARK = "r3hd_home.json"
 # What play.ps1 needs next to the executable; TracyClient.dll is imported by none of them (M27).
 RUNTIME_FILES = ("r3hd.exe", "rexruntime.dll", "rexgpu-xenos.dll", "ffmpeg.dll", "mspack.dll")  # M46: the LGPL DLLs (D-084)
+# Optional: the same r3hd.exe for newer processors, each in a folder with its own copy of the libraries. The name of the
+# program stays r3hd.exe, because the launcher, the installer and other tools look for that process.
+CPU_BUILDS = ("avx2", "avx512")
 
 
 class Refusal(Exception):
@@ -125,17 +128,26 @@ def install(home: Path, src: Path, log=print):
     bin_dir.mkdir(exist_ok=True)
     record = bin_dir / "install.json"
     known = set(json.loads(record.read_text(encoding="utf-8"))["files"]) if record.is_file() else set()
-    unrelated = sorted(p.name for p in bin_dir.iterdir() if p.name not in known | {"install.json"})
+    present = [p.relative_to(bin_dir).as_posix() for p in bin_dir.iterdir() if p.name not in CPU_BUILDS]
+    present += [p.relative_to(bin_dir).as_posix() for name in CPU_BUILDS for p in (bin_dir / name).glob("*")]
+    unrelated = sorted(p for p in present if p not in known | {"install.json"})
     if unrelated:
         raise Refusal("BIN_NOT_EMPTY", f"{bin_dir} holds files this tool did not install: {unrelated[:5]}")
-    files = {}
-    for n in RUNTIME_FILES:
+    files, sources = {}, {n: src / n for n in RUNTIME_FILES}
+    for name in CPU_BUILDS:
+        if (src / name / "r3hd.exe").is_file():
+            sources.update({f"{name}/{n}": src / name / n if n == "r3hd.exe" else src / n for n in RUNTIME_FILES})
+    for n, source in sources.items():
+        (bin_dir / n).parent.mkdir(exist_ok=True)
         tmp = bin_dir / (n + ".partial")
-        shutil.copyfile(src / n, tmp)
+        shutil.copyfile(source, tmp)
         os.replace(tmp, bin_dir / n)
         files[n] = sha256(bin_dir / n)
     for stale in sorted(known - set(files)):
         (bin_dir / stale).unlink(missing_ok=True)
+    for name in CPU_BUILDS:
+        if (bin_dir / name).is_dir() and not any((bin_dir / name).iterdir()):
+            (bin_dir / name).rmdir()
     record.write_text(json.dumps({"schema": 1, "from": str(src), "files": files,
                                   "note": "built locally from the user's own game data; contains translated game code: "
                                           "never redistribute"}, indent=1) + "\n", encoding="utf-8")
@@ -200,6 +212,18 @@ def selftest() -> int:
         (build / "r3hd.exe").write_bytes(b"new")
         install(home, build, log=lambda *_: None)
         check("reinstall replaces its own files", (home / "bin" / "r3hd.exe").read_bytes() == b"new")
+        (build / "avx2").mkdir()
+        (build / "avx2" / "r3hd.exe").write_bytes(b"for avx2")
+        install(home, build, log=lambda *_: None)
+        install(home, build, log=lambda *_: None)
+        check("a program for newer processors gets its own folder with the libraries",
+              sorted(p.name for p in (home / "bin" / "avx2").iterdir()) == sorted(RUNTIME_FILES)
+              and (home / "bin" / "avx2" / "r3hd.exe").read_bytes() == b"for avx2"
+              and (home / "bin" / "r3hd.exe").read_bytes() == b"new")
+        shutil.rmtree(build / "avx2")
+        install(home, build, log=lambda *_: None)
+        check("and is removed when the build no longer has it", not (home / "bin" / "avx2").exists()
+              and (home / "bin" / "r3hd.exe").is_file())
         (home / "bin" / "someone_else.dll").write_bytes(b"x")
         try:
             install(home, build, log=lambda *_: None)
