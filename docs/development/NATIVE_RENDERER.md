@@ -94,7 +94,7 @@ Direct3D 12 picture by 0.9 and 1.7 of 255 on average. **Not tested yet with a gr
 
 ## Faster translated code
 
-`guest_code/fast_guest_code.h` removes three costs of the translated code, with both renderers:
+`guest_code/` makes the title's code itself faster. `fast_guest_code.h` removes three costs of the translated code, with both renderers:
 
 - **`M2Enter`**, a call at the start of each of the 45,858 functions. It keeps the name of the current function for crash
   reports and took 8% (native) to 14% (emulated) of the title's thread.
@@ -105,6 +105,23 @@ Direct3D 12 picture by 0.9 and 1.7 of 255 on average. **Not tested yet with a gr
 
 The generated files are not changed: `m2_trace.h` includes the header at the end of their precompiled header. What the
 code calculates stays the same; all 36 helpers were compared with the generated ones on random registers and memory.
+
+### Drawing functions
+
+In the translated code each register of the console is a field in memory, because a called function could read or change any of
+them. The calling convention of the console says which ones really matter, and `rexglue` can use that, but only for the
+whole title. This title breaks the convention in some places, so `guest_code/drawing_code.py` takes single functions: it lets
+`rexglue` write the code a second time and replaces 3,361 drawing functions that follow the convention
+(`guest_code/drawing_functions.txt`). They took about a quarter of the title's thread. Physics, collisions and all
+other logic keep their form.
+
+- Both forms were compared on random registers and memory, with the calls replaced by a stub that destroys all scratch
+  registers: 2,693 functions that differ in their text gave identical results. Ten did not and are left out.
+- The changed copies are in `private/work/rex/generated/drawing`; `functions.txt` there lists the functions. They are translated
+  game code and must not be shared.
+- To compare, or to look for an error: `set R3HD_DRAWING_CODE=0` and build again.
+
+### Crash reports
 
 Without `M2Enter`, crash reports lack the function and the registers of the guest. They still have the module and the
 offset, which `tools/m11_symbolize.py` turns into the function. `-DR3HD_FAST_GUEST_CODE=OFF` brings the calls back.
@@ -267,7 +284,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `build.py` | Windows build without the private inputs |
 | `build_linux.py` | Linux build and package |
 
-**Never share** `private/work/rex/generated/native_renderer`, `cache/native_renderer_ao`, `cache/native_renderer_shaders.bin`,
+**Never share** `private/work/rex/generated/native_renderer`, `private/work/rex/generated/drawing`, `private/work/rex_abi`, `cache/native_renderer_ao`, `cache/native_renderer_shaders.bin`,
 captures or an `r3hd.exe` with the native renderer: they contain data or shaders of the game.
 
 ## Debugging

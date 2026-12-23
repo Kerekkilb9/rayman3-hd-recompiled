@@ -133,6 +133,10 @@ def game(project: Path, jobs) -> dict:
     tree = WORK / "tree"
     sources = {f"{folder}/{path.name}": path for folder in ("generated/default", "src")
                for path in (project / folder).iterdir() if path.is_file()}
+    # The drawing functions with registers as local variables, which the Windows build has written (drawing_code.py).
+    drawing = project / "generated/drawing"
+    if (drawing / "drawing_code.cmake").is_file():
+        sources |= {f"generated/drawing/{path.name}": path for path in drawing.iterdir() if path.suffix in (".cpp", ".cmake")}
     for path in (ROOT / "tools/m2_host").iterdir():  # what the Windows build prepares from them may be older
         if f"src/{path.name}" in sources:
             sources[f"src/{path.name}"] = path

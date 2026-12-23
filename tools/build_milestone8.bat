@@ -171,6 +171,7 @@ external\rexglue-sdk\out\win-amd64\Release\rexglue.exe --log-level debug codegen
 if errorlevel 1 exit /b 1
 python tools\m4_validate_emission.py || exit /b 1
 python tools\r3hd_build_step.py audit || exit /b 1
+if "%R3HD_NATIVE_RENDERER%"=="1" python tools\native_renderer\guest_code\drawing_code.py || exit /b 1
 cmake -S private/work/rex -B private/work/rex/out/build/win-amd64-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ "-DCMAKE_PREFIX_PATH=%CD%/external/rexglue-sdk/out/install/win-amd64" "-DCMAKE_CXX_FLAGS=%R3HD_PATHMAP%" "-DCMAKE_EXE_LINKER_FLAGS=-Wl,/pdbaltpath:%%_PDB%%"
 if errorlevel 1 exit /b 1
 cmake --build private/work/rex/out/build/win-amd64-release --target r3hd -j %R3HD_J6%

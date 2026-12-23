@@ -131,12 +131,14 @@ def steps(mode: str, names: list, only: bool = False) -> list:
     native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l or "r3hd_movie_mods_patch.py" in l]
     if mode == "quick":
         # fetch.py first: an update of the repository can bring a new patch for a dependency
-        own = [f"python tools\\native_renderer\\{step}.py || exit /b 1" for step in ("fetch", "prepare")]
+        own = [f"python tools\\native_renderer\\{step}.py || exit /b 1"
+               for step in ("fetch", "prepare", "guest_code\\drawing_code")]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
         return head + copy + own + ([] if only else bat[game:game + 2]) + cpu_steps(bat, names)
     patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
     if mode == "sdk":
-        return head + patches + bat[sdk:prepare] + bat[game:game + 2] + dlls + cpu_steps(bat, names)
+        code = [l for l in bat[prepare:game] if "drawing_code.py" in l]  # a new rexglue may write other code
+        return head + patches + bat[sdk:prepare] + code + bat[game:game + 2] + dlls + cpu_steps(bat, names)
     return head + patches + bat[sdk:game + 2] + dlls + cpu_steps(bat, names)
 
 
