@@ -651,6 +651,16 @@ void Native120SkelShadowPre(PPCRegister& r29) {
       M18Base(), r29.u32, 1, ctrl.IsRenderOnlyPhase(), ctrl.CurrentAlpha(),
       ctrl.TargetFps(), ctrl.CanInterpThisFrame());
 }
+// Water surfaces with waves (r3 = surface). sub_821F0AF8 updates the surface each time it draws it, and the update knows
+// no time: a flag in the surface lets every second draw move the waves by one step. That is 30 steps per second at the
+// original 60 FPS, but 1,000 at 2,000 FPS, where the water flickers. In a render-only frame the draw therefore uses the
+// surface of the last simulation frame, as the title itself does in every second frame. A whole-function hook, so the
+// translated code and its pinned digest stay the same.
+REX_EXTERN(__imp__sub_821EFEA8);
+REX_HOOK_RAW(sub_821EFEA8) {
+  if (r3hd_native120::IsDecoupledMode(r3hd_native120::GetMode()) && r3hd_native120::Controller().IsRenderOnlyPhase()) return;
+  __imp__sub_821EFEA8(ctx, base);
+}
 void Aspect1610ProjectionY(PPCRegister& f7) {
   const float scale = R3HDAspectProjectionYScale();
   if (scale != 1.0f) {
