@@ -110,6 +110,8 @@ def sdk(jobs):
             python(ROOT / "tools" / step)
         mark.write_text("the patch chain has been applied to external/rexglue-sdk\n")
     python(HERE / "sdk_patch.py")
+    # The SDK writes the build time into a header of the game: without a fixed time every run would compile everything.
+    os.environ["SOURCE_DATE_EPOCH"] = linux.git("log", "-1", "--format=%ct").strip()
     python("tools/r3hd_posix_wait_patch.py")  # waiting threads sleep; Linux only, so not in the common chain
     result = linux.build_sdk(WORK, jobs)
     if not linux.sdk_passed(result):
@@ -117,9 +119,8 @@ def sdk(jobs):
         fail(f"SDK build; log: {WORK / 'sdk-clang.log'}")
 
 
-def update(source: Path, target: Path):
-    """Copies a file only when it differs, so that Ninja builds no more than needed."""
-    data = source.read_bytes()
+def update(data: bytes, target: Path):
+    """Writes a file only when it differs, so that Ninja builds no more than needed."""
     if not target.is_file() or target.read_bytes() != data:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -130,16 +131,14 @@ def game(project: Path, jobs) -> dict:
     if not (project / "generated/default/sources.cmake").is_file():
         fail(f"{project} is not the generated project of a finished Windows build")
     tree = WORK / "tree"
-    names = set()
-    for folder in ("generated/default", "src"):
-        for path in (project / folder).iterdir():
-            if path.is_file():
-                update(path, tree / folder / path.name)
-                names.add(f"{folder}/{path.name}")
+    sources = {f"{folder}/{path.name}": path for folder in ("generated/default", "src")
+               for path in (project / folder).iterdir() if path.is_file()}
     for path in (ROOT / "tools/m2_host").iterdir():  # what the Windows build prepares from them may be older
-        if f"src/{path.name}" in names:
-            update(path, tree / "src" / path.name)
-    (tree / "LMA_PORTABLE_M4.txt").write_text("generated project with the portable guest exceptions\n")
+        if f"src/{path.name}" in sources:
+            sources[f"src/{path.name}"] = path
+    for name, path in sources.items():
+        update(path.read_bytes(), tree / name)
+    update(b"generated project with the portable guest exceptions\n", tree / "LMA_PORTABLE_M4.txt")
     prefix = SDK / f"out/install/{linux.SDK_PRESET}"
     builds = {}
     for name, march in CPU_BUILDS.items():
@@ -151,7 +150,11 @@ def game(project: Path, jobs) -> dict:
             f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_PREFIX_PATH={prefix}", f"-DR3HD_TREE={tree}",
             "-DR3HD_NATIVE_RENDERER=ON")
         run("cmake", "--build", build, "--target", "r3hd", "-j", jobs)
-        python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
+    # gamesync touches SDK headers that have changed, which makes the programs before it out of date again. The second
+    # round compiles the few files concerned; it does nothing when no header has changed.
+    for _ in range(2):
+        for build in builds.values():
+            python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
     return builds
 
 
@@ -163,14 +166,16 @@ def dxc_folder(build: Path) -> Path:
     fail("no DXC in the build folder")
 
 
+def archive_path(out: Path, number: int) -> Path:
+    return out / f"Rayman3HD-Linux-build{number:02}.tar.gz"
+
+
 def package(builds: dict, out: Path, number: int):
     build = builds["standard"]
     # The same name in the file name, the settings window, the terminal and support_report.txt, so that a tester can say
     # which package it was.
     name = f"build{number:02}"
-    archive = out / f"Rayman3HD-Linux-{name}.tar.gz"
-    if archive.exists():
-        fail(f"{archive} exists already")
+    archive = archive_path(out, number)
     out.mkdir(parents=True, exist_ok=True)
     if not any(out.glob("r3hd-lgpl-source-*-linux-x86_64.zip")):
         python("tools/m46_lgpl.py", "package", "--platform", "linux", "--out", out)
@@ -193,6 +198,8 @@ def main() -> int:
         fail("Linux x86-64 only")
     if str(ROOT).startswith("/mnt/"):
         fail("clone the repository to the Linux file system, for example to ~/r3hd")
+    if archive_path(a.out.resolve(), a.build).exists():
+        fail(f"{archive_path(a.out.resolve(), a.build)} exists already")
     compilers()
     sdk(a.jobs)
     builds = game(a.project.resolve(), a.jobs)
