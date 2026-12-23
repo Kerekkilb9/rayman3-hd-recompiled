@@ -105,6 +105,7 @@ def sdk(jobs):
             python(ROOT / "tools" / step)
         mark.write_text("the patch chain has been applied to external/rexglue-sdk\n")
     python(HERE / "sdk_patch.py")
+    python("tools/r3hd_posix_wait_patch.py")  # waiting threads sleep; Linux only, so not in the common chain
     result = linux.build_sdk(WORK, jobs)
     if not linux.sdk_passed(result):
         print(json.dumps(result, indent=1))
