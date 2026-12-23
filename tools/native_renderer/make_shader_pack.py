@@ -50,11 +50,31 @@ def find_dxc(given):
 def key(psm):
     """Everything that the result depends on: the title's shaders, the conversion and the shared headers."""
     h = hashlib.sha256(repr((VERSION, FLAGS[:-1])).encode())
-    for path in [*sorted(psm.iterdir()), Path(port.__file__), *sorted((HERE / "shaders").glob("*.hlsli"))]:
+    for path in [*sorted(psm.iterdir()), Path(port.__file__), Path(__file__), *sorted((HERE / "shaders").glob("*.hlsli"))]:
         if path.is_file():
             data = path.read_bytes()
             h.update(f"{path.name}:{len(data)}:".encode() + data)
     return h.digest()[:16]
+
+
+def exact(spirv):
+    """Marks every sum and product of a vertex shader as NoContraction, so that the driver leaves the order and the
+    rounding alone. The title draws the same triangles several times with different shaders; they meet only if every shader
+    gets the same position. DXC keeps `precise` for a part of them only (see R3MulMVP)."""
+    words = struct.unpack(f"<{len(spirv) // 4}I", spirv)
+    done, results, first_type, i = set(), [], None, 5
+    while i < len(words):
+        length, op = words[i] >> 16, words[i] & 0xFFFF
+        if op == 71 and words[i + 2] == 42:  # OpDecorate, NoContraction
+            done.add(words[i + 1])
+        elif 19 <= op <= 39 and first_type is None:  # OpType*: the decorations end here
+            first_type = i
+        elif op in (129, 131, 133, 142, 145, 148):  # OpFAdd, FSub, FMul, VectorTimesScalar, MatrixTimesVector, Dot
+            results.append(words[i + 2])
+        i += length
+    marks = [w for r in results if r not in done for w in (3 << 16 | 71, r, 42)]
+    words = words[:first_type] + tuple(marks) + words[first_type:]
+    return struct.pack(f"<{len(words)}I", *words)
 
 
 def current(pack, want):
@@ -92,7 +112,7 @@ def make(game, pack, dxc=None, force=False):
                                capture_output=True, text=True)
             if r.returncode or not out.is_file():
                 fail(f"DXC: {name}: {(r.stderr or r.stdout).strip()[:2000]}")
-            return out.read_bytes()
+            return exact(out.read_bytes()) if kind == "vs" else out.read_bytes()
 
         with ThreadPoolExecutor(max(1, os.cpu_count() or 1)) as pool:
             codes = list(pool.map(compile_one, range(len(entries))))

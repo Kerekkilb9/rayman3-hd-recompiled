@@ -64,20 +64,25 @@ float2 R3TwoProd(float a, float b) {
     precise const float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
     return float2(p, e);
 }
+// No loops here: DXC forgets `precise` (NoContraction) in every copy but the first when it unrolls one. The driver then
+// removes the error terms, because they are zero in exact arithmetic, and only float32 is left (seen in the code that
+// Mesa's RADV makes for a Radeon RX 9070 XT).
+float2 R3AddProd(float2 s, float a, float b) {
+    const float2 q = R3TwoProd(a, b);
+    const float2 t = R3TwoSum(s.x, q.x);
+    precise const float low = s.y + (t.y + q.y);
+    return float2(t.x, low);
+}
+float R3DotExact(float4 p, float4 c) {
+    const float2 s = R3AddProd(R3AddProd(R3AddProd(R3TwoProd(p.x, c.x), p.y, c.y), p.z, c.z), p.w, c.w);
+    precise const float sum = s.x + s.y;
+    return sum;
+}
 float4 R3MulMVP(float4 p, float4x4 m) {
-    float4 r;
-    [unroll] for (int j = 0; j < 4; ++j) {
-        float2 s = R3TwoProd(p.x, m[0][j]);
-        [unroll] for (int k = 1; k < 4; ++k) {
-            const float2 q = R3TwoProd(p[k], m[k][j]);
-            const float2 t = R3TwoSum(s.x, q.x);
-            precise const float low = s.y + (t.y + q.y);
-            s = float2(t.x, low);
-        }
-        precise const float sum = s.x + s.y;
-        r[j] = sum;
-    }
-    return r;
+    return float4(R3DotExact(p, float4(m[0][0], m[1][0], m[2][0], m[3][0])),
+                  R3DotExact(p, float4(m[0][1], m[1][1], m[2][1], m[3][1])),
+                  R3DotExact(p, float4(m[0][2], m[1][2], m[2][2], m[3][2])),
+                  R3DotExact(p, float4(m[0][3], m[1][3], m[2][3], m[3][3])));
 }
 #endif
 
