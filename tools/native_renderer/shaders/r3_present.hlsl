@@ -1,6 +1,9 @@
 // Final pass: the scene (t0) through the gamma curve of the title (table of 256 values per channel in b0, computed from
 // the ramp that D3D loads into the display output). The scene has its own resolution and is scaled to the window here
-// (bilinear, with Load), with black bars outside of the picture.
+// (with Load), with black bars outside of the picture: bilinear, and from more than two scene pixels per window pixel on as
+// the average of all scene pixels under the window pixel, because bilinear would leave some of them out.
+
+#include "r3_resample.hlsli"
 
 Texture2D<float4> r3Scene : register(t0);
 
@@ -26,13 +29,9 @@ float4 PSMain(R3PresentV2P i) : SV_Target {
     if (any(i.pos.xy < r3Rect.xy) || any(i.pos.xy >= r3Rect.zw)) return float4(0, 0, 0, 1);
     uint sw, sh;
     r3Scene.GetDimensions(sw, sh);
-    const float2 p = i.pos.xy * r3Map.xy + r3Map.zw - 0.5;  // texel centers of the scene are whole numbers
-    const float2 f = frac(p);
-    const int2 a = clamp(int2(floor(p)), int2(0, 0), int2(sw - 1, sh - 1));
-    const int2 b = min(a + 1, int2(sw - 1, sh - 1));
-    const float3 c00 = r3Scene.Load(int3(a.x, a.y, 0)).rgb, c10 = r3Scene.Load(int3(b.x, a.y, 0)).rgb;
-    const float3 c01 = r3Scene.Load(int3(a.x, b.y, 0)).rgb, c11 = r3Scene.Load(int3(b.x, b.y, 0)).rgb;
-    float3 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+    const float2 center = i.pos.xy * r3Map.xy + r3Map.zw;
+    const int2 size = int2(sw, sh);
+    float3 c = max(r3Map.x, r3Map.y) > 2.001 ? R3Average(r3Scene, size, center, r3Map.xy) : R3Bilinear(r3Scene, size, center);
     if (r3Gamma.x > 0.5) {
         uint3 v = uint3(saturate(c) * 255.0 + 0.5);
         c = float3(r3Lut[v.r].r, r3Lut[v.g].g, r3Lut[v.b].b);

@@ -37,11 +37,13 @@ REXCVAR_DEFINE_INT32(plume_anisotropy, 16, "Plume", "Anisotropic filtering, 1 = 
 REXCVAR_DEFINE_BOOL(plume_game_filtering, false, "Plume", "Texture filtering exactly as on the console");
 REXCVAR_DEFINE_BOOL(plume_soft_particles, true, "Plume", "Soft particles");
 REXCVAR_DEFINE_BOOL(plume_shadows, true, "Plume", "Character shadows");
-REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = ultra, 4 = baked").range(0, 4);
-REXCVAR_DEFINE_INT32(plume_ao_strength, 100, "Plume", "Ambient occlusion: strength in percent").range(0, 200);
+REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = baked").range(0, 3);
+REXCVAR_DEFINE_INT32(plume_ao_strength, 55, "Plume", "Real-time ambient occlusion: strength in percent").range(0, 200);
+REXCVAR_DEFINE_BOOL(plume_ao_characters, false, "Plume", "Real-time ambient occlusion on characters too");
 REXCVAR_DEFINE_BOOL(plume_gamma, true, "Plume", "The game's gamma curve");
 REXCVAR_DEFINE_BOOL(plume_vsync, true, "Plume", "V-Sync");
 REXCVAR_DEFINE_INT32(plume_resolution_scale, 1, "Plume", "3D resolution: 1280x720 times N, 0 = window size").range(0, 8);
+REXCVAR_DEFINE_INT32(plume_resolution_percent, 100, "Plume", "3D resolution: percent of the value above").range(50, 200);
 
 namespace r3port {
 
@@ -59,9 +61,10 @@ namespace {
 
 constexpr const char* kSettings[] = {"plume_aa",      "plume_anisotropy", "plume_game_filtering", "plume_soft_particles",
                                      "plume_shadows", "plume_gamma",      "plume_vsync",          "plume_resolution_scale",
-                                     "plume_ao",      "plume_ao_strength"};
+                                     "plume_ao",      "plume_ao_strength", "plume_ao_characters",  "plume_resolution_percent"};
 // The settings above that are numbers; the others are switches.
-constexpr const char* kNumbers[] = {"plume_anisotropy", "plume_resolution_scale", "plume_ao", "plume_ao_strength"};
+constexpr const char* kNumbers[] = {"plume_anisotropy", "plume_resolution_scale", "plume_ao", "plume_ao_strength",
+                                    "plume_resolution_percent"};
 
 int ParseValue(std::string_view v) {
   if (v == "true") return 1;
@@ -77,13 +80,16 @@ int CurrentValue(std::string_view n) {
   if (n == "plume_shadows") return REXCVAR_GET(plume_shadows);
   if (n == "plume_ao") return REXCVAR_GET(plume_ao);
   if (n == "plume_ao_strength") return REXCVAR_GET(plume_ao_strength);
+  if (n == "plume_ao_characters") return REXCVAR_GET(plume_ao_characters);
+  if (n == "plume_resolution_percent") return REXCVAR_GET(plume_resolution_percent);
   if (n == "plume_gamma") return REXCVAR_GET(plume_gamma);
   if (n == "plume_vsync") return REXCVAR_GET(plume_vsync);
   return REXCVAR_GET(plume_resolution_scale);
 }
 
 // Values of the settings in config/settings/registry.json.
-constexpr const char* kAoLevels[] = {"off", "medium", "high", "ultra", "baked"};  // ambient_occlusion -> plume_ao
+constexpr const char* kAoLevels[] = {"off", "medium", "high", "baked"};  // ambient_occlusion -> plume_ao
+constexpr int kAoNormal = 55, kAoStrong = 100;  // occlusion_strength -> plume_ao_strength
 
 void ApplySetting(const char* name, int value) {
   SetSetting(name, value);  // so that the settings overlay of the runtime shows it
@@ -251,7 +257,10 @@ void Configure(rex::RuntimeConfig& config) {
   }
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) ApplyRenderScale(v);
   else g_renderScale = std::to_string(REXCVAR_GET(plume_resolution_scale));
+  if (const char* v = std::getenv("R3HD_NATIVE_SCALE_PERCENT"); v && *v) SetLiveSetting("resolution_percent", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
+  if (const char* v = std::getenv("R3HD_NATIVE_AO_STRENGTH"); v && *v) SetLiveSetting("occlusion_strength", v);
+  if (const char* v = std::getenv("R3HD_NATIVE_AO_CHARACTERS"); v && *v) SetLiveSetting("occlusion_characters", v);
   g_plumeOn = true;
   REXLOG_WARN("R3PLUME renderer=plume (native, no GPU emulation)");
 }
@@ -291,14 +300,20 @@ void AttachOverlays(rex::ui::ImGuiDrawer* drawer) {
 std::map<std::string, std::string> LiveSettings() {
   if (!g_plumeOn) return {};
   std::map<std::string, std::string> out;
-  out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 4)];
+  out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 3)];
+  out["occlusion_strength"] = REXCVAR_GET(plume_ao_strength) >= kAoStrong ? "strong" : "normal";
+  out["occlusion_characters"] = REXCVAR_GET(plume_ao_characters) ? "on" : "off";
   out["render_scale"] = g_renderScale;
+  out["resolution_percent"] = std::to_string(REXCVAR_GET(plume_resolution_percent));
   return out;
 }
 
 void SetLiveSetting(const std::string& key, const std::string& value) {
   if (key == "ambient_occlusion") ApplyAmbientOcclusion(value);
+  else if (key == "occlusion_strength") ApplySetting("plume_ao_strength", value == "strong" ? kAoStrong : kAoNormal);
+  else if (key == "occlusion_characters") ApplySetting("plume_ao_characters", value == "on");
   else if (key == "render_scale") ApplyRenderScale(value);
+  else if (key == "resolution_percent") ApplySetting("plume_resolution_percent", std::clamp(std::atoi(value.c_str()), 50, 200));
 }
 
 bool ApplyPresentation(bool vsync) {

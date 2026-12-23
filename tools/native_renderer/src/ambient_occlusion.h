@@ -44,7 +44,7 @@ struct SceneCamera {
 
 class AmbientOcclusion {
  public:
-  enum Pass { kDepth, kMedium, kHigh, kUltra, kBlur0, kBlur1, kBlur2, kBlur3, kPassCount };
+  enum Pass { kDepth, kMedium, kHigh, kBlur0, kBlur1, kBlur2, kBlur3, kPassCount };
   struct Shaders {
     ShaderCode cs[kPassCount];
     ShaderCode vs, ps;
@@ -56,11 +56,12 @@ class AmbientOcclusion {
   };
 
   void Setup(plume::RenderDevice* dev, const Shaders& shaders, plume::RenderFormat colorFormat,
-             plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu) {
+             plume::RenderFormat depthFormat, plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu) {
     gpu_ = gpu;
     device_ = dev;
     shaders_ = shaders;
     colorFormat_ = colorFormat;
+    depthFormat_ = depthFormat;
     shaderFormat_ = shaderFormat;
   }
 
@@ -75,10 +76,13 @@ class AmbientOcclusion {
     w_ = h_ = 0;
   }
 
-  // `depth` is in DEPTH_WRITE and comes back to it. `color` = the scene without depth, in COLOR_WRITE. Changes
-  // pipelines, descriptor sets, framebuffer, viewport and scissor. quality 1-3, strength 1 = as computed.
+  // `depth` is in DEPTH_WRITE and comes back to it. `target` = the scene in COLOR_WRITE; without `characters` also with
+  // `depth` as read-only depth and stencil, because the title marks its characters there. They darken their surroundings
+  // in any case. Changes pipelines, descriptor sets, framebuffer, viewport and scissor. quality 1-2, strength 1 = as
+  // computed.
   bool Run(plume::RenderCommandList* list, plume::RenderTexture* depth, const plume::RenderTextureView* depthSrv,
-           plume::RenderFramebuffer* color, uint32_t w, uint32_t h, const View& view, int quality, float strength) {
+           plume::RenderFramebuffer* target, uint32_t w, uint32_t h, const View& view, int quality, float strength,
+           bool characters) {
     using namespace plume;
     if (failed_ || !device_ || !(view.w > 0 && view.h > 0)) return false;
     if (!ready_ && !CreatePipelines()) {
@@ -109,7 +113,7 @@ class AmbientOcclusion {
     state(cs, depth_.get(), RenderTextureLayout::SHADER_READ);
     state(cs, edges_.get(), RenderTextureLayout::GENERAL);  // XeGTAO writes it for its own denoiser; not read here
     state(cs, term_[0].get(), RenderTextureLayout::GENERAL);
-    run(quality <= 1 ? kMedium : quality == 2 ? kHigh : kUltra, sMain);
+    run(quality <= 1 ? kMedium : kHigh, sMain);
 
     for (int i = 0; i < 4; ++i) {  // term 0 -> 1 -> 0 -> 1 -> 0
       state(cs, term_[i & 1].get(), RenderTextureLayout::SHADER_READ);
@@ -119,11 +123,11 @@ class AmbientOcclusion {
 
     state(ps, term_[0].get(), RenderTextureLayout::SHADER_READ);
     state(ps, depth_.get(), RenderTextureLayout::SHADER_READ);
-    list->setFramebuffer(color);
+    list->setFramebuffer(target);
     list->setViewports(RenderViewport(0.0f, 0.0f, float(w), float(h)));
     list->setScissors(RenderRect(int32_t(view.x), int32_t(view.y), int32_t(std::ceil(view.x + view.w)), int32_t(std::ceil(view.y + view.h))));
     list->setGraphicsPipelineLayout(applyLayout_.get());
-    list->setPipeline(applyPipe_.get());
+    list->setPipeline(applyPipe_[characters].get());
     list->setGraphicsDescriptorSet(sets_[sApply].get(), 0);
     list->setGraphicsPushConstants(0, &c);
     list->drawInstanced(3, 1, 0, 0);
@@ -202,8 +206,8 @@ class AmbientOcclusion {
       applyLayout_ = device_->createPipelineLayout(ld);
     }
     if (!layout_ || !applyLayout_) return false;
-    static const char* const kEntry[kPassCount] = {"DepthCS", "MainMediumCS", "MainHighCS", "MainUltraCS", "Blur0CS", "Blur1CS",
-                                                   "Blur2CS", "Blur3CS"};
+    static const char* const kEntry[kPassCount] = {"DepthCS", "MainMediumCS", "MainHighCS", "Blur0CS",
+                                                   "Blur1CS",  "Blur2CS",      "Blur3CS"};
     for (int i = 0; i < kPassCount; ++i) {
       cs_[i] = device_->createShader(shaders_.cs[i].data, shaders_.cs[i].size, kEntry[i], shaderFormat_);
       pipe_[i] = device_->createComputePipeline(RenderComputePipelineDesc(layout_.get(), cs_[i].get(), 8, 8, 1));
@@ -226,13 +230,23 @@ class AmbientOcclusion {
     pd.renderTargetCount = 1;
     pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
     pd.cullMode = RenderCullMode::NONE;
-    applyPipe_ = device_->createGraphicsPipeline(pd);
+    applyPipe_[1] = device_->createGraphicsPipeline(pd);
+    // Only where the stencil is 0, as the title's shadow pass. The radius is larger than Rayman, so the occlusion darkened
+    // all of him instead of his folds, and it takes the gaps between his hands, feet and body for creases.
+    pd.depthTargetFormat = depthFormat_;
+    pd.stencilEnabled = true;
+    pd.stencilReadMask = 0xFF;
+    pd.stencilWriteMask = 0;
+    pd.stencilReference = 0;
+    pd.stencilFrontFace.compareFunction = RenderComparisonFunction::EQUAL;
+    pd.stencilBackFace = pd.stencilFrontFace;
+    applyPipe_[0] = device_->createGraphicsPipeline(pd);
     RenderSamplerDesc pt;
     pt.minFilter = pt.magFilter = RenderFilter::NEAREST;
     pt.mipmapMode = RenderMipmapMode::NEAREST;
     pt.addressU = pt.addressV = pt.addressW = RenderTextureAddressMode::CLAMP;
     sampler_ = device_->createSampler(pt);
-    ready_ = gpu_->Valid(applyPipe_.get()) && sampler_;
+    ready_ = gpu_->Valid(applyPipe_[0].get()) && gpu_->Valid(applyPipe_[1].get()) && sampler_;
     return ready_;
   }
 
@@ -287,11 +301,11 @@ class AmbientOcclusion {
   plume::RenderDevice* device_ = nullptr;
   Shaders shaders_{};
   const GpuBackend* gpu_ = nullptr;
-  plume::RenderFormat colorFormat_ = plume::RenderFormat::UNKNOWN;
+  plume::RenderFormat colorFormat_ = plume::RenderFormat::UNKNOWN, depthFormat_ = plume::RenderFormat::UNKNOWN;
   plume::RenderShaderFormat shaderFormat_ = plume::RenderShaderFormat::UNKNOWN;
   std::unique_ptr<plume::RenderPipelineLayout> layout_, applyLayout_;
   std::unique_ptr<plume::RenderShader> cs_[kPassCount], vs_, ps_;
-  std::unique_ptr<plume::RenderPipeline> pipe_[kPassCount], applyPipe_;
+  std::unique_ptr<plume::RenderPipeline> pipe_[kPassCount], applyPipe_[2];
   std::unique_ptr<plume::RenderSampler> sampler_;
   std::unique_ptr<plume::RenderTexture> depth_, edges_, term_[2];
   std::unique_ptr<plume::RenderTextureView> depthView_, mipView_[kMips];

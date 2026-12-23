@@ -179,6 +179,7 @@ std::atomic<bool> g_resized{false};
 std::atomic<int> g_resScale{1};
 std::atomic<bool> g_res15{false};  // PC Settings "1080p (1.5x)": 1920x1080 (only with g_resScale == 1)
 std::atomic<bool> g_resAuto{false};  // PC Settings "Auto": g_resScale follows the size of the window (AutoResScale)
+std::atomic<int> g_resPercent{100};  // PC Settings "Resolution Scale": of the resolution that the three above give
 std::atomic<bool> g_sceneChanged{false};
 // The smallest scale whose picture covers the 16:9 area of the window, at most 3. Same rule as Get-AutoRenderScale in
 // tools/play.ps1.
@@ -209,9 +210,10 @@ std::atomic<float> g_sceneScaleY{1.0f};  // height of the scene target / 720 (Sc
 std::atomic<int> g_aniso{16};  // anisotropic filtering of the sharp mode (1 = off)
 // Character shadows.
 std::atomic<bool> g_shadowsOn{true};
-std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1-3 = medium, high, ultra in real time, 4 = baked
-constexpr int kAoBaked = 4;
-std::atomic<int> g_aoStrength{100};  // percent
+std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1 and 2 = medium and high in real time, 3 = baked
+constexpr int kAoBaked = 3;
+std::atomic<int> g_aoStrength{55};  // percent, real-time only
+std::atomic<bool> g_aoCharacters{false};  // real-time only: darken the characters too
 
 // --- Statistics ------------------------------------------------------------------------------------------
 // Frames per second, CPU time to record a frame, time until the GPU has finished (includes Present), and game frames
@@ -352,6 +354,20 @@ struct Renderer final {
   double workMs = 0;  // frame generation: CPU + GPU work on the scene and the intermediate frame, without the wait for the screen
   std::unique_ptr<RenderShader> redPs;
   std::unique_ptr<RenderPipeline> redPipe;  // red correction of the title (converted from redcorrection.psh); layout and targets of SMAA
+  // "Resolution Scale" other than 100 %: a second set of targets in the unscaled size. At the place of the title's MLAA the
+  // finished scene is scaled into it (ToHudTargets), and the HUD is drawn there, so the scale does not change the HUD.
+  // SwapTargets() exchanges it with the members of the same meaning; Draw() begins with the scaled ones.
+  struct Targets {
+    std::unique_ptr<RenderFramebuffer> fb, colorFb, workFb;
+    std::unique_ptr<RenderDescriptorSet> set, workSet;
+    std::unique_ptr<RenderTexture> color, depth, work;  // work: smaaOut, which the red correction needs
+    uint32_t w = 0, h = 0;
+  } hudTargets;
+  bool onHudTargets = false;
+  std::unique_ptr<RenderDescriptorSet> scaleSet;
+  std::unique_ptr<RenderShader> scalePs;
+  std::unique_ptr<RenderPipeline> scalePipe;
+  std::unique_ptr<RenderBuffer> scaleBuf;
   std::unique_ptr<RenderSampler> smaaLinear, smaaPoint;
   std::unique_ptr<RenderBuffer> smaaBuf;
   std::unique_ptr<RenderTexture> smaaEdges, smaaWeights, smaaOut;
@@ -864,6 +880,73 @@ struct Renderer final {
     set(smaaBlendSet, {scene.get(), smaaWeights.get()});
     smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
     smaaPresentSet->setTexture(0, smaaOut.get(), RenderTextureLayout::SHADER_READ);
+    if (sceneScale > 0 && g_resPercent != 100) {
+      Targets& t = hudTargets;
+      t.w = uint32_t(ResPixels(1280));
+      t.h = uint32_t(float(ResPixels(720)) / r3port::SurfaceAspectY(swap->getWidth(), swap->getHeight()) + 0.5f);
+      t.color = device->createTexture(RenderTextureDesc::ColorTarget(t.w, t.h, kSwapFormat));
+      t.depth = device->createTexture(RenderTextureDesc::DepthTarget(t.w, t.h, kSceneDepthFormat));
+      t.work = device->createTexture(RenderTextureDesc::ColorTarget(t.w, t.h, kSwapFormat));
+      const RenderTexture* color = t.color.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      t.colorFb = device->createFramebuffer(desc);
+      desc.depthAttachment = t.depth.get();
+      t.fb = device->createFramebuffer(desc);
+      const RenderTexture* work = t.work.get();
+      desc.colorAttachments = &work;
+      desc.depthAttachment = nullptr;
+      t.workFb = device->createFramebuffer(desc);
+      t.set = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+      t.set->setTexture(0, t.color.get(), RenderTextureLayout::SHADER_READ);
+      set(t.workSet, {t.color.get()});
+      set(scaleSet, {scene.get()});
+      scaleSet->setTexture(1, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+    }
+  }
+
+  void SwapTargets() {
+    Targets& t = hudTargets;
+    std::swap(sceneFb, t.fb);
+    std::swap(sceneColorFb, t.colorFb);
+    std::swap(smaaOutFb, t.workFb);
+    std::swap(sceneSet, t.set);
+    std::swap(smaaEdgeSet, t.workSet);
+    std::swap(scene, t.color);
+    std::swap(depth, t.depth);
+    std::swap(smaaOut, t.work);
+    std::swap(sceneW, t.w);
+    std::swap(sceneH, t.h);
+    onHudTargets = !onHudTargets;
+  }
+
+  // The scene and its depth into the unscaled targets, which are the current ones afterwards. from, to: rectangle of the
+  // picture in both (x, y, width, height).
+  bool ToHudTargets(const std::array<float, 4>& from, const std::array<float, 4>& to) {
+    Targets& t = hudTargets;
+    if (onHudTargets || !t.color || !scaleSet || !gpu->Valid(scalePipe.get())) return false;
+    auto* m = static_cast<float*>(scaleBuf->map());
+    m[0] = from[2] / to[2];
+    m[1] = from[3] / to[3];
+    m[2] = from[0] - to[0] * m[0];
+    m[3] = from[1] - to[1] * m[1];
+    scaleBuf->unmap();
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(t.color.get(), RenderTextureLayout::COLOR_WRITE));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(t.depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(t.fb.get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(t.w), float(t.h)));
+    list->setScissors(RenderRect(0, 0, t.w, t.h));
+    list->clearDepthStencil(true, true, 1.0f, 0);
+    list->setPipeline(scalePipe.get());
+    list->setGraphicsPipelineLayout(smaaLayout.get());
+    list->setGraphicsDescriptorSet(scaleSet.get(), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(scaleBuf.get()), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    SwapTargets();
+    return true;
   }
 
   // SMAA 1x on the scene -> smaaOut.
@@ -1041,13 +1124,7 @@ struct Renderer final {
 
   // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
   void CopySceneColor() {
-    RenderTexture* sc = textures[kSceneColorTexKey].get();
-    if (!sc) return;
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(sc, RenderTextureLayout::COPY_DEST));
-    list->copyTexture(sc, scene.get());
-    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(sc, RenderTextureLayout::SHADER_READ));
-    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    ResolveInto(kSceneColorTexKey, scene.get(), sceneW, sceneH);
     list->setFramebuffer(sceneFb.get());
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
   }
@@ -1055,7 +1132,7 @@ struct Renderer final {
   // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
   void CopySceneDepth(float ox, float oy, float vw, float vh) {
     RenderTexture* dc = textures[kSceneDepthTexKey].get();
-    if (!dc || !depthCopyPipe || !depthCopySet) return;
+    if (!dc || !depthCopyPipe || !depthCopySet || onHudTargets) return;
     auto* p = static_cast<float*>(depthCopyBuf->map());
     p[0] = ox;
     p[1] = oy;
@@ -1118,6 +1195,9 @@ struct Renderer final {
 
   void CreateFramebuffers() {
     framebuffers.clear();
+    if (onHudTargets) SwapTargets();
+    hudTargets = {};
+    scaleSet.reset();
     for (auto& [id, o] : offs) {  // the size depends on the scene; they come back at their next use
       if (o.color) frameTextures.push_back(std::move(o.color));
       if (o.depth) frameTextures.push_back(std::move(o.depth));
@@ -1164,8 +1244,9 @@ struct Renderer final {
     }
     const int scale = g_resScale;
     sceneScale = scale;
-    sceneW = scale > 0 ? uint32_t(ResPixels(1280)) : swap->getWidth();
-    sceneH = scale > 0 ? uint32_t(ResPixels(720)) : swap->getHeight();
+    const int percent = g_resPercent;
+    sceneW = scale > 0 ? uint32_t((ResPixels(1280) * percent + 50) / 100) : swap->getWidth();
+    sceneH = scale > 0 ? uint32_t((ResPixels(720) * percent + 50) / 100) : swap->getHeight();
     r3port::SetSurface(swap->getWidth(), swap->getHeight());
     if (scale > 0)  // 16:10 window: 1280x800 times the scale, with the same pixel width
       sceneH = uint32_t(float(sceneH) / r3port::SurfaceAspectY(swap->getWidth(), swap->getHeight()) + 0.5f);
@@ -1521,17 +1602,36 @@ struct Renderer final {
         redPipe = device->createGraphicsPipeline(pd);
         Valid(redPipe, "red correction");
       }
+      scalePs = Shader(R3_SHADER(r3ScaleScenePs), "PSMain");
+      {
+        RenderGraphicsPipelineDesc pd;
+        pd.pipelineLayout = smaaLayout.get();
+        pd.vertexShader = presentVs.get();
+        pd.pixelShader = scalePs.get();
+        pd.renderTargetFormat[0] = kSwapFormat;
+        pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
+        pd.renderTargetCount = 1;
+        pd.depthTargetFormat = kSceneDepthFormat;
+        pd.depthEnabled = true;
+        pd.depthWriteEnabled = true;
+        pd.depthFunction = RenderComparisonFunction::ALWAYS;
+        pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+        pd.cullMode = RenderCullMode::NONE;
+        scalePipe = device->createGraphicsPipeline(pd);
+        Valid(scalePipe, "resolution scale");
+        scaleBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
+      }
       const ShaderCode fgPs[FrameGen::kPassCount] = {R3_SHADER(r3FgLumaPs), R3_SHADER(r3FgDownPs), R3_SHADER(r3FgCutPs),
                                                          R3_SHADER(r3FgCutSumPs), R3_SHADER(r3FgMatchPs), R3_SHADER(r3FgSmoothPs),
                                                          R3_SHADER(r3FgSynthPs)};
       if (!fg.Init(device.get(), R3_SHADER(r3FgFullVs), fgPs, kSwapFormat, gpu->ShaderFormat()))
         if (FILE* f = DebugLog()) std::fprintf(f, "frame generation not available (pipeline)\n"), std::fflush(f);
       ao.Setup(device.get(),
-               {{R3_SHADER(r3GtaoDepthCs), R3_SHADER(r3GtaoMainMediumCs), R3_SHADER(r3GtaoMainHighCs), R3_SHADER(r3GtaoMainUltraCs),
+               {{R3_SHADER(r3GtaoDepthCs), R3_SHADER(r3GtaoMainMediumCs), R3_SHADER(r3GtaoMainHighCs),
                  R3_SHADER(r3GtaoBlur0Cs), R3_SHADER(r3GtaoBlur1Cs), R3_SHADER(r3GtaoBlur2Cs), R3_SHADER(r3GtaoBlur3Cs)},
                 R3_SHADER(r3GtaoApplyVs),
                 R3_SHADER(r3GtaoApplyPs)},
-               kSwapFormat, gpu->ShaderFormat(), gpu.get());
+               kSwapFormat, kSceneDepthFormat, gpu->ShaderFormat(), gpu.get());
       baked.Setup(device.get(), R3_SHADER(r3BakedAoVs), R3_SHADER(r3BakedAoPs),
                   kSwapFormat, gpu->ShaderFormat(), gpu.get(),
                   [](const char* text) {
@@ -1725,6 +1825,14 @@ struct Renderer final {
       CreateFramebuffers();
     }
     if (g_sceneChanged.exchange(false)) CreateFramebuffers();
+    if (onHudTargets) SwapTargets();
+    if (hudTargets.color) {  // a movie or a loading screen, without a scene: all of it in the unscaled size
+      const bool flat = std::none_of(fr.batches.begin(), fr.batches.end(), [](const Batch& b) {
+        return (b.kind >= 1 && b.kind <= 3) || (b.kind == 4 && (b.resolve & 0x80000000u)) || b.offscreen || b.softDepth ||
+               b.sceneColor;
+      });
+      if (flat) SwapTargets();
+    }
     if (swap->isEmpty() || !depth || !scene) return false;  // minimized window
 
     // Table of the gamma curve for the final pass.
@@ -1795,9 +1903,12 @@ struct Renderer final {
     const float wox = (float(w) - wvw) * 0.5f, woy = (float(h) - wvh) * 0.5f;
     // The picture inside the scene target: all of it at a fixed resolution, as in the window at window size.
     const bool fixedRes = sceneScale > 0;
-    const float vw = fixedRes ? float(sceneW) : wvw;
-    const float vh = fixedRes ? std::min(float(sceneH), std::round(float(sceneW) / aspect)) : wvh;
-    const float ox = fixedRes ? 0.0f : wox, oy = fixedRes ? std::floor((float(sceneH) - vh) * 0.5f) : woy;
+    auto pictureIn = [&](uint32_t tw, uint32_t th) -> std::array<float, 4> {
+      if (!fixedRes) return {wox, woy, wvw, wvh};
+      const float ph = std::min(float(th), std::round(float(tw) / aspect));
+      return {0.0f, std::floor((float(th) - ph) * 0.5f), float(tw), ph};
+    };
+    auto [ox, oy, vw, vh] = pictureIn(sceneW, sceneH);
     // Viewport of the title (1280x720) -> rectangle of the picture inside the scene target.
     auto sceneViewport = [&](const Batch& b) {
       const float sx = vw / 1280.0f, sy = vh / 720.0f;
@@ -1899,12 +2010,12 @@ struct Renderer final {
         aoView.y = p.y;
         aoView.w = p.width;
         aoView.h = p.height;
-        const float strength = float(g_aoStrength) / 100.0f;
         if (aoMode == kAoBaked)
           anyAo = baked.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoWorldView,
-                            {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}}, strength);
+                            {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}}, 1.0f);
         else
-          anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoView, aoMode, strength);
+          anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), g_aoCharacters ? sceneColorFb.get() : sceneFbRO.get(), sceneW,
+                         sceneH, aoView, aoMode, float(g_aoStrength) / 100.0f, g_aoCharacters);
         if (!aoLogged && aoMode != kAoBaked) {
           aoLogged = true;
           if (FILE* f = DebugLog())
@@ -1978,21 +2089,20 @@ struct Renderer final {
           bound = nullptr;
           boundPipe = nullptr;
         }
-        if (b.kind == 3 && capture && !hudFrom) {
-          afterAa = true;
-          if (g_aaOn) SmaaIntoScene();
-          hudFrom = bi + 1;
-          fg.Capture(list.get(), scene.get(), sceneW, sceneH);
-          bindTarget();
-          list->setViewports(RenderViewport(ox, oy, vw, vh));
-          bindScene();
-          bound = nullptr;
-          boundPipe = nullptr;
-          continue;
-        }
         if (b.kind == 3) {
           afterAa = true;
-          if (g_aaOn && SmaaIntoScene()) {
+          bool changed = g_aaOn && !onHudTargets && SmaaIntoScene();
+          if (const auto to = pictureIn(hudTargets.w, hudTargets.h); ToHudTargets({ox, oy, vw, vh}, to)) {
+            ox = to[0], oy = to[1], vw = to[2], vh = to[3];
+            changed = sceneDirty = true;
+          }
+          if (capture && !hudFrom) {
+            hudFrom = bi + 1;
+            fg.Capture(list.get(), scene.get(), sceneW, sceneH);
+            changed = true;
+          }
+          if (changed) {
+            bindTarget();
             list->setViewports(RenderViewport(ox, oy, vw, vh));
             bindScene();
             bound = nullptr;
@@ -2010,7 +2120,7 @@ struct Renderer final {
           continue;
         }
         if (b.kind == 2) {
-          if (anyShadow && g_shadowsOn && applyPipe) {
+          if (anyShadow && g_shadowsOn && applyPipe && !onHudTargets) {
             ApplyShadows(b, fr, ox, oy, vw, vh);
             anyApply = true;
           }
@@ -2530,6 +2640,7 @@ void SetHostOption(std::string_view name, int v) {
   else if (name == "plume_shadows") g_shadowsOn = v != 0;
   else if (name == "plume_ao") g_ao = std::clamp(v, 0, kAoBaked);
   else if (name == "plume_ao_strength") g_aoStrength = std::clamp(v, 0, 200);
+  else if (name == "plume_ao_characters") g_aoCharacters = v != 0;
   else if (name == "plume_gamma") g_gammaOn = v != 0;
   else if (name == "plume_vsync") g_vsync = v != 0;
   else if (name == "plume_frame_generation") g_frameGen = v != 0;
@@ -2539,6 +2650,9 @@ void SetHostOption(std::string_view name, int v) {
     g_sceneChanged = true;
   } else if (name == "plume_resolution_auto") {
     g_resAuto = v != 0;
+    g_sceneChanged = true;
+  } else if (name == "plume_resolution_percent") {
+    g_resPercent = std::clamp(v, 50, 200);
     g_sceneChanged = true;
   } else if (name == "plume_resolution_1080") {
     g_res15 = v != 0;

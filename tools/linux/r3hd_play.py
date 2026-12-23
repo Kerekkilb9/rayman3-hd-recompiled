@@ -39,7 +39,7 @@ XEX_SHA256 = "77a4df54340aebcc79eb0f0053938c03b8efd2efdd3ffee26c00fdfef3c6e8ca" 
 # play.ps1 $settingParams: launcher parameter -> registry key (the parameter names are the play.ps1 variables).
 SETTING_PARAMS = {
     "Revisit": "revisit", "Pacing": "pacing", "Display": "display", "Cursor": "cursor", "SaveClock": "save_clock",
-    "GameLanguage": "game_language", "Renderer": "renderer", "AmbientOcclusion": "ambient_occlusion", "RenderScale": "render_scale", "LayerCoords": "layer_coords",
+    "GameLanguage": "game_language", "Renderer": "renderer", "AmbientOcclusion": "ambient_occlusion", "OcclusionStrength": "occlusion_strength", "OcclusionCharacters": "occlusion_characters", "RenderScale": "render_scale", "ResolutionPercent": "resolution_percent", "LayerCoords": "layer_coords",
     "TextureOrient": "texture_orient", "RedCorrection": "red_correction", "SkyClear": "sky_clear",
     "LitUvScroll": "lit_uv_scroll", "PowerSwirl": "power_swirl", "BeamColor": "beam_color", "LockonColor": "lockon_far_color", "CrownCutout": "crown_cutout", "SeamlessLoops": "seamless_loops", "VSync": "display_vsync", "FrameGen": "frame_gen", "FrameRateLimit": "frame_rate_limit", "WindowSize": "window_size", "ComboClose": "combo_close",
     "Diagnostics": "diagnostics", "GameplaySubtitles": "gameplay_subtitles", "SubtitleBackground": "subtitle_background", "HudToggle": "hud_toggle", "DiscordPresence": "discord_presence",
@@ -54,7 +54,9 @@ SETTING_PARAMS = {
 # D-220: R3HD_DISPLAY_VSYNC is read by the Windows D3D12 presenter only. On Linux the preference is applied by
 # VSYNC_ON_ARGS below instead (G6-P59, D-310); the variable stays mapped so session records match play.ps1.
 ENV_FROM_PARAM = {
-    "R3HD_NATIVE_AO": "AmbientOcclusion", "R3HD_NATIVE_SCALE": "RenderScale",
+    "R3HD_NATIVE_AO": "AmbientOcclusion", "R3HD_NATIVE_AO_STRENGTH": "OcclusionStrength",
+    "R3HD_NATIVE_AO_CHARACTERS": "OcclusionCharacters", "R3HD_NATIVE_SCALE": "RenderScale",
+    "R3HD_NATIVE_SCALE_PERCENT": "ResolutionPercent",
     "R3HD_DISCORD": "DiscordPresence", "R3HD_DS_LIGHT": "DualSenseLight", "R3HD_DS_TRIGGER": "DualSenseTrigger",
     "R3HD_DS_TRIGGER_STRENGTH": "DualSenseTriggerStrength", "R3HD_DS_SPEAKER": "DualSenseSpeaker",
     "R3HD_DS_SPEAKER_VOLUME": "DualSenseSpeakerVolume", "R3HD_REVISIT": "Revisit", "R3HD_LAYER_COORDS": "LayerCoords",
@@ -396,6 +398,7 @@ def build_plan(a, now=None):
                      "values": resolved["values"], "warnings": resolved.get("warnings", [])},
         "render_scale": scale_record,
         "render_scale_option": v["RenderScale"],
+        "resolution_percent": v["ResolutionPercent"],
         "render": f"{render_w}x{render_h} internal (scale {scale_record}), target {target[0]}x{target[1]} ({target_source})",
         "keyboard": f"{keyboard.get('layout_name')} ({keyboard.get('state')})" if not a.no_keyboard else "none",
         "controller": f"{controller.get('state')}{': ' + controller['env'] if controller.get('env') else ''}",
@@ -711,6 +714,7 @@ def finalize_session(plan, exit_code, ended=None):
         "license_mode": "trial" if plan.get("env", {}).get("R3HD_TRIAL") else "full",
         "render_scale": scale_record,
         "render_scale_option": values.get("render_scale"),
+        "resolution_percent": values.get("resolution_percent"),
         **{k: values[k] for k in ("display", "pacing", "display_vsync", "frame_rate_limit", "frame_gen",
                                   "diagnostics", "game_language", "controller_prompts",
                                   "controller_camera_sensitivity", "controller_left_deadzone",

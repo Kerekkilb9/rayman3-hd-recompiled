@@ -141,15 +141,22 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
 - `ApplyPresentation`: a new choice of V-Sync, *Frame Rate Limit* or *Frame Generation*. The runtime has no presenter that
   could take it, so this function moves the epoch that the title's frame pacing and the vblank thread follow.
 - The three HD+ corrections that this renderer draws itself read the live table between two frames (`FixesOnPresent`).
+- **Resolution Scale** (`resolution_percent`, 50 to 200 %) multiplies the size that *Rendering resolution* gives, in both
+  directions: above 100 % the scene is supersampled, below it is cheaper to draw. Only the scene is scaled. At the place of the
+  title's MLAA it is finished and the HUD follows, so there `ToHudTargets` scales it with its depth into a second set of
+  targets in the unscaled size (`r3_scale_scene.hlsl`: the average of all covered pixels above 100 %, bilinear below), and
+  the HUD is drawn on top. Movies and loading screens are drawn there from the start. At 100 % the second set does not
+  exist. The emulated renderer scales whole EDRAM tiles and cannot do steps like this, so the row belongs to this
+  renderer.
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
 - V-Sync stays on with Frame Generation, which needs it for an even pace.
 
 ## Ambient occlusion
 
 An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**. The player chooses
-between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1-3 = real-time medium, high, ultra,
-4 = baked) and `plume_ao_strength` (percent) of the runtime are in its
-own overlay (`play.ps1 -DevOverlay`).
+between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1 and 2 = real-time medium and high,
+3 = baked), `plume_ao_strength` (percent) and `plume_ao_characters` of the runtime are in its own overlay
+(`play.ps1 -DevOverlay`).
 
 ### Real-time
 
@@ -166,6 +173,14 @@ It uses XeGTAO by Intel (`third_party/xegtao`).
   camera moved. So `R3Blur` in `r3_gtao.hlsl` replaces that denoiser: four passes of 16 pixels, weighted by the distance to
   the plane through the pixel. In a test on six captured frames, shifted by a few pixels, 30 % of the shaded pixels changed
   by more than 3 of 255 before, and 5 % now.
+- **Levels.** Medium and high. The ultra level of XeGTAO takes three times the samples of high, but after the blur players
+  saw no difference, so it is left out. A stored `ultra` becomes `off` (`lenient_stored`).
+- **Strength.** *AO Strength*: *Strong* is the result as calculated, *Normal* 55 % of its exponent. The title has its light
+  painted into the levels already, and the full strength on top of it was too much for some.
+- **Characters.** *AO on Characters*, off by default. The radius is larger than Rayman, so the effect darkened all of him
+  instead of his folds, and it takes the gaps between his hands, feet and body for creases. The title marks its characters
+  in the stencil for its own shadow pass; the occlusion is multiplied onto the scene only where that mark is missing.
+  The characters stay in the depth it is calculated from, so they still darken the floor below them.
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
 - **Cost.** High at 2560x1440 takes 1.33 ms per frame on the test PC (GPU 0.87 -> 2.20 ms, 892 -> 393 FPS without a limit,
   189 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms. With the denoiser of XeGTAO it was 0.96 ms.

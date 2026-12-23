@@ -91,14 +91,45 @@
       "group": "display",
       "category": "enhancement",
       "scope": "preference",
-      "values": ["off", "baked", "medium", "high", "ultra"],
-      "value_labels": {"off": "Off", "baked": "Baked (fastest)", "medium": "Real-time, Medium", "high": "Real-time, High", "ultra": "Real-time, Ultra"},
+      "lenient_stored": true,
+      "values": ["off", "baked", "medium", "high"],
+      "value_labels": {"off": "Off", "baked": "Baked (fastest)", "medium": "Real-time, Medium", "high": "Real-time, High"},
       "vanilla": "off",
       "hdplus": "off",
       "requires": {"renderer": "native"},
       "launcher": "AmbientOcclusion",
       "decision": "docs/development/NATIVE_RENDERER.md",
-      "why": "tools/native_renderer: baked = rays against the level geometry, kept in a grid (occlusion_bake.cpp); medium, high, ultra = XeGTAO (Intel, MIT) on the scene depth; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
+      "why": "tools/native_renderer: baked = rays against the level geometry, kept in a grid (occlusion_bake.cpp); medium, high = XeGTAO (its ultra level looked the same and is left out) (Intel, MIT) on the scene depth; the title has no ambient occlusion pass, so it is an addition and off in all presets. The emulated renderer does not read it"
+    },
+    "occlusion_strength": {
+      "label": "AO Strength",
+      "help": "Real-time ambient occlusion only. Normal keeps the shadows light, Strong makes corners and edges clearly darker. Baked has its own fixed strength.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["normal", "strong"],
+      "value_labels": {"normal": "Normal", "strong": "Strong"},
+      "vanilla": "normal",
+      "hdplus": "normal",
+      "requires": {"renderer": "native"},
+      "launcher": "OcclusionStrength",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: the exponent of the real-time result; strong = as calculated with the exponent chosen first, which players found too much. The light of the levels is painted into them already. In the game the row needs a real-time value of ambient_occlusion"
+    },
+    "occlusion_characters": {
+      "label": "AO on Characters",
+      "help": "Real-time ambient occlusion only. Off leaves Rayman, his friends and his enemies as bright as the game draws them; they still darken the floor and the walls near them. On darkens them too.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["off", "on"],
+      "value_labels": {"off": "Off", "on": "On"},
+      "vanilla": "off",
+      "hdplus": "off",
+      "requires": {"renderer": "native"},
+      "launcher": "OcclusionCharacters",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: the title marks its characters in the stencil and leaves them out of its own shadow pass; the occlusion does the same. The radius is larger than Rayman, so it darkened all of him, and his parts do not touch each other"
     },
     "render_scale": {
       "label": "Rendering resolution",
@@ -113,6 +144,16 @@
       "launcher": "RenderScale",
       "decision": "D-042, D-370, D-371",
       "why": "the same 1280x720 frame drawn at a larger internal size; 1 is the original resolution, 1.5 is native 1920x1080 on Windows D3D12"
+    },
+    "resolution_percent": {
+      "label": "Resolution Scale",
+      "help": "Draws the 3D picture at this percentage of the Rendering resolution and fits it to the screen. Above 100% it is sharper with calmer edges (supersampling) and needs much more of the graphics card: 200% is four times the pixels. Below 100% it is faster and softer. The HUD keeps the Rendering resolution. Works only with the Native renderer.",
+      "group": "display", "category": "enhancement", "scope": "preference",
+      "range": {"min": 50, "max": 200, "unit": "percent"},
+      "vanilla": "100", "hdplus": "100",
+      "requires": {"renderer": "native"},
+      "launcher": "ResolutionPercent", "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: the size of its scene target in percent of render_scale. The emulated renderer scales whole EDRAM tiles and has only the fixed steps of render_scale"
     },
     "display_vsync": {
       "label": "V-Sync",

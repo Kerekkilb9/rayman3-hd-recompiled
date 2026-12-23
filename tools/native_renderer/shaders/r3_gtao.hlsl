@@ -1,7 +1,7 @@
 // Ambient occlusion of the scene: XeGTAO (Intel, MIT, third_party/xegtao) on the scene depth. The title has no G-buffer,
 // so the normals are made from the depth as well. Passes (ambient_occlusion.h):
 //   DepthCS                               scene depth (t0) -> view depth with 5 levels (u2-u6)
-//   MainMediumCS, MainHighCS, MainUltraCS view depth (t0) -> occlusion (u2), edges (u3)
+//   MainMediumCS, MainHighCS view depth (t0) -> occlusion (u2), edges (u3)
 //   Blur0CS - Blur3CS                     occlusion (t0), view depth (t1) -> occlusion (u2)
 //   ApplyVS/ApplyPS                       occlusion (t0), view depth (t1) -> factor (blended: scene * factor)
 // They cover the whole scene target. The bars around the picture have depth 1 and the last pass leaves them out.
@@ -61,9 +61,6 @@ void MainMediumCS(uint2 p : SV_DispatchThreadID) { R3Main(p, 2, 2); }
 
 [numthreads(8, 8, 1)]
 void MainHighCS(uint2 p : SV_DispatchThreadID) { R3Main(p, 3, 3); }
-
-[numthreads(8, 8, 1)]
-void MainUltraCS(uint2 p : SV_DispatchThreadID) { R3Main(p, 9, 3); }
 
 // Our own blur instead of XeGTAO_Denoise, which leaves the rest of the noise to temporal anti-aliasing. 16 pixels per pass:
 // four blocks of 2x2, `spacing` pixels apart, the first one at p + first. A pixel counts by how close it lies to the plane
