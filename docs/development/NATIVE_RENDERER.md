@@ -245,6 +245,7 @@ and its steps. Pass on both files that it writes: the package and the LGPL sourc
 |---|---|
 | `build.py` | first build, or after an update of the repository |
 | `build.py quick` | after a change in `tools/native_renderer` or `tools/m2_host` |
+| `build.py quick avx2` | to try a change: compiles only the program for AVX2 processors |
 | `build.py sdk` | after a change in `tools/native_renderer/sdk` or `sdk_patch.py` |
 
 To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps1`.

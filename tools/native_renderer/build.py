@@ -11,6 +11,8 @@ The steps are read from tools/build_milestone8.bat, so there is one build descri
 
     python tools/native_renderer/build.py            everything (hours at first, because of the SDK and the game code)
     python tools/native_renderer/build.py quick      only r3hd.exe, after a change in tools/native_renderer or m2_host
+    python tools/native_renderer/build.py quick avx2 only the program for AVX2 processors (or avx512), to try a change.
+                                                     The normal one stays as it was, so build "quick" at the end.
     python tools/native_renderer/build.py sdk        SDK and r3hd.exe, after a change in tools/native_renderer/sdk
 
 Environment: R3HD_GAME_DIR (extracted game, required), R3HD_VCVARS, R3HD_LLVM_BIN, R3HD_JOBS as in docs/BUILDING.md;
@@ -117,7 +119,7 @@ def cpu_steps(bat: list, names: list) -> list:
     return lines
 
 
-def steps(mode: str, names: list) -> list:
+def steps(mode: str, names: list, only: bool = False) -> list:
     bat = (TOOLS / "build_milestone8.bat").read_text(encoding="utf-8").splitlines()
     first_patch = next(i for i, l in enumerate(bat) if l.startswith("python tools\\"))
     sdk = next(i for i, l in enumerate(bat) if l.startswith("set \"R3HD_PATHMAP="))
@@ -131,7 +133,7 @@ def steps(mode: str, names: list) -> list:
         # fetch.py first: an update of the repository can bring a new patch for a dependency
         own = [f"python tools\\native_renderer\\{step}.py || exit /b 1" for step in ("fetch", "prepare")]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
-        return head + copy + own + bat[game:game + 2] + cpu_steps(bat, names)
+        return head + copy + own + ([] if only else bat[game:game + 2]) + cpu_steps(bat, names)
     patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
     if mode == "sdk":
         return head + patches + bat[sdk:prepare] + bat[game:game + 2] + dlls + cpu_steps(bat, names)
@@ -155,14 +157,15 @@ def main():
     if args == ["--copy-host"]:
         return copy_host()
     mode = args[0] if args else "all"
-    if mode not in ("all", "quick", "sdk") or len(args) > 1:
+    only = args[1:] if mode == "quick" else []
+    if mode not in ("all", "quick", "sdk") or len(args) > 1 + len(only) or len(only) > 1 or set(only) - set(CPU_BUILDS):
         raise SystemExit(__doc__)
     if os.name != "nt" or sys.version_info < (3, 11):
         fail("needs Windows and Python 3.11 or later")
     env = os.environ
     if not (Path(env.get("R3HD_GAME_DIR", "")) / "Default.xex").is_file() or not env.get("R3HD_GAME_DIR"):
         fail("set R3HD_GAME_DIR to the extracted game (the folder with Default.xex and psm)")
-    wanted = env.get("R3HD_CPU_BUILDS", ",".join(CPU_BUILDS)).replace(",", " ").split()
+    wanted = only or env.get("R3HD_CPU_BUILDS", ",".join(CPU_BUILDS)).replace(",", " ").split()
     if set(wanted) - {"none", *CPU_BUILDS}:
         fail(f"R3HD_CPU_BUILDS: none, {' or '.join(CPU_BUILDS)}")
     vcvars = env.get("R3HD_VCVARS") or next((str(p) for p in VCVARS if p.is_file()), "")
@@ -184,7 +187,7 @@ def main():
 
     python = f'"{sys.executable}" '
     lines = []
-    for line in steps(mode, [name for name in CPU_BUILDS if name in wanted]):
+    for line in steps(mode, [name for name in CPU_BUILDS if name in wanted], bool(only)):
         line = re.sub(r'^((?:if "%R3HD_NATIVE_RENDERER%"=="1" )?)python ', lambda m: m[1] + python, line)
         for name in REPLACED:
             line = line.replace(f"tools\\{name}", f"tools\\native_renderer\\build.py --replacement {name}")
@@ -195,7 +198,9 @@ def main():
                       encoding="utf-8", newline="")
     if subprocess.run(["cmd", "/d", "/c", str(script)], cwd=ROOT).returncode:
         fail("see the messages above")
-    print(f"NATIVE_RENDERER_BUILD OK {OUT / 'r3hd.exe'}")
+    print(f"NATIVE_RENDERER_BUILD OK {OUT.joinpath(*only) / 'r3hd.exe'}")
+    if only:
+        print(f"Only the program for {only[0]} is new. R3HD_CPU=standard still starts the older one.")
 
 
 if __name__ == "__main__":
