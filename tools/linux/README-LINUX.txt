@@ -1,7 +1,7 @@
-Rayman 3 HD Recompiled 1.7.1 - Linux portable edition (Experimental)
+Rayman 3 HD Recompiled 1.8.0 - Linux portable edition (Experimental)
 ====================================================================
 
-This is the native Linux port of Rayman 3 HD Recompiled 1.7.1 (Experimental).
+This is the native Linux port of Rayman 3 HD Recompiled 1.8.0 (Experimental).
 No game files are included. Use your own legally obtained Xbox 360
 Rayman 3 HD package (title ID 5841123F), without a title update.
 
@@ -64,7 +64,9 @@ Features and platform parity
 - Optional Native renderer (Settings, Display, Renderer; experimental, off by
   default) in packages that contain it: draws the game directly through Vulkan
   instead of emulating the Xbox 360 GPU, with optional ambient occlusion. See below.
-- F4 opens PC Settings in game. Normal Play suppresses SDK development overlays.
+- Seamless music and sound loops (on in Vanilla and HD+; Custom can turn them off).
+- PC Settings in Help & Options, or F4, changes most settings while the
+  game runs. Normal Play suppresses SDK development overlays.
 
 Known Windows-only features (not silently faked on Linux):
 - Discord presence, the Windows save-history keeper, the 3D Level Viewer, and

@@ -13,6 +13,7 @@
 #include <rex/cvar.h>
 #include <rex/g6p210_aspect.h>
 #include <rex/logging.h>
+#include <rex/r3hd_live.h>
 #include <rex/runtime.h>
 #include <rex/system/gpu_plugin.h>
 #include <rex/ui/imgui_drawer.h>
@@ -104,12 +105,6 @@ void ApplyRenderScale(const std::string& value) {
 void ApplyAmbientOcclusion(const std::string& value) {
   const auto it = std::find(std::begin(kAoLevels), std::end(kAoLevels), value);
   ApplySetting("plume_ao", it == std::end(kAoLevels) ? 0 : int(it - std::begin(kAoLevels)));
-}
-
-// With "Frame Generation" play.ps1 chooses V-Sync, because even pacing needs it.
-bool FrameGeneration() {
-  const char* v = std::getenv("R3HD_EXP_FRAMEGEN");
-  return v && *v;
 }
 
 struct RecTexture final : rex::ui::ImmediateTexture {
@@ -255,6 +250,7 @@ void Configure(rex::RuntimeConfig& config) {
     ApplySetting("plume_vsync", std::strcmp(v, "off") != 0);
   }
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) ApplyRenderScale(v);
+  else g_renderScale = std::to_string(REXCVAR_GET(plume_resolution_scale));
   if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
   g_plumeOn = true;
   REXLOG_WARN("R3PLUME renderer=plume (native, no GPU emulation)");
@@ -296,15 +292,25 @@ std::map<std::string, std::string> LiveSettings() {
   if (!g_plumeOn) return {};
   std::map<std::string, std::string> out;
   out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 4)];
-  out["render_scale"] = g_renderScale.empty() ? std::to_string(REXCVAR_GET(plume_resolution_scale)) : g_renderScale;
-  if (!FrameGeneration()) out["display_vsync"] = REXCVAR_GET(plume_vsync) ? "on" : "off";
+  out["render_scale"] = g_renderScale;
   return out;
 }
 
 void SetLiveSetting(const std::string& key, const std::string& value) {
   if (key == "ambient_occlusion") ApplyAmbientOcclusion(value);
   else if (key == "render_scale") ApplyRenderScale(value);
-  else if (key == "display_vsync") ApplySetting("plume_vsync", value == "on");
+}
+
+bool ApplyPresentation(bool vsync) {
+  if (!g_plumeOn) return false;
+  r3hd_live::NextPresentEpoch();  // the title's frame pacing and the vblank thread take the new choice at the next frame
+  const bool generate = !r3hd_live::Env("R3HD_EXP_FRAMEGEN").text().empty();
+  r3hd_live::Env("R3HD_DISPLAY_VSYNC");  // the other names of the choice; their readers belong to the emulated renderer
+  r3hd_live::Env("R3HD_EXP_FRAMEGEN_OUTPUT_FPS");
+  r3plume::SetHostOption("plume_frame_generation", generate);
+  ApplySetting("plume_vsync", vsync || generate);
+  REXLOG_INFO("R3PLUME presentation vsync={} frame_generation={}", vsync || generate, generate);
+  return true;
 }
 
 std::filesystem::path GameFolder() {

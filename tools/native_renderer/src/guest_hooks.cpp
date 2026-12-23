@@ -27,6 +27,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <rex/r3hd_live.h>
+
 #include "app_bridge.h"
 #include "guest_access.h"
 #include "level_geometry.h"
@@ -861,15 +863,22 @@ void PushShadowApply(const unsigned char* d, PendingDraw& pd) {
 
 // --- HD+ corrections -------------------------------------------------------------------------------------
 // Three HD+ corrections live in the emulated GPU, so the native renderer needs its own version of them. They use the
-// same variables (play.ps1 sets them from the preset); without a variable the picture is that of the title. All other
-// corrections work in the title's code or at file reads and need nothing here.
-bool FixOn(const char* name, const char* on) {
-  const char* v = std::getenv(name);
-  return v && !std::strcmp(v, on);
+// same variables (play.ps1 sets them from the preset) and the live table above them (PC Settings, rex/r3hd_live.h);
+// without a value the picture is that of the title. All other corrections work in the title's code or at file reads and
+// need nothing here.
+bool FixOn(const char* name, const char* on) { return r3hd_live::Env(name).text() == on; }
+bool g_fixRed = false;     // no full-screen red correction
+bool g_fixLitUv = false;   // texture scroll of the charge trail
+bool g_fixLayers = false;  // own coordinates for the second layer (haze, clouds)
+void FixesOnPresent() {  // the title's thread, between two frames
+  static uint32_t seen = 0;
+  const uint32_t generation = r3hd_live::Generation();
+  if (generation == seen) return;
+  seen = generation;
+  g_fixRed = FixOn("R3HD_RED_CORRECTION", "bypass");
+  g_fixLitUv = FixOn("R3HD_LIT_UV_SCROLL", "applied");
+  g_fixLayers = FixOn("R3HD_LAYER_COORDS", "separate");
 }
-const bool g_fixRed = FixOn("R3HD_RED_CORRECTION", "bypass");  // no full-screen red correction
-const bool g_fixLitUv = FixOn("R3HD_LIT_UV_SCROLL", "applied");  // texture scroll of the charge trail
-const bool g_fixLayers = FixOn("R3HD_LAYER_COORDS", "separate");  // own coordinates for the second layer (haze, clouds)
 constexpr int kFixLitUv = 4, kFixLayers = 8;  // bits in r3Misc.y (FIXES in port_game_shaders.py)
 
 int ShaderFixes(int vs, int ps) {
@@ -1808,6 +1817,7 @@ void HookPresent(PPCContext&) {
   LivePresent();
   g_frameFence.store(0, std::memory_order_release);  // everything of this frame has been copied
   ++g_memoFrame;
+  FixesOnPresent();
   r3host::NextFrame();
 }
 void HookDrawIndexed(PPCContext& ctx) {

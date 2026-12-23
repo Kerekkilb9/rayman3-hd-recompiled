@@ -39,6 +39,7 @@ SDK = ROOT / "external/rexglue-sdk"
 WORK = ROOT / "private/work/linux"
 XENIA = "https://github.com/xenia-canary/xenia-canary.git", "0b2ffa314"  # the pin of tools/g6p89_shader_build.py
 sys.path.insert(0, str(ROOT / "tools/linux"))
+import sdk_state  # noqa: E402
 import r3hd_linux_build as linux  # noqa: E402  (patch order and build of the SDK)
 
 
@@ -102,13 +103,17 @@ def sdk(jobs):
     python(HERE / "fetch.py")
     vulkan_patch_inputs(jobs)
     mark = WORK / "sdk-patched"
+    steps = linux.patch_chain()
+    if mark.exists() and not sdk_state.current(mark, steps):
+        sdk_state.reset()
+        mark.unlink()
     if not mark.exists():
         # Some patches skip a file that has been changed before, so the chain starts from a clean checkout only.
         if linux.git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"):
             fail(f"{SDK} has been changed; move it away and run this again")
-        for step in linux.patch_chain():
+        for step in steps:
             python(ROOT / "tools" / step)
-        mark.write_text("the patch chain has been applied to external/rexglue-sdk\n")
+        sdk_state.record(mark, steps)
     python(HERE / "sdk_patch.py")
     # The SDK writes the build time into a header of the game: without a fixed time every run would compile everything.
     os.environ["SOURCE_DATE_EPOCH"] = linux.git("log", "-1", "--format=%ct").strip()
@@ -154,11 +159,11 @@ def game(project: Path, jobs) -> dict:
             f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_PREFIX_PATH={prefix}", f"-DR3HD_TREE={tree}",
             "-DR3HD_NATIVE_RENDERER=ON")
         run("cmake", "--build", build, "--target", "r3hd", "-j", jobs)
-    # gamesync touches SDK headers that have changed, which makes the programs before it out of date again. The second
-    # round compiles the few files concerned; it does nothing when no header has changed.
-    for _ in range(2):
-        for build in builds.values():
-            python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
+        # gamesync writes the stamp that the package tool asks for. With an older stamp it would give the changed inputs
+        # new dates, and because the builds share them, each would make the others compile everything again. Every file
+        # that has changed has a new date already (update() and the SDK's install), so Ninja needs no help.
+        (build / linux.HOST_STAMP).unlink(missing_ok=True)
+        python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
     return builds
 
 

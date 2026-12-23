@@ -97,6 +97,135 @@ static std::vector<uint8_t> GuestReadAll(const fs::path& file, const fs::path& p
   return all;
 }
 
+static void SetVar(const char* name, const char* value) {
+#ifdef _WIN32
+  _putenv_s(name, value ? value : "");
+#else
+  if (value) setenv(name, value, 1);
+  else unsetenv(name);
+#endif
+}
+
+// G6-P227 (E-726, experimental): a whole movie served from a verified replacement, only with R3HD_DEV_MOVIES=1.
+static void MovieTests(const fs::path& dir) {
+  fs::create_directories(dir / "Videos");
+  const fs::path game = dir / "Videos" / "ubi.bik", other = dir / "Videos" / "notes.bik", plan = dir / "movie_plan.txt";
+  const fs::path big = dir / "big.bik", small = dir / "small.bik";
+  auto own = Pattern(5000, 21), larger = Pattern(9000, 22), smaller = Pattern(3000, 23);
+  own[0] = larger[0] = smaller[0] = 'B', own[1] = larger[1] = smaller[1] = 'I', own[2] = larger[2] = smaller[2] = 'K';
+  own[3] = 'i', larger[3] = 'i', smaller[3] = 'f';
+  Write(game, own);
+  Write(other, own);
+  Write(big, larger);
+  Write(small, smaller);
+  auto H = [](const std::vector<uint8_t>& v) { return Hex(m33mods::Fnv1a(v.data(), v.size())); };
+  auto plan_for = [&](const fs::path& file, const std::string& movie) {
+    return "R3HD_MOD_PLAN 1\nmod movie.t 1\nfile 5000 " + U8(file) + "\n" + movie + "end 1 0\n";
+  };
+  const std::string good_big = plan_for(game, "movie 0 9000 " + H(larger) + " movie.t " + U8(big) + "\n");
+  const std::string good_small = plan_for(game, "movie 0 3000 " + H(smaller) + " movie.t " + U8(small) + "\n");
+  auto refused_with = [&](const std::string& reason) {
+    for (const auto& l : g_log)
+      if (l.rfind("M33 mods state=refused reason=" + reason, 0) == 0) return true;
+    return false;
+  };
+  auto own_view = [&] {
+    bool guards = false;
+    return GuestReadAll(game, plan, 777, &guards) == own && guards && m33mods::GuestSize(game, 5000, Collect, &plan) == 5000;
+  };
+  // Without the variable the record is unknown: the whole plan is refused.
+  SetVar("R3HD_DEV_MOVIES", nullptr);
+  WriteText(plan, good_big);
+  m33mods::ResetForTest();
+  g_log.clear();
+  Check(m33mods::GuestSize(game, 5000, Collect, &plan) == 5000 && refused_with("unknown_record") && own_view(),
+        "movie: without R3HD_DEV_MOVIES=1 the plan is refused and the movie is the game's own");
+  SetVar("R3HD_DEV_MOVIES", "1");
+  for (const auto* text : {&good_big, &good_small}) {
+    const auto& want = text == &good_big ? larger : smaller;
+    WriteText(plan, *text);
+    m33mods::ResetForTest();
+    g_log.clear();
+    Check(m33mods::GuestSize(game, 5000, Collect, &plan) == want.size(), "movie: the guest is told the replacement's size");
+    for (size_t step : {size_t(1), size_t(4096), size_t(65536)}) {
+      bool guards = false;
+      Check(GuestReadAll(game, plan, step, &guards) == want && guards,
+            "movie: sequential reads give the replacement, byte for byte, then the end, never past the buffer");
+    }
+    std::vector<uint8_t> b(64);
+    size_t n = 0;
+    Check(!SyncRead(game, plan, want.size(), b.data(), 64, &n) && n == 0, "movie: a read at its end is the end of file");
+    Check(SyncRead(game, plan, want.size() - 10, b.data(), 64, &n) && n == 10 &&
+              std::equal(b.begin(), b.begin() + 10, want.end() - 10),
+          "movie: a read across its end stops there");
+    bool other_own = false;
+    Check(GuestReadAll(other, plan, 4096, &other_own) == own && other_own &&
+              m33mods::GuestSize(other, 5000, Collect, &plan) == 5000,
+          "movie: any other file keeps its size and bytes");
+    bool size_line = false, read_line = false;
+    for (const auto& l : g_log) {
+      size_line |= l == "R3HD movie size file=ubi.bik game_size=5000 served_size=" + std::to_string(want.size());
+      read_line |= l.rfind("R3HD movie read file=ubi.bik offset=0 ", 0) == 0;
+    }
+    Check(size_line && read_line, "movie: the served size and the first read are logged");
+  }
+  // A replacement that changes after the check is never served.
+  {
+    WriteText(plan, good_big);
+    m33mods::ResetForTest();
+    g_log.clear();
+    Check(m33mods::GuestSize(game, 5000, Collect, &plan) == 9000, "movie: verified before the change");
+    Write(big, Pattern(8000, 24));
+    std::vector<uint8_t> b(64);
+    size_t n = 7;
+    bool logged = false;
+    const bool served = SyncRead(game, plan, 0, b.data(), 64, &n);
+    for (const auto& l : g_log) logged |= l == "R3HD movie refused file=ubi.bik reason=changed";
+    Check(!served && n == 0 && logged, "movie: a replacement whose size changed is refused, read fails, logged");
+    Write(big, larger);
+  }
+  struct Bad {
+    const char* what;
+    std::string text;
+    const char* reason;
+  };
+  auto replace = [](std::string s, const std::string& from, const std::string& to) {
+    const size_t at = s.find(from);
+    if (at != std::string::npos) s.replace(at, from.size(), to);
+    return s;
+  };
+  auto bad_head = larger;
+  bad_head[3] = 'b';
+  const fs::path wrong = dir / "wrong.bik";
+  Write(wrong, bad_head);
+  const std::vector<Bad> bad = {
+      {"a file that is not a movie", plan_for(other, "movie 0 9000 " + H(larger) + " movie.t " + U8(big) + "\n"),
+       "movie_not_allowed"},
+      {"wrong hash", replace(good_big, H(larger), Hex(m33mods::Fnv1a(larger.data(), larger.size()) ^ 1)), "movie_hash"},
+      {"wrong size", replace(good_big, "movie 0 9000", "movie 0 8999"), "movie_size"},
+      {"not Bink 1", replace(replace(good_big, U8(big), U8(wrong)), H(larger), H(bad_head)), "movie_format"},
+      {"relative path", replace(good_big, U8(big), "big.bik"), "movie_size"},
+      {"unknown mod", replace(good_big, " movie.t " + U8(big), " other.t " + U8(big)), "movie_mod"},
+      {"file index", replace(good_big, "movie 0 ", "movie 1 "), "movie_file"},
+      {"twice", replace(good_big, "end 1 0", "movie 0 3000 " + H(smaller) + " movie.t " + U8(small) + "\nend 1 0"),
+       "movie_order"},
+      {"syntax", replace(good_big, "movie 0 9000", "movie 0 x"), "bad_movie"},
+      {"too small", replace(replace(good_big, "movie 0 9000", "movie 0 10"), H(larger), H(Pattern(10, 1))),
+       "movie_bounds"},
+  };
+  for (const auto& b : bad) {
+    WriteText(plan, b.text);
+    m33mods::ResetForTest();
+    g_log.clear();
+    const bool size_own = m33mods::GuestSize(game, 5000, Collect, &plan) == 5000;
+    const bool ok = size_own && refused_with(b.reason) && own_view();
+    if (!ok) std::printf("  movie case: %s (%s)\n", b.what, g_log.empty() ? "" : g_log.back().c_str());
+    Check(ok, "movie: a damaged record is refused as a whole; size and bytes stay the game's own");
+  }
+  SetVar("R3HD_DEV_MOVIES", nullptr);
+  m33mods::ResetForTest();
+}
+
 static void GrowTests(const fs::path& dir) {
   const fs::path sub = dir / "VS.sub", btf = dir / "GAME2.BTF", tail_blob = dir / "tail.bin", in_blob = dir / "in.bin",
                  plan = dir / "grow_plan.txt";
@@ -214,69 +343,6 @@ static void GrowTests(const fs::path& dir) {
     size_t n = 5;
     Check(!m33mods::ExtendRead(sub, 1000, b.data(), 32, false, &n) && n == 5 && m33mods::GuestSize(sub, 1000) == 1000,
           "grow: without a plan the read result and the size are the host's");
-  }
-}
-
-// Movies: the plan's file is opened in place of the game's own; anything that does not fit refuses the whole plan.
-static void MovieTests(const fs::path& dir) {
-  const fs::path game = dir / "Menu10.BIK", other = dir / "intro.bik", file = dir / "mod menu10.bik", plan = dir / "movies.txt";
-  auto bytes = Pattern(200000, 21);
-  std::memcpy(bytes.data(), "BIKi", 4);
-  Write(game, Pattern(1000, 20));
-  Write(other, Pattern(500, 22));
-  Write(file, bytes);
-  const std::string hash = Hex(m33mods::Fnv1a(bytes.data(), 65536));
-  const std::string good = "R3HD_MOD_PLAN 1\nmod test.m 1.0\nmovie 1000 " + U8(game) + "\nmovie-file 0 200000 " + hash +
-                           " test.m " + U8(file) + "\nend 0 0\n";
-  auto run = [&](const std::string& text, const fs::path& asked, fs::path* got, size_t* size) {
-    WriteText(plan, text);
-    m33mods::ResetForTest();
-    g_log.clear();
-    *got = asked;
-    *size = 7;
-    return m33mods::MovieFile(asked, got, size, &Collect, &plan);
-  };
-  fs::path got;
-  size_t size = 0;
-  Check(run(good, game, &got, &size) && got == file && size == 200000, "movie: the mod's file and size");
-  bool line = false;
-  for (const auto& l : g_log) line |= l == "M33 mods movie file=Menu10.BIK mod=test.m size=200000 state=replaced";
-  Check(line, "movie: one log line");
-  Check(m33mods::MovieFile(dir / "menu10.bik", &got, &size, &Collect, &plan) == fs::exists(dir / "menu10.bik"),
-        "movie: letter case follows the file system");
-  Check(!run(good, other, &got, &size) && got == other && size == 7, "movie: another movie is unchanged");
-  WriteText(plan, good);
-  m33mods::ResetForTest();
-  g_log.clear();
-  m33mods::MovieFile(other, &got, &size, &Collect, &plan);  // loads the plan
-  Write(file, Pattern(100, 23));
-  got = game;
-  Check(!m33mods::MovieFile(game, &got, &size, &Collect, &plan) && got == game, "movie: a file changed later is not used");
-  Write(file, bytes);
-  auto swap = [&](const std::string& a, const std::string& b) {
-    std::string t = good;
-    t.replace(t.find(a), a.size(), b);
-    return t;
-  };
-  Write(dir / "x.txt", bytes);
-  auto wrong = bytes;
-  wrong[3] = 'b';
-  Write(dir / "old.bik", wrong);
-  struct Case { std::string text; const char* reason; };
-  for (const Case& c : {Case{swap("movie 1000", "movie 1001"), "movie_size"}, Case{swap("200000", "200001"), "movie_file_size"},
-                        Case{swap(hash, Hex(1)), "movie_file_hash"}, Case{swap(hash + " test.m", hash + " test.z"), "movie_mod"},
-                        Case{swap("movie-file 0", "movie-file 1"), "bad_movie_file"},
-                        Case{swap(U8(file), U8(dir / "x.txt")), "movie_file_missing"},
-                        Case{swap(U8(file), U8(dir / "none.bik")), "movie_file_missing"},
-                        Case{swap(U8(game), U8(dir / "x.txt")), "movie_missing"},
-                        Case{swap(hash + " test.m " + U8(file), Hex(m33mods::Fnv1a(wrong.data(), 65536)) + " test.m " +
-                                  U8(dir / "old.bik")), "movie_file_kind"},
-                        Case{good.substr(0, good.find("movie-file")) + "end 0 0\n", "movie_incomplete"}}) {
-    const bool used = run(c.text, game, &got, &size);
-    bool refused = false;
-    for (const auto& l : g_log) refused |= l.rfind(std::string("M33 mods state=refused reason=") + c.reason, 0) == 0;
-    if (used || !refused) std::printf("  movie case: %s\n", c.reason);
-    Check(!used && refused && got == game, "movie: a bad record refuses the plan for its own reason");
   }
 }
 

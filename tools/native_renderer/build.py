@@ -26,12 +26,14 @@ import shutil
 import subprocess
 import sys
 
+import sdk_state
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 TOOLS = ROOT / "tools"
 OUT = ROOT / "private/work/rex/out/build/win-amd64-release"
 CPU_BUILDS = {"avx2": "x86-64-v3", "avx512": "x86-64-v4"}  # as in build_linux.py
-STAMP = ROOT / "private/native_renderer_patches.txt"  # the patch chain has run completely
+STAMP = ROOT / "private/native_renderer_patches.txt"  # the patch chain that has run completely (sdk_state.py)
 VCVARS = [Path(base) / "Microsoft Visual Studio" / year / edition / "VC/Auxiliary/Build/vcvars64.bat"
           for base in (r"C:\Program Files (x86)", r"C:\Program Files") for year in ("18", "2022")
           for edition in ("BuildTools", "Community", "Professional", "Enterprise")]
@@ -119,6 +121,12 @@ def cpu_steps(bat: list, names: list) -> list:
     return lines
 
 
+def chain(bat: list) -> list:
+    """The patch scripts of the common chain. Those of tools/native_renderer may run again at any time."""
+    end = next(i for i, l in enumerate(bat) if l.startswith('set "R3HD_PATHMAP='))
+    return [m[1] for l in bat[:end] if (m := re.match(r"python tools\\(\w+\.py)", l))]
+
+
 def steps(mode: str, names: list, only: bool = False) -> list:
     bat = (TOOLS / "build_milestone8.bat").read_text(encoding="utf-8").splitlines()
     first_patch = next(i for i, l in enumerate(bat) if l.startswith("python tools\\"))
@@ -128,14 +136,15 @@ def steps(mode: str, names: list, only: bool = False) -> list:
     dlls = [l for l in bat if l.startswith("copy /y external\\rexglue-sdk")]
     head = ['cd /d "%~dp0.."' if l.startswith("cd /d") else l for l in bat[:first_patch]]
     # patches that may run again on an SDK tree that has the whole chain already
-    native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l or "r3hd_movie_mods_patch.py" in l]
+    native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l]
     if mode == "quick":
         # fetch.py first: an update of the repository can bring a new patch for a dependency
         own = [f"python tools\\native_renderer\\{step}.py || exit /b 1"
                for step in ("fetch", "prepare", "guest_code\\drawing_code")]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
         return head + copy + own + ([] if only else bat[game:game + 2]) + cpu_steps(bat, names)
-    patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
+    patches = native if mode == "sdk" or sdk_state.current(STAMP, chain(bat)) else bat[first_patch:sdk] + [
+        "python tools\\native_renderer\\build.py --patched || exit /b 1"]
     if mode == "sdk":
         code = [l for l in bat[prepare:game] if "drawing_code.py" in l]  # a new rexglue may write other code
         return head + patches + bat[sdk:prepare] + code + bat[game:game + 2] + dlls + cpu_steps(bat, names)
@@ -158,6 +167,9 @@ def main():
         return replacement(args[1])
     if args == ["--copy-host"]:
         return copy_host()
+    bat = (TOOLS / "build_milestone8.bat").read_text(encoding="utf-8").splitlines()
+    if args == ["--patched"]:
+        return sdk_state.record(STAMP, chain(bat))
     mode = args[0] if args else "all"
     only = args[1:] if mode == "quick" else []
     if mode not in ("all", "quick", "sdk") or len(args) > 1 + len(only) or len(only) > 1 or set(only) - set(CPU_BUILDS):
@@ -175,10 +187,16 @@ def main():
         fail("vcvars64.bat not found; set R3HD_VCVARS")
     if mode != "all" and not (OUT / "build.ninja").is_file():
         fail("run a complete build first")
+    if mode != "all" and not sdk_state.current(STAMP, chain(bat)):
+        fail("the SDK patches or the headers in tools have changed; run a complete build (without a mode)")
     env.update(R3HD_VCVARS=vcvars, R3HD_NATIVE_RENDERER="1", R3HD_BUILD_MODE="user", PYTHONUTF8="1")
     env.setdefault("R3HD_JOBS", str(max(2, min(12, (os.cpu_count() or 4) - 2))))
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]  # the steps call "python"
-    if not (ROOT / "external/rexglue-sdk/out/build/win-amd64/CMakeCache.txt").is_file():
+    fresh = not (ROOT / "external/rexglue-sdk/out/build/win-amd64/CMakeCache.txt").is_file()
+    if STAMP.is_file() and not sdk_state.current(STAMP, chain(bat)):
+        sdk_state.reset()
+        STAMP.unlink()
+    if fresh:
         for step in ("fetch", "symlinks", "configure"):
             if subprocess.run([sys.executable, str(TOOLS / "r3hd_bootstrap.py"), step], cwd=ROOT).returncode:
                 fail(f"SDK: {step}")

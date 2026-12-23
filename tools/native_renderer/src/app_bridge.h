@@ -32,6 +32,9 @@ void AttachOverlays(rex::ui::ImGuiDrawer* drawer);  // OnCreateDialogs
 // their current values. Empty when the emulated GPU draws.
 std::map<std::string, std::string> LiveSettings();
 void SetLiveSetting(const std::string& key, const std::string& value);
+// A new choice of V-Sync, frame rate limit or Frame Generation is in the table of rex/r3hd_live.h: take it. Frame
+// Generation always has V-Sync here, because it needs it for an even pace. False when the emulated GPU draws.
+bool ApplyPresentation(bool vsync);
 void Shutdown();  // OnShutdown, before the window and the overlays are destroyed
 
 // --- hooks and renderer (any thread) ---

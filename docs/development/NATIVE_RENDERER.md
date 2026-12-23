@@ -129,15 +129,17 @@ offset, which `tools/m11_symbolize.py` turns into the function. `-DR3HD_FAST_GUE
 
 ## Settings that change while the game runs
 
-PC Settings (F4) applies *Rendering resolution*, *V-Sync* and *Ambient Occlusion* at once when this renderer draws, and
-saves them as before. With the emulated renderer they still wait for the next start.
+PC Settings changes nearly everything while the game runs (`tools/m2_host/r3hd_live_session.h`). With this renderer
+*Rendering resolution* and *Ambient Occlusion* are among them; only *Renderer* itself waits for the next start. The session
+does not know the renderer, it gets three functions of `src/app_bridge.cpp` as hooks:
 
-- `LiveSettings` and `SetLiveSetting` in `src/app_bridge.cpp` name these settings and hold their current values. The panel
-  (`tools/m2_host/r3hd_pc_settings.h`) gets them as two callbacks and does not know the renderer.
+- `LiveSettings` and `SetLiveSetting`: the settings this renderer changes itself, and their values. With the emulated
+  renderer nothing registers them, so they wait for the next start.
+- `ApplyPresentation`: a new choice of V-Sync, *Frame Rate Limit* or *Frame Generation*. The runtime has no presenter that
+  could take it, so this function moves the epoch that the title's frame pacing and the vblank thread follow.
+- The three HD+ corrections that this renderer draws itself read the live table between two frames (`FixesOnPresent`).
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
-- V-Sync stays fixed with Frame Generation, which needs it for an even pace.
-- *Frame Rate Limit* and *Frame Generation* choose at the start how the title's clock runs, and *Renderer* chooses the GPU
-  backend, so they apply at the next start.
+- V-Sync stays on with Frame Generation, which needs it for an even pace.
 
 ## Ambient occlusion
 
@@ -260,7 +262,7 @@ and its steps. Pass on both files that it writes: the package and the LGPL sourc
 
 | Command | When |
 |---|---|
-| `build.py` | first build, or after an update of the repository |
+| `build.py` | first build, or after an update of the repository. When the update changed the SDK patches, `external/rexglue-sdk` is put back to its pinned state and patched again (`sdk_state.py`); `quick` then stops and says so |
 | `build.py quick` | after a change in `tools/native_renderer` or `tools/m2_host` |
 | `build.py quick avx2` | to try a change: compiles only the program for AVX2 processors |
 | `build.py sdk` | after a change in `tools/native_renderer/sdk` or `sdk_patch.py` |

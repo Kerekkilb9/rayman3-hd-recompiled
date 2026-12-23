@@ -189,7 +189,8 @@ std::atomic<bool> g_softOn{true};
 // Anti-aliasing with SMAA 1x (r3_smaa.hlsl).
 std::atomic<bool> g_aaOn{true};
 std::filesystem::path g_shotPath;  // guarded by g_mu
-// Frame generation: the setting "Frame Generation" (play.ps1 sets R3HD_EXP_FRAMEGEN to 1 or hybrid).
+// Frame generation: the setting "Frame Generation" (play.ps1 sets R3HD_EXP_FRAMEGEN to 1 or hybrid; while the game runs
+// it comes through r3port::ApplyPresentation).
 bool FrameGenFromEnv() {
   const char* v = std::getenv("R3HD_EXP_FRAMEGEN");
   return v && (!std::strcmp(v, "1") || !std::strcmp(v, "hybrid"));
@@ -2531,6 +2532,7 @@ void SetHostOption(std::string_view name, int v) {
   else if (name == "plume_ao_strength") g_aoStrength = std::clamp(v, 0, 200);
   else if (name == "plume_gamma") g_gammaOn = v != 0;
   else if (name == "plume_vsync") g_vsync = v != 0;
+  else if (name == "plume_frame_generation") g_frameGen = v != 0;
   else if (name == "plume_resolution_scale") {
     g_resAuto = false;
     g_resScale = std::clamp(v, 0, 8);
