@@ -17,6 +17,8 @@ there only when
       - leaves a result in a scratch register, or reads such a result after a call,
       - changes a register that has to come back unchanged, or calls a function that does,
       - has exception handling, setjmp or a hook inside, or differs from plain generator output in any other way.
+Where the old form saves registers on the stack, the new one writes zeros (see empty_save_area).
+
 Both forms can call each other: the new one does not touch the preserved registers in the context, the old one saves and
 restores them. The registers r1 and lr stay in the context, because hooks read them.
 
@@ -388,6 +390,27 @@ def generate(root: Path, project: Path, tool: Path) -> Path:
     return generated
 
 
+SAVE_CALL = re.compile(r"^\tctx\.lr = (0x[0-9A-F]+);\n\t__save(gprlr|fpr)_(\d+)\(ctx, base\);\n", re.M)
+
+
+def empty_save_area(name: str, old: str, new: str) -> str:
+    """The new form has no reason to save registers on the stack, so rexglue leaves the calls that do it out. Without them
+    the stack keeps older values at these places, and the title reads some of its stack without having written it: the page
+    for the name then typed a letter in every frame. Zeros take the place of the registers (see the frame of the helpers:
+    r14-r31 end at r1 - 8, where lr is; f14-f31 end at r12)."""
+    for m in SAVE_CALL.finditer(old):
+        line, first = f"\tctx.lr = {m[1]};\n", int(m[3])
+        if new.count(line) != 1:
+            fail(f"{name}: the place where it saves its registers is missing")
+        size = 8 * (32 - first)
+        if m[2] == "gprlr":
+            zeros = f"\tstd::memset(base + ctx.r1.u32 - {size + 8}, 0, {size});\n\tREX_STORE_U32(ctx.r1.u32 + -8, r12.u32);\n"
+        else:
+            zeros = f"\tstd::memset(base + r12.u32 - {size}, 0, {size});\n"
+        new = new.replace(line, line + zeros)
+    return new
+
+
 def write_cmake(out: Path, names):
     update(out / "drawing_code.cmake", "# Written by tools/native_renderer/guest_code/drawing_code.py\n"
            "set(R3HD_DRAWING_FILES" + "".join(f"\n  {n}" for n in sorted(names)) + ")\n")
@@ -431,7 +454,7 @@ def main() -> int:
     chosen = drawing - why.keys()
     changed, names = 0, []
     for name, text in files.items():
-        fast = FUNC.sub(lambda m: new[m[1]] if m[1] in chosen else m[0], text)
+        fast = FUNC.sub(lambda m: empty_save_area(m[1], m[0], new[m[1]]) if m[1] in chosen else m[0], text)
         if fast != text:
             names.append(name)
             changed += update(out / name, fast)

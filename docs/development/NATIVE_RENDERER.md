@@ -119,6 +119,9 @@ other logic keep their form.
   registers: 2,693 functions that differ in their text gave identical results. Ten did not and are left out.
 - The changed copies are in `private/work/rex/generated/drawing`; `functions.txt` there lists the functions. They are translated
   game code and must not be shared.
+- The title reads some of its stack without having written it. The new form does not save registers there, so older values
+  stayed in these places, and the page for the name typed a letter in every frame. `drawing_code.py` therefore writes zeros
+  where the old form saves registers.
 - To compare, or to look for an error: `set R3HD_DRAWING_CODE=0` and build again.
 
 ### Crash reports
