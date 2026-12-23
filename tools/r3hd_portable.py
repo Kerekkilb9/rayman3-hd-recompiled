@@ -409,10 +409,14 @@ def prepare(home, source=None, *, releases=None, ask=False, log=print, preset=No
         return {"home": str(home), "data": "verified", "version": payload["version"]}
 
 
+# Linux: variables meant for the player. They choose the processor program and the renderer's performance log, never a path.
+PLAYER_VARIABLES = ("R3HD_CPU", "R3HD_NATIVE_DEBUG") if LINUX else ()
+
+
 def clear_r3hd_overrides():
     # Explicit home is insufficient: play.ps1 gives individual environment paths higher precedence.
     for key in list(os.environ):
-        if key.upper().startswith("R3HD_"):
+        if key.upper().startswith("R3HD_") and key not in PLAYER_VARIABLES:
             del os.environ[key]
 
 

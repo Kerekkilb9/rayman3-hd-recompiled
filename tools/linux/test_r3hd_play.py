@@ -4,6 +4,7 @@ Parses play.ps1 for the setting -> parameter table, the `$env:R3HD_X = $Param` p
 language ids and the test-only variable list, and compares them with the Linux launcher's tables. Then builds dry-run
 plans (no executable, no game data needed) and checks the HD+ preset switches the features on.
 """
+import os
 import re
 import sys
 import tempfile
@@ -338,6 +339,14 @@ class ModernFeaturesG6P206(unittest.TestCase):
             P.prepare_native_shaders(p)
         self.assertEqual(env["R3HD_RENDERER"], "xenos")
         self.assertIn("no DXC", p["notes"][-1])
+
+    def test_player_variables(self):
+        """The portable start drops every R3HD_ variable except those meant for the player."""
+        import r3hd_portable
+        given = {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "R3HD_USER_HOME": "/elsewhere", "OTHER": "x"}
+        with mock.patch.dict(os.environ, given, clear=True):
+            r3hd_portable.clear_r3hd_overrides()
+            self.assertEqual(dict(os.environ), {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "OTHER": "x"})
 
     def test_cpu_program(self):
         """The best program that the processor can run; R3HD_CPU chooses another one, but never an impossible one."""
