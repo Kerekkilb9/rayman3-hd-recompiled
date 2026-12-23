@@ -251,8 +251,9 @@ bool M18RevisitRedirect(PPCRegister& r1) {
   if (!M18Original() && name_ok)
     action = m18::Decide({name, world, end_of_game, backup_ok ? backup : nullptr});
   const uint32_t interrupted = M18Load(kM18IntWorld);
-  PPCContext* ctx = m2_current_context;
-  if (action == m18::Action::kReturnToCampaign && (interrupted > 9 || !ctx)) action = m18::Action::kOriginal;
+  // r1 is a member of the context of this thread; m2_current_context is not kept in a build without M2Enter.
+  auto* ctx = reinterpret_cast<PPCContext*>(reinterpret_cast<uint8_t*>(&r1) - offsetof(PPCContext, r1));
+  if (action == m18::Action::kReturnToCampaign && interrupted > 9) action = m18::Action::kOriginal;
   REXLOG_INFO("M18 revisit redirect name={} revisited_world={} end_of_game={} backup={} mode={} action={}", name, world,
               end_of_game, backup_ok ? backup : "?", M18Original() ? "original" : "fixed", m18::Name(action));
   if (action == m18::Action::kOriginal) return false;

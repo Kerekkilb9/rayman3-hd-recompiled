@@ -35,7 +35,7 @@ One PC, one scene: take it as an indication, not as a general result.
 4. **Application** (`src/app_bridge.cpp`). A null GPU backend consumes the remaining commands of the title. The overlays
    of the runtime (PC Settings, console, notifications) are recorded on the UI thread and drawn on top.
 
-The translated game code is not changed, so its pinned digest stays the same.
+The files of the translated game code are not changed, so their pinned digest stays the same.
 
 ## Shader compilation
 
@@ -91,6 +91,24 @@ python tools\native_renderer\make_shader_pack.py C:\R3HD\data\content C:\R3HD\ca
 
 Tested with Mesa's software driver (X11 and Wayland, validation layers without errors): two captured frames differ from the
 Direct3D 12 picture by 0.9 and 1.7 of 255 on average. **Not tested yet with a graphics card on Linux.**
+
+## Faster translated code
+
+`guest_code/fast_guest_code.h` removes three costs of the translated code, with both renderers:
+
+- **`M2Enter`**, a call at the start of each of the 45,858 functions. It keeps the name of the current function for crash
+  reports and took 8% (native) to 14% (emulated) of the title's thread.
+- **`__savegprlr_N` and `__restgprlr_N`**: the helpers that save and restore registers are called 24,527 times in the code.
+  They become part of the calling function.
+- **Accesses through the stack pointer** do not ask whether the address is above 0xE0000000. Only Windows needs that question,
+  and the stacks of the guest are far below.
+
+The generated files are not changed: `m2_trace.h` includes the header at the end of their precompiled header. What the
+code calculates stays the same; all 36 helpers were compared with the generated ones on random registers and memory.
+
+Without `M2Enter`, crash reports lack the function and the registers of the guest. They still have the module and the
+offset, which `tools/m11_symbolize.py` turns into the function. `-DR3HD_FAST_GUEST_CODE=OFF` brings the calls back.
+`tools/build_milestone8.bat` without the native renderer builds the code as before.
 
 ## Settings that change while the game runs
 
@@ -243,6 +261,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `fetch.py`, `plume_d3d12.patch`, `plume_vulkan.patch` | pinned dependencies in `external/` and our changes to Plume |
 | `third_party/xegtao`, `third_party/dxc` | XeGTAO, unchanged; licence of the DXC binaries in the Linux package |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
+| `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | Windows build without the private inputs |
 | `build_linux.py` | Linux build and package |

@@ -31,6 +31,13 @@ else ()
   set(PLUME_NATIVE_SURFACE_ENABLED ON)  # plume.patch: the XCB or Wayland window of the runtime
 endif ()
 
+# Faster translated code, for both renderers. OFF: the function name and the registers of the guest in crash reports.
+option(R3HD_FAST_GUEST_CODE "Leave out M2Enter, inline the register helpers of the title" ON)
+if (R3HD_FAST_GUEST_CODE)
+  target_compile_definitions(r3hd_recomp PRIVATE R3HD_FAST_GUEST_CODE=1)
+  target_include_directories(r3hd_recomp PRIVATE "${R3NR}/guest_code")
+endif ()
+
 add_subdirectory("${R3NR_EXTERNAL}/plume" plume EXCLUDE_FROM_ALL)
 include("${R3NR_EXTERNAL}/plume/examples/cmake/PlumeShaders.cmake")
 plume_shaders_init()

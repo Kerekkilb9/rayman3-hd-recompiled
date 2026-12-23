@@ -10,3 +10,6 @@ extern thread_local PPCContext* m2_current_context;
 #if !defined(_WIN32)
 #define _byteswap_ulong(x) __builtin_bswap32(x)  // Linux: the one Win32 intrinsic the M18 guest-memory helpers use
 #endif
+#ifdef R3HD_FAST_GUEST_CODE  // optional, only for the translated code (tools/native_renderer/native_renderer.cmake)
+#include "fast_guest_code.h"
+#endif
