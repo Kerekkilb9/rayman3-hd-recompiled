@@ -128,7 +128,8 @@ def steps(mode: str, names: list) -> list:
     # patches that may run again on an SDK tree that has the whole chain already
     native = [l for l in bat[first_patch:sdk] if "tools\\native_renderer\\" in l or "r3hd_movie_mods_patch.py" in l]
     if mode == "quick":
-        own = ["python tools\\native_renderer\\prepare.py || exit /b 1"]
+        # fetch.py first: an update of the repository can bring a new patch for a dependency
+        own = [f"python tools\\native_renderer\\{step}.py || exit /b 1" for step in ("fetch", "prepare")]
         copy = ["python tools\\native_renderer\\build.py --copy-host || exit /b 1"]
         return head + copy + own + bat[game:game + 2] + cpu_steps(bat, names)
     patches = native if mode == "sdk" or STAMP.is_file() else bat[first_patch:sdk] + [f'echo done> "{STAMP}"']
