@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the Linux edition with the native renderer (Vulkan) and packs it for other people.
 
-    python3 tools/native_renderer/build_linux.py --project WINDOWS_CLONE/private/work/rex --out FOLDER [--jobs N]
+    python3 tools/native_renderer/build_linux.py --project WINDOWS_CLONE/private/work/rex --out FOLDER --build N
 
 It runs on Ubuntu 24.04 x86-64, also in WSL 2 and containers, in a clone of its own on a Linux file system (not below
 /mnt/c: slow, and the patches change external/rexglue-sdk). --project is the generated project of a finished Windows build
@@ -151,9 +151,11 @@ def dxc_folder(build: Path) -> Path:
     fail("no DXC in the build folder")
 
 
-def package(build: Path, out: Path):
-    revision = linux.git("rev-parse", "--short=10", "HEAD", cwd=ROOT)
-    archive = out / f"rayman3-hd-recompiled-linux-native-{revision}.tar.gz"
+def package(build: Path, out: Path, number: int):
+    # The same name in the file name, the settings window, the terminal and support_report.txt, so that a tester can say
+    # which package it was. "standard" is the instruction set (x86-64-v2, any PC since about 2009).
+    name = f"build{number:02}-standard"
+    archive = out / f"Rayman3HD-Linux-{name}.tar.gz"
     if archive.exists():
         fail(f"{archive} exists already")
     out.mkdir(parents=True, exist_ok=True)
@@ -161,7 +163,7 @@ def package(build: Path, out: Path):
         python("tools/m46_lgpl.py", "package", "--platform", "linux", "--out", out)
     source = next(out.glob("r3hd-lgpl-source-*-linux-x86_64.zip"))
     python("tools/linux/r3hd_linux_package.py", "build", "--bin", build, "--lib",
-           SDK / f"out/install/{linux.SDK_PRESET}/lib", "--dxc", dxc_folder(build), "--development-id", f"native-{revision}",
+           SDK / f"out/install/{linux.SDK_PRESET}/lib", "--dxc", dxc_folder(build), "--development-id", name,
            "--lgpl-source", source, "--out", archive)
     return archive, source
 
@@ -170,6 +172,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", type=Path, required=True, help="private/work/rex of the finished Windows build")
     ap.add_argument("--out", type=Path, required=True, help="folder for the package")
+    ap.add_argument("--build", type=int, required=True, help="number of this package, one higher than the last")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     a = ap.parse_args()
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -179,7 +182,7 @@ def main() -> int:
     compilers()
     sdk(a.jobs)
     build = game(a.project.resolve(), a.jobs)
-    archive, source = package(build, a.out.resolve())
+    archive, source = package(build, a.out.resolve(), a.build)
     print(f"NATIVE_RENDERER_LINUX OK\n  {archive}\n  {source}")
     return 0
 

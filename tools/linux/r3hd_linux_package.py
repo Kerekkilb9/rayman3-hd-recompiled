@@ -286,7 +286,7 @@ def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None)
     entries = {r: {"size": len(b), "sha256": digest(b), "role": "native" if r in BINARIES else "app"}
                for r, b in sorted(files.items())}
     pid = digest("".join(f"{r}\t{e['size']}\t{e['sha256']}\n" for r, e in entries.items()).encode())
-    payload = {"schema": engine.SCHEMA, "product": engine.PRODUCT, "version": d["version"] + "-linux-experimental",
+    payload = {"schema": engine.SCHEMA, "product": engine.PRODUCT, "version": f"{d['version']}-linux-{development_id}",
                "publishable": False, "payload_id": pid, "platform": "linux-x86_64",
                "requires": {"release": rel0["id"], "executable_sha256": rel0["executable"]["sha256"],
                             "manifest_sha256": rel0["content"]["manifest_sha256"], "linux": "x86-64, glibc, Vulkan",

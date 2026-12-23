@@ -32,6 +32,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import r3hd_installer as engine  # noqa: E402
+from r3hd_play import package_version  # noqa: E402
 
 PRESETS = ("vanilla", "hdplus", "custom")
 # Button prompts use the registry's controller group. Legacy DualSense preferences
@@ -520,7 +521,7 @@ def run_settings(home):  # pragma: no cover - interactive
     smoke = os.environ.get("R3HD_GUI_SMOKE") == "1"  # tests: build, exercise and destroy, never shown
     if smoke:
         root.withdraw()
-    root.title("Rayman 3 HD Recompiled - Settings")
+    root.title(f"Rayman 3 HD Recompiled {package_version(home)} - Settings".replace("  ", " "))
     root.minsize(760, 560)
     status = tk.StringVar(value=f"{m.home}")
     profile = tk.StringVar(value=m.profile)
@@ -696,7 +697,7 @@ def run_setup(home, prepare, releases=None, data_home=None):  # pragma: no cover
     smoke = os.environ.get("R3HD_GUI_SMOKE") == "1"  # tests: built, driven and destroyed; never shown
     if smoke:
         root.withdraw()
-    root.title("Rayman 3 HD Recompiled - Setup")
+    root.title(f"Rayman 3 HD Recompiled {package_version(home)} - Setup".replace("  ", " "))
     root.minsize(680, 460)
     out = {"value": None}
     log = queue.Queue()

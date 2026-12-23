@@ -565,7 +565,18 @@ def prepare_native_shaders(plan):
     print(note, file=sys.stderr)
 
 
+def package_version(home):
+    """The version of the package in this home, with its build number; "" for a build that is not a package."""
+    try:
+        return json.loads((Path(home) / "payload.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def launch(plan, bin_dir):
+    version = package_version(Path(bin_dir).parent)
+    if version:
+        print(f"Rayman 3 HD Recompiled {version}", flush=True)
     prepare_button_prompt_plan(plan)
     prepare_native_shaders(plan)
     session = Path(plan["session"])
