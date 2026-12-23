@@ -339,6 +339,28 @@ class ModernFeaturesG6P206(unittest.TestCase):
         self.assertEqual(env["R3HD_RENDERER"], "xenos")
         self.assertIn("no DXC", p["notes"][-1])
 
+    def test_cpu_program(self):
+        """The best program that the processor can run; R3HD_CPU chooses another one, but never an impossible one."""
+        v3 = set(P.CPU_BUILDS[1][1])
+        v4 = v3 | P.CPU_BUILDS[0][1]
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Path(tmp)
+            for name in ("r3hd", "r3hd-avx2", "r3hd-avx512"):
+                (b / name).write_text("")
+                (b / name).chmod(0o755)
+            chosen = lambda flags, wanted="": P.choose_program(b, flags, wanted)[:2]  # noqa: E731
+            self.assertEqual(chosen(set()), (b / "r3hd", "standard"))
+            self.assertEqual(chosen(v3 - {"fma"}), (b / "r3hd", "standard"))
+            self.assertEqual(chosen(v3), (b / "r3hd-avx2", "avx2"))
+            self.assertEqual(chosen(v4), (b / "r3hd-avx512", "avx512"))
+            self.assertEqual(chosen(v4 - {"fma"}), (b / "r3hd", "standard"))
+            self.assertEqual(chosen(v4, "standard"), (b / "r3hd", "standard"))
+            program, name, note = P.choose_program(b, v3, "avx512")
+            self.assertEqual((program, name), (b / "r3hd-avx2", "avx2"))
+            self.assertIn("not possible", note)
+            (b / "r3hd-avx512").unlink()
+            self.assertEqual(chosen(v4), (b / "r3hd-avx2", "avx2"))
+
     def test_scale_15_vulkan_and_detailed_texrepl_log(self):
         p = plan(("set", ["render_scale=1.5", "diagnostics=detailed"]))
         self.assertIn("--resolution_scale=1", p["arguments"])

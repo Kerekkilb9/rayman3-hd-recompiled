@@ -15,8 +15,9 @@ The first run takes about an hour on two cores; later ones only build what has c
 
   1. fetch the SDK, Plume, SMAA, and two things that the Vulkan patches of the emulated renderer need: glslang (built from
      the SDK) and Xenia's shader sources at their pin
-  2. patch the SDK as tools/build_milestone8.bat does, then sdk_patch.py; build and install it
-  3. build r3hd against a copy of the generated project, with this repository's current host sources
+  2. patch the SDK as tools/build_milestone8.bat does, then sdk_patch.py and r3hd_posix_wait_patch.py; build and install it
+  3. build r3hd against a copy of the generated project, with this repository's current host sources; three times, for the
+     instruction sets in CPU_BUILDS. The launcher takes the best one that the player's processor has.
   4. pack it with DXC and the tools that make the shader pack (tools/linux/r3hd_linux_package.py), and the matching LGPL
      source archive, which has to be passed on together with the package
 
@@ -39,6 +40,10 @@ WORK = ROOT / "private/work/linux"
 XENIA = "https://github.com/xenia-canary/xenia-canary.git", "0b2ffa314"  # the pin of tools/g6p89_shader_build.py
 sys.path.insert(0, str(ROOT / "tools/linux"))
 import r3hd_linux_build as linux  # noqa: E402  (patch order and build of the SDK)
+
+
+# Program name: -march. AVX2 brings FMA, which the title uses all the time; without it every use is a call to libm.
+CPU_BUILDS = {"standard": "x86-64-v2", "avx2": "x86-64-v3", "avx512": "x86-64-v4"}
 
 
 def fail(text):
@@ -120,10 +125,11 @@ def update(source: Path, target: Path):
         target.write_bytes(data)
 
 
-def game(project: Path, jobs) -> Path:
+def game(project: Path, jobs) -> dict:
+    """{program name: build folder}"""
     if not (project / "generated/default/sources.cmake").is_file():
         fail(f"{project} is not the generated project of a finished Windows build")
-    tree, build = WORK / "tree", WORK / "game"
+    tree = WORK / "tree"
     names = set()
     for folder in ("generated/default", "src"):
         for path in (project / folder).iterdir():
@@ -134,14 +140,19 @@ def game(project: Path, jobs) -> Path:
         if f"src/{path.name}" in names:
             update(path, tree / "src" / path.name)
     (tree / "LMA_PORTABLE_M4.txt").write_text("generated project with the portable guest exceptions\n")
-    flags = f"-march=x86-64-v2 -ffile-prefix-map={ROOT}=."
     prefix = SDK / f"out/install/{linux.SDK_PRESET}"
-    run("cmake", "-S", ROOT / "tools/linux/game", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", f"-DCMAKE_C_FLAGS={flags}",
-        f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_PREFIX_PATH={prefix}", f"-DR3HD_TREE={tree}", "-DR3HD_NATIVE_RENDERER=ON")
-    run("cmake", "--build", build, "--target", "r3hd", "-j", jobs)
-    python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
-    return build
+    builds = {}
+    for name, march in CPU_BUILDS.items():
+        build = builds[name] = WORK / f"game-{name}"
+        # -ffp-contract=off: the compiler must not make FMAs of its own. Then all programs calculate the same.
+        flags = f"-march={march} -ffp-contract=off -ffile-prefix-map={ROOT}=."
+        run("cmake", "-S", ROOT / "tools/linux/game", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", f"-DCMAKE_C_FLAGS={flags}",
+            f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_PREFIX_PATH={prefix}", f"-DR3HD_TREE={tree}",
+            "-DR3HD_NATIVE_RENDERER=ON")
+        run("cmake", "--build", build, "--target", "r3hd", "-j", jobs)
+        python("tools/linux/r3hd_linux_build.py", "gamesync", "--out", WORK, "--game-build", build, "--jobs", jobs)
+    return builds
 
 
 def dxc_folder(build: Path) -> Path:
@@ -152,10 +163,11 @@ def dxc_folder(build: Path) -> Path:
     fail("no DXC in the build folder")
 
 
-def package(build: Path, out: Path, number: int):
+def package(builds: dict, out: Path, number: int):
+    build = builds["standard"]
     # The same name in the file name, the settings window, the terminal and support_report.txt, so that a tester can say
-    # which package it was. "standard" is the instruction set (x86-64-v2, any PC since about 2009).
-    name = f"build{number:02}-standard"
+    # which package it was.
+    name = f"build{number:02}"
     archive = out / f"Rayman3HD-Linux-{name}.tar.gz"
     if archive.exists():
         fail(f"{archive} exists already")
@@ -165,7 +177,8 @@ def package(build: Path, out: Path, number: int):
     source = next(out.glob("r3hd-lgpl-source-*-linux-x86_64.zip"))
     python("tools/linux/r3hd_linux_package.py", "build", "--bin", build, "--lib",
            SDK / f"out/install/{linux.SDK_PRESET}/lib", "--dxc", dxc_folder(build), "--development-id", name,
-           "--lgpl-source", source, "--out", archive)
+           "--lgpl-source", source, "--out", archive,
+           *(a for n, b in builds.items() if n != "standard" for a in ("--cpu-build", f"{n}={b}")))
     return archive, source
 
 
@@ -182,8 +195,8 @@ def main() -> int:
         fail("clone the repository to the Linux file system, for example to ~/r3hd")
     compilers()
     sdk(a.jobs)
-    build = game(a.project.resolve(), a.jobs)
-    archive, source = package(build, a.out.resolve(), a.build)
+    builds = game(a.project.resolve(), a.jobs)
+    archive, source = package(builds, a.out.resolve(), a.build)
     print(f"NATIVE_RENDERER_LINUX OK\n  {archive}\n  {source}")
     return 0
 

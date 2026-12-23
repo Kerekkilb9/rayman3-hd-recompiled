@@ -85,6 +85,14 @@ says so in the terminal and in session.json. It was tested with a software Vulka
 driver only, not yet with a graphics card on Linux. Please report problems with
 the support_report.txt of the session.
 
+Programs for different processors
+---------------------------------
+bin contains the game program three times: r3hd (any 64-bit PC of the last fifteen
+years), r3hd-avx2 and r3hd-avx512. The launcher takes the best one that your
+processor can run and prints its name. To compare them:
+  R3HD_CPU=standard ./Play.sh        (or avx2, avx512)
+support_report.txt names the one that was used.
+
 SteamOS and Steam Deck
 ----------------------
 Because the Linux edition is fully portable and requires no root access or system

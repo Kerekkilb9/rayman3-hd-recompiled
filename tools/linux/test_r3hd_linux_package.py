@@ -145,6 +145,15 @@ def main() -> int:
                 modes = {m.name.split("/", 1)[1]: m.mode for m in z.getmembers()}
             check("native renderer: shader pack tools and DXC are packaged",
                   set(P.NATIVE_FILES) <= set(modes) and modes[P.NATIVE_DIR + "dxc/dxc"] == 0o755)
+        cpu = {n: t / f"cpu-{n}" for n in P.CPU_PROGRAMS}
+        for folder in cpu.values():
+            folder.mkdir()
+            (folder / "r3hd").write_bytes((t / "bin" / "r3hd").read_bytes())
+        P.build(t / "bin", t / "lib", t / "cpu.tar.gz", "lx-test", None, None, cpu)
+        with tarfile.open(t / "cpu.tar.gz") as z:
+            modes = {m.name.split("/", 1)[1]: m.mode for m in z.getmembers()}
+        check("programs for newer processors are packaged and executable",
+              all(modes.get(rel) == 0o755 for rel in P.CPU_PROGRAMS.values()))
         check("no shader pack tools without the native renderer",
               not any(P.NATIVE_DIR in n for n in tarfile.open(out).getnames()))
         check("never overwrites", _refuses(lambda: P.build(t / "bin", t / "lib", out, "lx-test")))

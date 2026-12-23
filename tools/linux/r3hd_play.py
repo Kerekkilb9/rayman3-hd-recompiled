@@ -225,12 +225,47 @@ def sessions_to_prune(root, keep):
     return names[:len(names) - keep] if len(names) > keep else []
 
 
+# The same program compiled for newer instruction sets, best first: the end of the file name and the flags of
+# /proc/cpuinfo that it needs (the x86-64-v4 and x86-64-v3 levels; "abm" stands for LZCNT). FMA matters most: the title
+# uses fused multiply-adds everywhere, and the standard program (x86-64-v2) has to call a library function for each.
+CPU_BUILDS = (
+    ("avx512", {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}),
+    ("avx2", {"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe", "xsave"}),
+)
+
+
+def cpu_flags(path="/proc/cpuinfo"):
+    try:
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("flags"):
+                return set(line.partition(":")[2].split())
+    except OSError:
+        pass
+    return set()
+
+
+def choose_program(bin_dir, flags, wanted=""):
+    """(program, its name, note): the best program for this processor. R3HD_CPU=standard, avx2 or avx512 asks for one; a
+    program that the processor cannot run is never chosen."""
+    usable, have = ["standard"], set()
+    for name, needs in reversed(CPU_BUILDS):  # each level contains the ones below it
+        have |= needs
+        if have <= flags and os.access(bin_dir / f"r3hd-{name}", os.X_OK):
+            usable.append(name)
+    name, note = usable[-1], None
+    if wanted in usable:
+        name = wanted
+    elif wanted:
+        note = f"R3HD_CPU={wanted} is not possible here ({', '.join(usable)}); using {name}"
+    return bin_dir / ("r3hd" if name == "standard" else f"r3hd-{name}"), name, note
+
+
 def build_plan(a, now=None):
     home = Path(a.home).expanduser().resolve()
     bin_dir = Path(a.bin).expanduser().resolve() if a.bin else home / "bin"
     game = Path(a.game).expanduser().resolve() if a.game else home / "data" / "content"
     installed = (home / "installer.json").is_file()  # play.ps1 $installed
-    exe = bin_dir / "r3hd"
+    exe, cpu_build, cpu_note = choose_program(bin_dir, cpu_flags(), os.environ.get("R3HD_CPU", ""))
     for extra in a.extra:
         if not re.match(r"^--[a-z0-9_]+=", extra):
             raise Refused(f"extra arguments look like --name=value: {extra}")
@@ -270,7 +305,7 @@ def build_plan(a, now=None):
         args += ["--bind_settings=None", "--bind_debug_overlay=None"]
     if v["Diagnostics"] == "standard":
         args.append("--log_max_files=2")
-    notes = []
+    notes = [cpu_note] if cpu_note else []
     target, target_source = (1280, 720), "default window"
     if fullscreen:
         mode = display_mode()
@@ -346,7 +381,7 @@ def build_plan(a, now=None):
     prune = sessions_to_prune(home / "sessions", SESSION_LIMIT - 1) if installed else []
     notes.append("the Windows save keeper (play_savekeeper.ps1 save history) is not part of the Linux launcher")
     return {
-        "executable": str(exe), "session": str(session), "arguments": args, "env": env,
+        "executable": str(exe), "cpu_build": cpu_build, "session": str(session), "arguments": args, "env": env,
         "installed": installed, "pc_settings": pcset_text, "prune_sessions": prune,
         "settings": {"label": resolved.get("label"), "file": str(settings_file) if settings_file else "",
                      "values": resolved["values"], "warnings": resolved.get("warnings", [])},
@@ -576,7 +611,7 @@ def package_version(home):
 def launch(plan, bin_dir):
     version = package_version(Path(bin_dir).parent)
     if version:
-        print(f"Rayman 3 HD Recompiled {version}", flush=True)
+        print(f"Rayman 3 HD Recompiled {version}, program for {plan['cpu_build']} processors", flush=True)
     prepare_button_prompt_plan(plan)
     prepare_native_shaders(plan)
     session = Path(plan["session"])

@@ -5,7 +5,7 @@
   python3 tools/linux/r3hd_linux_package.py check OUT.tar.gz
 
 One product: the package is the portable home of the Windows ZIP (tools/r3hd_portable_zip.py) with Linux binaries.
-  bin/        r3hd, librexruntime.so, librexgpu-xenos.so, libffmpeg.so, libmspack.so (LGPL, replaceable: D-084/B3)
+  bin/        r3hd (and r3hd-avx2, r3hd-avx512: --cpu-build), librexruntime.so, librexgpu-xenos.so, libffmpeg.so, libmspack.so (LGPL, replaceable: D-084/B3)
   app/        config/release/payload.json's app files and licences, minus the Windows-only entry points, plus
               app/tools/r3hd_portable.py and app/tools/linux/r3hd_play.py (the play.ps1 counterpart)
   Play.sh / Settings.sh   -> python3 app/tools/r3hd_portable.py play|settings (prepare: the person's own game data,
@@ -34,11 +34,15 @@ ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import r3hd_installer as engine  # noqa: E402
 import r3hd_release_audit as audit  # noqa: E402
+sys.path.insert(0, str(TOOLS / "linux"))
+import r3hd_play  # noqa: E402
 
 TOP = "Rayman3HDRecompiled-Linux"
 MTIME = 315532800  # 1980-01-01, as the Windows ZIP's fixed date
 BINARIES = {"bin/r3hd": "bin", "bin/librexgpu-xenos.so": "bin", "bin/librexruntime.so": "lib",
             "bin/libffmpeg.so": "lib", "bin/libmspack.so": "lib"}
+# Optional: r3hd compiled for newer processors (--cpu-build), from which r3hd_play.py chooses. They use the same libraries.
+CPU_PROGRAMS = {name: f"bin/r3hd-{name}" for name, _ in r3hd_play.CPU_BUILDS}
 # The native renderer (docs/development/NATIVE_RENDERER.md), when bin/r3hd contains it: the tools that make the shader
 # pack from the player's own game, the shader compiler they need (DXC, --dxc) and the licences of its parts.
 NATIVE_MARK = b"R3PLUME renderer=plume"
@@ -55,12 +59,21 @@ NATIVE_FILES = {
     "app/licenses/XeGTAO-LICENSE.txt": "tools/native_renderer/third_party/xegtao/LICENSE",
     "app/licenses/DirectXShaderCompiler-package-LICENSE.txt": "tools/native_renderer/third_party/dxc/LICENSE.TXT",
 }
-EXECUTABLE = {"bin/r3hd", "Play.sh", "Settings.sh", NATIVE_DIR + "dxc/dxc"}
+EXECUTABLE = {"bin/r3hd", *CPU_PROGRAMS.values(), "Play.sh", "Settings.sh", NATIVE_DIR + "dxc/dxc"}
 WINDOWS_ONLY = {"app/tools/play.ps1", "app/tools/play_savekeeper.ps1", "app/play.cmd", "app/settings.cmd"}
 LINUX_APP = {"app/tools/r3hd_portable.py": "tools/r3hd_portable.py",
              "app/tools/linux/r3hd_play.py": "tools/linux/r3hd_play.py",
              "app/tools/linux/r3hd_settings_gui.py": "tools/linux/r3hd_settings_gui.py"}
 KEY_BOUNDARY = {"bin/librexruntime.so": {"xe_xex2_retail_key": 1}}  # the same material as bin/rexruntime.dll (R-01)
+
+
+def without_line_tables(path):
+    """The program without its line tables (40 % of the file); function names stay, for crash reports."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "r3hd"
+        subprocess.run(["strip", "--strip-debug", str(path), "-o", str(out)], check=True)
+        return out.read_bytes()
 
 
 def digest(data):
@@ -239,7 +252,7 @@ def lgpl_source(path, version):
     return {"archive": path.name, "sha256": digest(path.read_bytes()), "files": len(man["files"]), "commits": commits}
 
 
-def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None):
+def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None, cpu_builds=None):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", development_id):
         raise ValueError("Use a short development identifier, not a release version")
     if out.exists() or Path(str(out) + ".partial").exists():
@@ -250,7 +263,8 @@ def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None)
     import r3hd_linux_build as lb
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            stale = lb.host_input_problems(bin_dir.resolve(), Path(tmp) / "stale.log")
+            stale = [p for folder in (bin_dir, *(cpu_builds or {}).values())
+                     for p in lb.host_input_problems(Path(folder).resolve(), Path(tmp) / "stale.log")]
         except lb.Fail as e:
             stale = [str(e)]
     if stale:
@@ -262,10 +276,14 @@ def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None)
             raise ValueError("this r3hd has the native renderer: --dxc FOLDER (DXC for the shader pack) is required")
         files.update(find_dxc(dxc))
     shipped = {r.split("/", 1)[1] for r in BINARIES}
+    sources = {rel: (bin_dir if where == "bin" else lib_dir) / rel.split("/", 1)[1] for rel, where in BINARIES.items()}
+    for name, folder in (cpu_builds or {}).items():
+        sources[CPU_PROGRAMS[name]] = Path(folder) / "r3hd"
     deps, baseline, reqs = {}, {"glibc": [], "glibcxx": []}, {}
-    for rel, where in BINARIES.items():
-        source = (bin_dir if where == "bin" else lib_dir) / rel.split("/", 1)[1]
-        data = source.read_bytes()
+    for rel, source in sources.items():
+        data = source.read_bytes() if rel in BINARIES else without_line_tables(source)
+        if rel in CPU_PROGRAMS.values() and native != (NATIVE_MARK in data):
+            raise ValueError(f"{rel}: the programs must all have the native renderer, or none of them")
         if not elf_ok(data):
             raise ValueError(f"{rel}: not a Linux x86-64 ELF")
         files[rel] = data
@@ -283,7 +301,7 @@ def build(bin_dir, lib_dir, out, development_id, lgpl_source_zip=None, dxc=None)
         floor = floor_from(reqs)
     releases = json.loads((ROOT / "config/intake/known_releases.json").read_bytes())
     rel0 = releases["releases"][0]
-    entries = {r: {"size": len(b), "sha256": digest(b), "role": "native" if r in BINARIES else "app"}
+    entries = {r: {"size": len(b), "sha256": digest(b), "role": "native" if r in sources else "app"}
                for r, b in sorted(files.items())}
     pid = digest("".join(f"{r}\t{e['size']}\t{e['sha256']}\n" for r, e in entries.items()).encode())
     payload = {"schema": engine.SCHEMA, "product": engine.PRODUCT, "version": f"{d['version']}-linux-{development_id}",
@@ -350,7 +368,8 @@ def check(path):
     payload = json.loads(files["payload.json"])
     native = NATIVE_MARK in files["bin/r3hd"]
     _, expected = definition_files(native)
-    if set(payload["files"]) != set(expected) | set(BINARIES) | (set(NATIVE_DXC) if native else set()):
+    programs = set(BINARIES) | {rel for rel in CPU_PROGRAMS.values() if rel in files}
+    if set(payload["files"]) != set(expected) | programs | (set(NATIVE_DXC) if native else set()):
         raise ValueError("Payload differs from the release definition (Linux)")
     if set(manifest["files"]) != set(payload["files"]) | {"payload.json", "Play.sh", "Settings.sh"}:
         raise ValueError("Unexpected package contents (including possible user data)")
@@ -361,12 +380,12 @@ def check(path):
         data = files[rel]
         if digest(data) in game.hashes:
             raise ValueError(f"Game data in archive: {rel}")
-        if rel in BINARIES:
+        if rel in programs:
             if not elf_ok(data):
                 raise ValueError(f"{rel}: not a Linux x86-64 ELF")
             if audit.binary_dev_paths(data):
                 raise ValueError(f"Developer path in archived binary: {rel}")
-    keys = key_hits({rel: files[rel] for rel in BINARIES})
+    keys = key_hits({rel: files[rel] for rel in programs})
     if keys != KEY_BOUNDARY:
         raise ValueError(f"R-01 key boundary differs from the established one: {keys}")
     return {"result": "PASS", "files": len(files), "sha256": engine.sha256(Path(path)),
@@ -401,6 +420,8 @@ def main():
     b.add_argument("--development-id", required=True)
     b.add_argument("--lgpl-source", type=Path,
                    help="B3b: r3hd-lgpl-source-<version>-linux-x86_64.zip, distributed beside the package (recorded)")
+    b.add_argument("--cpu-build", action="append", default=[], metavar="NAME=GAMEBUILD",
+                   help="also pack the r3hd of this game build as bin/r3hd-NAME (avx2, avx512); r3hd_play.py chooses")
     b.add_argument("--dxc", type=Path,
                    help="native renderer: folder with the Linux dxc and libdxcompiler.so (tools/native_renderer/fetch.py)")
     c = sub.add_parser("check")
@@ -417,7 +438,8 @@ def main():
     a = ap.parse_args()
     try:
         if a.cmd == 'build':
-            report = build(a.bin, a.lib, a.out, a.development_id, a.lgpl_source, a.dxc)
+            report = build(a.bin, a.lib, a.out, a.development_id, a.lgpl_source, a.dxc,
+                           dict(x.split("=", 1) for x in a.cpu_build))
         elif a.cmd == 'check' and not a.public_release:
             if a.lgpl_source:
                 raise ValueError('--lgpl-source for check requires --public-release')

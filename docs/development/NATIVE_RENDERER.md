@@ -200,7 +200,7 @@ Linux, for a package that others can use, in a clone on Ubuntu 24.04 (also WSL 2
 python3 tools/native_renderer/build_linux.py --project /mnt/c/PATH/private/work/rex --out ~/package --build 4
 ```
 
-Give every package that somebody gets a new number. It is in the file name (`Rayman3HD-Linux-build04-standard.tar.gz`), in
+Give every package that somebody gets a new number. It is in the file name (`Rayman3HD-Linux-build04.tar.gz`), in
 the title of the settings window, in the terminal and in `support_report.txt`.
 
 `--project` is the generated project of a finished Windows build. The docstring of the script lists the packages it needs
