@@ -659,6 +659,14 @@ void Native120SkelShadowPre(PPCRegister& r29) {
       M18Base(), r29.u32, 1, ctrl.IsRenderOnlyPhase(), ctrl.CurrentAlpha(),
       ctrl.TargetFps(), ctrl.CanInterpThisFrame());
 }
+// XInputGetKeystroke of the title (r5 = X_INPUT_KEYSTROKE, 8 bytes). Its only caller, the page where the player enters a
+// name, does not look at the result. Without a keystroke it reads what an earlier function left at that place of the stack:
+// a letter is then typed in every frame, and 10 presses OK in every frame. So the structure is empty before the call.
+REX_EXTERN(__imp__sub_822FF758);
+REX_HOOK_RAW(sub_822FF758) {
+  if (ctx.r5.u32) std::memset(base + ctx.r5.u32, 0, 8);
+  __imp__sub_822FF758(ctx, base);
+}
 // Water surfaces with waves (r3 = surface). sub_821F0AF8 updates the surface each time it draws it, and the update knows
 // no time: a flag in the surface lets every second draw move the waves by one step. That is 30 steps per second at the
 // original 60 FPS, but 1,000 at 2,000 FPS, where the water flickers. In a render-only frame the draw therefore uses the
