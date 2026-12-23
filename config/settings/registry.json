@@ -71,6 +71,20 @@
       "decision": "D-068",
       "why": "the SDL window's client size in physical pixels; the guest video mode stays 1280x720 and the rendering resolution is a separate setting"
     },
+    "renderer": {
+      "label": "Renderer",
+      "help": "Native draws the game directly on your graphics card instead of emulating the Xbox 360 GPU: much faster, but still being tested, and HD texture mods do not show in it yet. Emulated is the tested renderer. Applies next launch.",
+      "group": "display",
+      "category": "platform",
+      "scope": "preference",
+      "values": ["emulated", "native"],
+      "value_labels": {"emulated": "Emulated (stable)", "native": "Native (experimental)"},
+      "vanilla": "emulated",
+      "hdplus": "emulated",
+      "launcher": "Renderer",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "Windows only: emulated = the SDK's Xenos GPU emulation (D3D12); native = tools/native_renderer, which draws the title's own draw calls without GPU emulation. A build without it (R3HD_NATIVE_RENDERER unset) logs a warning and stays with emulated"
+    },
     "render_scale": {
       "label": "Rendering resolution",
       "help": "Auto selects 720p, 1440p, or 2160p to cover the 16:9 game picture on your screen or window, not counting black bars. On a 1080p display, Auto renders at 1440p; you can select 1080p (1.5x) manually, or 720p if performance is poor.",

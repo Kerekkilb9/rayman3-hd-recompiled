@@ -130,6 +130,11 @@ def pack(paths, src: Path, out: Path) -> dict:
     with zipfile.ZipFile(tmp, "w") as z:
         for n in names:
             zi = zipfile.ZipInfo(n, date_time=(1980, 1, 1, 0, 0, 0))
+            if mods.is_movie(n):   # already compressed, and too large to hold in memory
+                zi.file_size = (src / n).stat().st_size
+                with open(src / n, "rb") as f, z.open(zi, "w") as out_file:
+                    shutil.copyfileobj(f, out_file, 1 << 20)
+                continue
             zi.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(zi, (src / n).read_bytes())
     os.replace(tmp, out)

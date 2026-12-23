@@ -77,6 +77,8 @@ python tools\m31_runtime_patch.py || exit /b 1
 python tools\m32_runtime_patch.py || exit /b 1
 python tools\m33_runtime_patch.py || exit /b 1
 python tools\m36_runtime_patch.py || exit /b 1
+rem r3hd_movie_mods_patch.py: movies of mods (after M36, on the same file).
+python tools\r3hd_movie_mods_patch.py || exit /b 1
 python tools\m44_runtime_patch.py || exit /b 1
 python tools\m45_runtime_patch.py || exit /b 1
 python tools\m46_runtime_patch.py || exit /b 1
@@ -131,6 +133,9 @@ rem G6-P210 (D-437): native 16:10 aspect ratio support (auto on 16:10 surfaces; 
 python tools\g6p210_aspect_patch.py || exit /b 1
 rem G6-P215: probe RenderDoc only when already loaded (RTLD_NOLOAD / GetModuleHandleExW).
 python tools\g6p215_renderdoc_noload_patch.py || exit /b 1
+rem Optional native renderer (docs\development\NATIVE_RENDERER.md): only with R3HD_NATIVE_RENDERER=1.
+if "%R3HD_NATIVE_RENDERER%"=="1" python tools\native_renderer\fetch.py || exit /b 1
+if "%R3HD_NATIVE_RENDERER%"=="1" python tools\native_renderer\sdk_patch.py || exit /b 1
 rem M29 (D-066): the binaries carry no absolute path of the build machine. Source paths (__FILE__, debug info) are
 rem written relative to the repository and the PDB reference is the file name only. A repository path with a space
 rem cannot be one compiler argument inside CMAKE_*_FLAGS, so there the map is left out (the binaries then keep it).
@@ -160,6 +165,8 @@ python tools\m26_prepare.py || exit /b 1
 python tools\m31_prepare.py || exit /b 1
 python tools\m32_prepare.py || exit /b 1
 python tools\m33_prepare.py || exit /b 1
+rem Adds the native renderer to the generated project, or removes it when the option is off.
+python tools\native_renderer\prepare.py || exit /b 1
 external\rexglue-sdk\out\win-amd64\Release\rexglue.exe --log-level debug codegen --ignore-stamp private/work/rex/r3hd_manifest.toml
 if errorlevel 1 exit /b 1
 python tools\m4_validate_emission.py || exit /b 1

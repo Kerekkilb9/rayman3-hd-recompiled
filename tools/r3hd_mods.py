@@ -172,7 +172,10 @@ MAX_NAME = 160
 MAX_DEPTH = 6
 MAX_OVERRIDES = 4096
 MAX_PNG_SIDE = 4096
-ALLOWED_EXT = {".json", ".png", ".txt", ".md", ".dds"}   # G6-P202 (D-428): .dds only as a `hires` picture
+ALLOWED_EXT = {".json", ".png", ".txt", ".md", ".dds", ".bik"}   # G6-P202 (D-428): .dds only as a `hires` picture
+MOVIE_EXT = ".bik"                # only as the file of a `movie` override
+MAX_MOVIE_BYTES = 192 << 20       # one movie (the longest shipped one has 103 MB)
+MAX_MOVIES_BYTES = 1 << 30        # all movies of a package, apart from MAX_TOTAL_BYTES
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
@@ -248,7 +251,48 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
 
 
-def sha256_bytes(b: bytes) -> str:
+class MovieFile:
+    """A movie of a package. Its bytes stay on disk (or in the .zip): a mod can hold several hundred MB of them."""
+
+    def __init__(self, size: int, opener, path=None):
+        self.size, self._open, self.path, self._sha256 = size, opener, path, None
+
+    def __len__(self):
+        return self.size
+
+    def head(self, n: int) -> bytes:
+        with self._open() as f:
+            return f.read(n)
+
+    def _copy(self, out=None) -> str:
+        h, left = hashlib.sha256(), self.size
+        with self._open() as f:
+            while True:
+                block = f.read(min(1 << 20, left + 1))   # a .zip header's size is not trusted
+                if not block:
+                    break
+                left -= len(block)
+                if left < 0:
+                    break
+                h.update(block)
+                if out:
+                    out.write(block)
+        if left:
+            raise Refusal("UNSAFE_PACKAGE", "a movie's size does not match its header")
+        self._sha256 = h.hexdigest()
+        return self._sha256
+
+    def sha256(self) -> str:
+        return self._sha256 or self._copy()
+
+    def write_to(self, dest: Path):
+        with open(dest, "wb") as out:
+            self._copy(out)
+
+
+def sha256_bytes(b) -> str:
+    if isinstance(b, MovieFile):
+        return b.sha256()
     return hashlib.sha256(b).hexdigest()
 
 
@@ -340,10 +384,43 @@ def check_member_type(rel: str):
         raise Refusal("UNSAFE_PACKAGE", f"file type not allowed in a data mod: {rel!r}")
 
 
+def is_movie(rel: str) -> bool:
+    return rel.lower().endswith(MOVIE_EXT)
+
+
+def check_movie_size(rel: str, size: int, before: int, count: int) -> int:
+    if size > MAX_MOVIE_BYTES:
+        raise Refusal("TOO_LARGE", f"{rel} is {size} bytes")
+    if before + size > MAX_MOVIES_BYTES or count >= MAX_FILES:
+        raise Refusal("TOO_LARGE", "the package exceeds the size or file-count limit")
+    return before + size
+
+
+class _ZipMember:
+    """`with` over one member of a .zip that is opened again for every use."""
+
+    def __init__(self, source: Path, name: str):
+        self.source, self.name = source, name
+
+    def __enter__(self):
+        self.zip = zipfile.ZipFile(self.source)
+        try:
+            self.file = self.zip.open(self.name)
+        except BaseException:
+            self.zip.close()
+            raise
+        return self.file
+
+    def __exit__(self, *exc):
+        self.file.close()
+        self.zip.close()
+
+
 def read_package(source: Path) -> dict:
-    """{relative path: bytes} of a package, with the mod at its root. Every check fails closed."""
+    """{relative path: bytes, or MovieFile for a movie} of a package, with the mod at its root. Every check fails
+    closed."""
     files = {}
-    total = 0
+    total = movies = 0
     st = os.lstat(source)
     if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
         raise Refusal("UNSAFE_PACKAGE", "the package is a link")
@@ -362,6 +439,10 @@ def read_package(source: Path) -> dict:
                 s = os.lstat(p)
                 if not stat.S_ISREG(s.st_mode):
                     raise Refusal("UNSAFE_PACKAGE", f"not a plain file: {rel}")
+                if is_movie(rel):
+                    movies = check_movie_size(rel, s.st_size, movies, len(files))
+                    files[rel] = MovieFile(s.st_size, lambda p=p: open(p, "rb"), p)
+                    continue
                 if s.st_size > MAX_FILE_BYTES:
                     raise Refusal("TOO_LARGE", f"{rel} is {s.st_size} bytes")
                 total += s.st_size
@@ -394,6 +475,10 @@ def read_package(source: Path) -> dict:
                 if key in seen:
                     raise Refusal("UNSAFE_PACKAGE", f"duplicate name: {rel!r}")
                 seen.add(key)
+                if is_movie(rel):
+                    movies = check_movie_size(rel, info.file_size, movies, len(files))
+                    files[rel] = MovieFile(info.file_size, lambda name=rel: _ZipMember(source, name))
+                    continue
                 if info.file_size > MAX_FILE_BYTES:
                     raise Refusal("TOO_LARGE", f"{rel} is {info.file_size} bytes")
                 if info.file_size > (1 << 20) and info.file_size > MAX_RATIO * max(info.compress_size, 1):
@@ -432,6 +517,7 @@ TARGET_KEYS = {"title_id", "releases", "min_port_version"}
 TEXTURE_KEYS = {"type", "entry", "bundles", "image", "hires", "hires_compress"}
 TEXT_KEYS = {"type", "file", "offset", "slot_sha256", "text"}
 GLYPH_KEYS = {"type", "char", "width", "height", "descent", "layers"}
+MOVIE_KEYS = {"type", "movie", "file"}
 
 
 def _int(o, key, lo, hi, where):
@@ -577,6 +663,11 @@ def parse_manifest(files: dict) -> dict:
             parse_glyph(o, files, where)
         elif o.get("type") == "subtitle":
             parse_subtitle(o, where)
+        elif o.get("type") == "movie":
+            if set(o) != MOVIE_KEYS or not isinstance(o["movie"], str) or not re.match(r"^[A-Za-z0-9_]{1,32}$", o["movie"]):
+                raise Refusal("BAD_MANIFEST", f"{where}: a movie needs 'movie' (its name, such as menu10) and 'file'")
+            if not isinstance(o["file"], str) or not isinstance(files.get(o["file"]), MovieFile):
+                raise Refusal("BAD_MANIFEST", f"{where}: 'file' must name a .bik file of the package")
         elif o.get("type") == "script-constant":
             parse_script_constant(o, where)
         elif o.get("type") == "macro-constant":
@@ -612,7 +703,7 @@ def parse_manifest(files: dict) -> dict:
         elif o.get("type") == "level-patch":   # G6-P21 (D-277): development-only declarative composition
             parse_level_patch_override(o, where)
         else:
-            raise Refusal("UNSUPPORTED", f"{where}: type {o.get('type')!r} (supported: texture, text, glyph, subtitle, "
+            raise Refusal("UNSUPPORTED", f"{where}: type {o.get('type')!r} (supported: texture, text, glyph, subtitle, movie, "
                                          "script-constant, macro-constant, designer-default, actor-position, "
                                          "waypoint-position)")
     chars = [o["char"] for o in ov if o["type"] == "glyph"]
@@ -624,6 +715,12 @@ def parse_manifest(files: dict) -> dict:
     subs = [o["id"] for o in ov if o["type"] == "subtitle"]
     if len(subs) != len(set(subs)):
         raise Refusal("BAD_MANIFEST", "the same subtitle id twice")
+    movies = [o["movie"].lower() for o in ov if o["type"] == "movie"]
+    if len(movies) != len(set(movies)):
+        raise Refusal("BAD_MANIFEST", "the same movie twice")
+    unused = {r for r, b in files.items() if isinstance(b, MovieFile)} - {o["file"] for o in ov if o["type"] == "movie"}
+    if unused:
+        raise Refusal("BAD_MANIFEST", f"{min(unused)}: no 'movie' override uses this file")
     nodes = [(o["level"], o["behavior"], o["script"], o["node"]) for o in ov if o["type"] == "script-constant"]
     if len(nodes) != len(set(nodes)):
         raise Refusal("BAD_MANIFEST", "the same script node twice")
@@ -1464,6 +1561,75 @@ def place_levels(orig: list, levels_rows, lay, fmt):
                 raise Refusal("UNSUPPORTED", "a mip level falls outside its blob")
             blobs[blob][at:at + len(row)] = swap16(row)
     return bytes(blobs[0]), bytes(blobs[1])
+
+
+MOVIE_DIR = "Videos"
+MOVIE_HASHED = 65536   # bytes at the start of a movie that the runtime checks (kMovieHashed of m33_mod_overlay.h)
+MOVIE_DCT = 0x10000000   # audio flag: the compression that the title's player decodes
+
+
+def movie_header(head: bytes, size: int, name: str) -> dict:
+    """Picture size and audio tracks of a Bink movie (version `BIKi`, the one the title plays)."""
+    if len(head) < 44 or head[:4] != b"BIKi":
+        raise Refusal("BAD_MOVIE", f"{name}: not a Bink movie of version BIKi")
+    length, frames, _, _, w, h, rate, divider, _, tracks = struct.unpack_from("<10I", head, 4)
+    if length + 8 != size or not frames or not rate or not divider or tracks > 16 or len(head) < 44 + 12 * tracks:
+        raise Refusal("BAD_MOVIE", f"{name}: damaged or incomplete")
+    formats = struct.unpack_from(f"<{tracks}I", head, 44 + 4 * tracks)
+    return {"width": w, "height": h, "seconds": frames * divider / rate, "formats": formats,
+            "tracks": struct.unpack_from(f"<{tracks}I", head, 44 + 8 * tracks)}
+
+
+def compile_movies(movies: list, files: dict, paths) -> list:
+    """[(the game's movie, the package's file name, its MovieFile, name)]. The title picks the picture planes and the
+    language track from its own movie, so a replacement has the same picture size and the same tracks."""
+    folder = paths["game"] / MOVIE_DIR
+    own = {p.stem.lower(): p for p in folder.glob("*") if is_movie(p.name)} if folder.is_dir() else {}
+    out = []
+    for o in movies:
+        name = o["movie"].lower()
+        if name not in own:
+            raise Refusal("NOT_FOUND", f"the game has no movie {o['movie']}")
+        with open(own[name], "rb") as f:
+            old = movie_header(f.read(256), own[name].stat().st_size, own[name].name)
+        file = files[o["file"]]
+        new = movie_header(file.head(256), len(file), o["file"])
+        if (new["width"], new["height"]) != (old["width"], old["height"]):
+            raise Refusal("BAD_MOVIE", f"{o['file']}: {new['width']}x{new['height']}; the game's movie is "
+                                       f"{old['width']}x{old['height']}")
+        if new["tracks"] != old["tracks"]:
+            raise Refusal("BAD_MOVIE", f"{o['file']}: audio tracks {list(new['tracks'])}; the game's movie has "
+                                       f"{list(old['tracks'])}")
+        if any(not f & MOVIE_DCT for f in new["formats"]):
+            raise Refusal("BAD_MOVIE", f"{o['file']}: audio of the PC version's kind; the game would play noise")
+        out.append((own[name], o["file"], file, name))
+    return out
+
+
+def movie_hashes(paths, files: dict):
+    """Gives the movies of an installed mod their SHA-256: from the cache while path, size and time are unchanged."""
+    movies = [b for b in files.values() if isinstance(b, MovieFile) and b.path]
+    if not movies or not paths.get("cache"):
+        return
+    store = paths["cache"] / "movie_hashes.json"
+    try:
+        known = json.loads(store.read_text(encoding="utf-8"))
+        assert isinstance(known, dict)
+    except (OSError, ValueError, AssertionError):
+        known = {}
+    changed = False
+    for b in movies:
+        st = os.stat(b.path)
+        key = f"{os.path.abspath(b.path)}|{st.st_size}|{st.st_mtime_ns}"
+        if isinstance(known.get(key), str):
+            b._sha256 = known[key]
+        else:
+            known[key] = b.sha256()
+            changed = True
+    if changed:
+        known = {k: v for k, v in known.items() if os.path.exists(k.split("|")[0])}
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps(known), encoding="utf-8")
 
 
 def text_slot(data: bytes, offset: int):
@@ -7183,6 +7349,7 @@ def load_installed(paths, mod_id) -> dict:
         raise Refusal("DAMAGED", f"{mod_id}: installed.json")
     files = read_package(d)
     files.pop("installed.json", None)
+    movie_hashes(paths, files)
     if set(files) != set(listed) or any(sha256_bytes(files[r]) != listed[r] for r in files):
         raise Refusal("DAMAGED", mod_id)
     return files
@@ -7298,6 +7465,7 @@ def compile_mod(m: dict, files: dict, paths, manifests=None) -> list:
         out += rs
         linked = True
     m["_linked"] = linked
+    m["_movies"] = compile_movies([o for o in m["overrides"] if o["type"] == "movie"], files, paths)
     m["_tex_targets"], m["_hires"] = set(), []   # G6-P202 (D-428)
     for o in m["overrides"]:
         if o["type"] != "texture":
@@ -7551,7 +7719,7 @@ def resolve_all(paths, write_plan=None, session=None, _structural_block=None) ->
             seen += [(path, off, off + len(data), mid, structural) for path, off, data, what in ranges]
         if not refused_one:
             break
-    ranges_out = []
+    ranges_out, movies_out = [], []
     for mid in [i for i in order if i in applied]:
         m, ranges = applied[mid]
         r = next(x for x in report if x["id"] == mid)
@@ -7566,6 +7734,13 @@ def resolve_all(paths, write_plan=None, session=None, _structural_block=None) ->
                 continue
             claimed.append((path, off, hi, mid))
             ranges_out.append((path, off, data, mid))
+            n += 1
+        for path, rel, file, name in m.get("_movies", ()):   # whole files: the first mod in priority order wins
+            owner = next((v[3] for v in movies_out if v[0] == path), None)
+            if owner:
+                r["shadowed"].append(f"movie {name} (by {owner})")
+                continue
+            movies_out.append((path, file.path, file, mid))
             n += 1
         r["state"], r["ranges"] = "active", n
     files_out = {Path(os.path.abspath(r[0])) for r in ranges_out}
@@ -7583,7 +7758,7 @@ def resolve_all(paths, write_plan=None, session=None, _structural_block=None) ->
         r["shadowed"] += shadowed
         r["hires_notes"] = notes   # G6-P203 (D-429)
     result = {"mods": report, "active": [r["id"] for r in report if r["state"] == "active"], "ranges": len(ranges_out),
-              "hires": sum(v[0] for v in hires_per_mod.values()), "hires_rows": len(hires_rows)}
+              "movies": len(movies_out), "hires": sum(v[0] for v in hires_per_mod.values()), "hires_rows": len(hires_rows)}
     result["structural_active"] = {i: applied[i][0]["_tx"]["level"] for i in result["active"]
                                    if applied[i][0].get("_tx")}   # G5-P1 (D-243)
     # D-224: applied mods whose validated overrides change game logic; the plan names them (`gameplay` records).
@@ -7604,7 +7779,7 @@ def resolve_all(paths, write_plan=None, session=None, _structural_block=None) ->
                                           [(i, manifests[i]["version"]) for i in result["active"]],
                                           result["gameplay_active"],
                                           [(i, applied[i][0]["_tx"]) for i in result["active"]
-                                           if applied[i][0].get("_tx")])
+                                           if applied[i][0].get("_tx")], movies_out)
         result["achievement_text"] = write_achievement_text(Path(write_plan), sorted(ach.values()))
         result["texture_replace"] = write_texture_manifest(Path(write_plan), hires_rows)   # G6-P202 (D-428)
         if result["structural_active"] and result["plan"]:   # G5-P2b: arm before the launcher can start the game
@@ -7640,10 +7815,10 @@ def changes_game_logic(m: dict) -> bool:
                for o in m["overrides"])
 
 
-def write_plan_files(paths, out: Path, ranges, mods, gameplay=(), txs=()) -> str:
+def write_plan_files(paths, out: Path, ranges, mods, gameplay=(), txs=(), movies=()) -> str:
     out.mkdir(parents=True, exist_ok=True)
     plan = out / PLAN_NAME
-    if not ranges:
+    if not ranges and not movies:
         plan.unlink(missing_ok=True)
         for f in (out / "ranges").glob("*.bin") if (out / "ranges").is_dir() else []:
             f.unlink()
@@ -7718,6 +7893,9 @@ def write_plan_files(paths, out: Path, ranges, mods, gameplay=(), txs=()) -> str
             os.replace(tmp, blob)
         body.append(f"range {files.index(path)} {off} {len(data)} {fnv_cached(fc, own)} {fnv_cached(fc, data)} {mid} "
                     f"{blob.resolve()}")
+    for i, (path, file_path, file, mid) in enumerate(movies):   # a runtime before `movie` records refuses such a plan
+        body.append(f"movie {Path(path).stat().st_size} {os.path.abspath(path)}")
+        body.append(f"movie-file {i} {len(file)} {fnv1a64(file.head(MOVIE_HASHED)):016x} {mid} {os.path.abspath(file_path)}")
     # file records first (the runtime reads them before any range refers to them)
     lines = [ln for ln in lines] + body + [f"end {len(files)} {len(ranges)}", ""]
     for f in rdir.glob("*.bin"):
@@ -7804,6 +7982,8 @@ def cmd_validate(paths, source: Path) -> dict:
     out = {"id": m["id"], "name": m["name"], "version": m["version"], "overrides": len(m["overrides"]), "files": len(files)}
     if (paths["game"] / "GAMEDATAbin").is_dir():
         out["ranges"] = len(compile_mod(m, files, paths))
+        if m["_movies"]:
+            out["movies"] = len(m["_movies"])
         if m.get("_text_packer"):
             out["text_packer"] = m["_text_packer"]
     return out
@@ -7827,7 +8007,10 @@ def cmd_import(paths, source: Path, replace=False, enable=False) -> dict:
         for rel, data in files.items():
             p = stage.joinpath(*rel.split("/"))
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
+            if isinstance(data, MovieFile):
+                data.write_to(p)
+            else:
+                p.write_bytes(data)
         rec = {"schema": 1, "id": m["id"], "version": m["version"], "imported_at": now(),
                "source_name": source.name, "files": {r: sha256_bytes(b) for r, b in sorted(files.items())}}
         (stage / "installed.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
@@ -7849,7 +8032,7 @@ def cmd_import(paths, source: Path, replace=False, enable=False) -> dict:
         state["mods"].append({"id": m["id"], "enabled": bool(enable), "installed_at": now()})
     save_state(paths, state)
     return {"id": m["id"], "version": m["version"], "replaced": bool(existing), "enabled": bool(enable or
-            (existing and existing["enabled"])), "ranges": len(ranges)}
+            (existing and existing["enabled"])), "ranges": len(ranges) + len(m["_movies"])}
 
 
 def cmd_set(paths, mod_id, enabled: bool) -> dict:
@@ -8291,6 +8474,8 @@ def selftest() -> int:
         FONT.clear()
         FONT.update(saved_font)
     selftest_m35(check, refused)
+    if release_ids({}):
+        selftest_movies(check, refused, release_ids({})[0])
     selftest_m38(check, refused)
     selftest_actor_primitives(check, refused)
     selftest_script(check, refused)
@@ -10009,6 +10194,74 @@ def selftest_m35(check, refused):
         lambda: parse_manifest({"mod.json": json.dumps(dict(base, overrides=[good, good])).encode()}), "BAD_MANIFEST") is True)
     check("subtitle manifest: a valid override parses",
           parse_manifest({"mod.json": json.dumps(dict(base, overrides=[good])).encode()})["overrides"][0]["id"] == "vs.en.3.0")
+
+
+def selftest_movies(check, refused, release):
+    """Movie overrides on synthetic movies: headers of the two kinds of audio, no picture data."""
+    def bik(w=1280, h=720, tracks=((1, 0x7000AC44), (2, 0x7000AC44)), size=5000, sig=b"BIKi", fill=b"\1"):
+        n = len(tracks)
+        b = sig + struct.pack("<10I", size - 8, 30, 100, 30, w, h, 30, 1, 0, n) + struct.pack(f"<{n}I", *[138240] * n) \
+            + struct.pack(f"<{n}I", *[f for _, f in tracks]) + struct.pack(f"<{n}I", *[i for i, _ in tracks])
+        return b + fill * (size - len(b))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = {"home": None, "game": root / "game", "mods": root / "mods", "cache": root / "cache"}
+        (paths["game"] / "GAMEDATAbin").mkdir(parents=True)
+        (paths["game"] / "Videos").mkdir()
+        (paths["game"] / "Videos" / "Menu10.bik").write_bytes(bik(size=4000))
+
+        def package(name, data, ovs=None, extra=()):
+            d = root / name
+            (d / "movies").mkdir(parents=True)
+            (d / "movies" / "a.bik").write_bytes(data)
+            for rel in extra:
+                (d / rel).write_bytes(data)
+            (d / "mod.json").write_text(json.dumps({
+                "format": 1, "id": f"test.{name}", "name": name, "version": "1.0",
+                "target": {"title_id": TITLE_ID, "releases": [release], "min_port_version": "0.1.0"},
+                "overrides": ovs or [{"type": "movie", "movie": "menu10", "file": "movies/a.bik"}]}))
+            return d
+
+        good = bik(size=300000, fill=b"\2")
+        src = package("one", good)
+        r = cmd_import(paths, src, enable=True)
+        installed = paths["mods"] / "installed" / "test.one" / "movies" / "a.bik"
+        check("movie: a folder is imported whole", r["ranges"] == 1 and installed.read_bytes() == good, r)
+        z = root / "two.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            for p in ("mod.json", "movies/a.bik"):
+                f.write(package("two", good) / p if p == "mod.json" else root / "two" / p, p)
+        cmd_import(paths, z, enable=True)
+        out = resolve_all(paths, write_plan=root / "plan")
+        plan = Path(out["plan"]).read_text(encoding="utf-8").splitlines()
+        game = os.path.abspath(paths["game"] / "Videos" / "Menu10.bik")
+        check("movie: the plan names both files; the first mod wins",
+              out["active"] == ["test.one", "test.two"] and out["movies"] == 1 and out["mods"][1]["shadowed"]
+              == ["movie menu10 (by test.one)"] and f"movie 4000 {game}" in plan
+              and f"movie-file 0 300000 {fnv1a64(good[:MOVIE_HASHED]):016x} test.one {os.path.abspath(installed)}" in plan
+              and plan[-2:] in (["end 0 0", ""], [plan[-2], "end 0 0"]), plan)
+        cmd_set(paths, "test.one", False)
+        check("movie: a lower mod takes over", resolve_all(paths)["mods"][1]["shadowed"] == [])
+        t = installed.stat().st_mtime_ns + 10 ** 9
+        installed.write_bytes(good[:-1] + b"x")
+        os.utime(installed, ns=(t, t))
+        check("movie: a changed file is found although hashes are kept",
+              resolve_all(paths)["mods"][0].get("code") == "DAMAGED")
+        ov = [{"type": "movie", "movie": "menu10", "file": "movies/a.bik"}]
+        for i, (label, code, data, ovs, extra) in enumerate((
+                ("another picture size", "BAD_MOVIE", bik(w=640, h=480), None, ()),
+                ("other tracks", "BAD_MOVIE", bik(tracks=((1, 0x7000AC44),)), None, ()),
+                ("audio of the PC version", "BAD_MOVIE", bik(tracks=((1, 0xE000AC44), (2, 0x7000AC44))), None, ()),
+                ("another Bink version", "BAD_MOVIE", bik(sig=b"BIKf"), None, ()),
+                ("a cut file", "BAD_MOVIE", bik()[:-10], None, ()),
+                ("an unknown movie", "NOT_FOUND", bik(), [dict(ov[0], movie="nothing")], ()),
+                ("the same movie twice", "BAD_MANIFEST", bik(), ov + [dict(ov[0], movie="MENU10")], ()),
+                ("a missing file", "BAD_MANIFEST", bik(), [dict(ov[0], file="movies/b.bik")], ()),
+                ("an unused movie", "BAD_MANIFEST", bik(), None, ("movies/b.bik",)),
+                ("an extra key", "BAD_MANIFEST", bik(), [dict(ov[0], volume=2)], ()))):
+            d = package(f"bad{i}", data, ovs, extra)
+            check(f"movie: refused: {label}", refused(lambda d=d: cmd_validate(paths, d), code) is True)
 
 
 def selftest_actor_primitives(check, refused):
