@@ -39,6 +39,26 @@ One PC, one scene: take it as an indication, not as a general result.
 
 The files of the translated game code are not changed, so their pinned digest stays the same.
 
+### Two frames in work
+
+The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had
+nothing to do during the recording: in 2560x1440 it was busy for 78 % of the time, and 87 % with real-time ambient
+occlusion on High.
+
+- Everything that the processor writes for a frame exists twice (`FrameResources`): command lists, constants, indices,
+  overlay data. Dynamic vertices have two places behind the static arena (`Frame::dynamicBase`).
+- Render targets and textures exist once, because the card draws the frames one after another. What a frame replaces is kept
+  until the card has finished it. A change of the resolution waits for both frames (`WaitIdle`), and so does a write to a
+  part of the static arena that was in use before.
+- The renderer waits for a free place before it takes a frame of the game, not after, so that the frame is not older than
+  necessary.
+- With V-Sync the screen sets the pace, and with frame generation the intermediate frame, so there the renderer still
+  waits for the card after each frame. A frame rate limit below what the card can do also leaves nothing to gain.
+- The price is latency when the card is the slowest part: a frame waits until the card has finished the one before it.
+
+`Ctrl+T` (with `R3HD_NATIVE_DEBUG=1`) switches between one and two frames while the game runs. The performance log then
+shows the time of the card from its own time stamps and how much of the time it was busy.
+
 ## Shader compilation
 
 | Step | When | What |
@@ -314,10 +334,11 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
+| `R3HD_NATIVE_BUFFERS=3` | three pictures in the swap chain instead of two |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix

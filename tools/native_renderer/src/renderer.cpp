@@ -35,6 +35,7 @@
 #include <thread>
 #include <array>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "plume_render_interface.h"
@@ -109,7 +110,12 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
   }
   return RenderComparisonFunction::ALWAYS;
 }
-constexpr uint32_t kBufferCount = 2;
+// Pictures of the window. R3HD_NATIVE_BUFFERS=3: to compare.
+uint32_t BufferCount() {
+  const char* v = std::getenv("R3HD_NATIVE_BUFFERS");
+  return v && *v == '3' ? 3 : 2;
+}
+constexpr uint32_t kStamps = 4;  // time stamps per frame: begin and end of the scene, begin and end of the final pass
 constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
 
 std::once_flag g_once;
@@ -174,6 +180,10 @@ void ReleaseGame(uint64_t seq) {
   }
   g_cv.notify_all();
 }
+// Two frames in work without V-Sync: this thread records a frame while the GPU still draws the previous one. Waiting for
+// it instead left the GPU without work during the recording. With V-Sync the screen sets the pace, and the renderer waits,
+// so that the queue stays short. Frame generation has a pace of its own.
+std::atomic<bool> g_twoFrames{true};
 std::atomic<bool> g_resized{false};
 // Scene resolution: 1280x720 times this value, 0 = size of the window.
 std::atomic<int> g_resScale{1};
@@ -216,8 +226,8 @@ std::atomic<int> g_aoStrength{55};  // percent, real-time only
 std::atomic<bool> g_aoCharacters{false};  // real-time only: darken the characters too
 
 // --- Statistics ------------------------------------------------------------------------------------------
-// Frames per second, CPU time to record a frame, time until the GPU has finished (includes Present), and game frames
-// that were replaced before they were drawn. Averages of the last second.
+// Frames per second, CPU time to record a frame, time the GPU works on it, and game frames that were replaced before they
+// were drawn. Averages of the last second.
 std::atomic<bool> g_vsync{true};
 
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
@@ -243,6 +253,7 @@ void HandleKey(char key) {
     case 'O': SetOption("plume_ao", g_ao ? 0 : 2); break;
     case 'B': SetOption("plume_ao", g_ao == kAoBaked ? 2 : kAoBaked); break;
     case 'L': g_lowLatency = !g_lowLatency; break;
+    case 'T': g_twoFrames = !g_twoFrames; break;
     case 'K': g_frameGen = !g_frameGen; break;
     case 'R': {
       const int s = g_resScale;
@@ -260,7 +271,7 @@ void PollGameWindowKeys() {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
   const bool active = platform::KeyHeld(0x11);  // Ctrl
-  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L'}) {
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L', 'T'}) {
     const bool now = active && platform::KeyHeld(k);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
@@ -280,15 +291,38 @@ void WriteBmp(const std::filesystem::path& path, const unsigned char* bgra, uint
   std::fclose(f);
 }
 
-struct Renderer final {
+// What the CPU writes while it records a frame and the GPU reads while it draws it. There are two, so that one can be
+// filled while the GPU reads the other. Targets and textures exist once: the GPU draws the frames one after another.
+struct FrameResources {
+  std::unique_ptr<RenderCommandList> list, list2;  // list2: second half of a frame with V-Sync (Draw)
+  std::unique_ptr<RenderCommandFence> fence;
+  bool busy = false;  // submitted, and nobody has waited for `fence` yet
+  std::unique_ptr<RenderCommandSemaphore> acquire;
+  std::unique_ptr<RenderQueryPool> stamps;  // kStamps, only with R3HD_NATIVE_DEBUG=1
+  std::chrono::steady_clock::time_point submitted;
+  std::chrono::steady_clock::time_point gameFrame{};  // Frame::started, if the latency log still waits for this frame
+  std::unique_ptr<RenderBuffer> lutBuf, applyBuf, scaleBuf, smaaBuf, depthCopyBuf;  // constants of single passes
+  std::unique_ptr<RenderBuffer> ibuf, cbuf;
+  size_t ibufSize = 0, cbufSize = 0;
+  uint32_t dynamicBase = 0;  // Frame::dynamicBase of the vertices in use, 0 = none
+  bool usesStaging = false;  // reads Renderer::staging
+  // Overlays.
+  std::unique_ptr<RenderBuffer> imVbuf, imIbuf, imCbuf;
+  size_t imVcap = 0, imIcap = 0;
+  std::vector<std::unique_ptr<RenderBuffer>> imStaging;
+  // Replaced or needed only once while this frame was recorded; freed when the GPU has finished it.
+  std::vector<std::unique_ptr<RenderDescriptorSet>> frameSets;
+  std::vector<std::unique_ptr<RenderTexture>> frameTextures;
+  std::vector<std::unique_ptr<RenderFramebuffer>> frameFbs;
+};
+
+struct Renderer final : FrameResources {
+  FrameResources other;  // the previous frame, which the GPU may still draw (BeginFrame)
   std::unique_ptr<GpuBackend> gpu = CreateBackend();
   std::unique_ptr<RenderInterface> api;
   std::unique_ptr<RenderDevice> device;
   std::unique_ptr<RenderCommandQueue> queue;
-  std::unique_ptr<RenderCommandList> list, list2;  // list2: second half of a frame with V-Sync (Draw)
-  std::unique_ptr<RenderCommandFence> fence;
   std::unique_ptr<RenderSwapChain> swap;
-  std::unique_ptr<RenderCommandSemaphore> acquire;
   std::vector<std::unique_ptr<RenderCommandSemaphore>> release;
   std::vector<std::unique_ptr<RenderFramebuffer>> framebuffers;
   std::unique_ptr<RenderTexture> depth;
@@ -302,17 +336,12 @@ struct Renderer final {
   std::unique_ptr<RenderPipelineLayout> presentLayout;
   std::unique_ptr<RenderPipeline> presentPipe;
   std::unique_ptr<RenderShader> presentVs, presentPs;
-  std::unique_ptr<RenderBuffer> lutBuf;
   // Character shadows: shadow map (depth) and the pass that applies it (converted from shadowmap.psh).
   std::unique_ptr<RenderTexture> shadowDepth;
   std::unique_ptr<RenderFramebuffer> shadowFb, sceneFbRO;
   std::unique_ptr<RenderPipelineLayout> applyLayout;
   std::unique_ptr<RenderPipeline> applyPipe;
   std::unique_ptr<RenderShader> applyPs;
-  std::unique_ptr<RenderBuffer> applyBuf;
-  std::vector<std::unique_ptr<RenderDescriptorSet>> frameSets;  // sets that live until the end of the frame
-  std::vector<std::unique_ptr<RenderTexture>> frameTextures;  // textures replaced during the frame
-  std::vector<std::unique_ptr<RenderFramebuffer>> frameFbs;  // the same for framebuffers
   // Off-screen targets (draws with another RB_COLOR_INFO than the scene, e.g. the 640x360 glow).
   struct OffTarget {
     std::unique_ptr<RenderTexture> color, depth;
@@ -367,9 +396,7 @@ struct Renderer final {
   std::unique_ptr<RenderDescriptorSet> scaleSet;
   std::unique_ptr<RenderShader> scalePs;
   std::unique_ptr<RenderPipeline> scalePipe;
-  std::unique_ptr<RenderBuffer> scaleBuf;
   std::unique_ptr<RenderSampler> smaaLinear, smaaPoint;
-  std::unique_ptr<RenderBuffer> smaaBuf;
   std::unique_ptr<RenderTexture> smaaEdges, smaaWeights, smaaOut;
   std::unique_ptr<RenderFramebuffer> smaaEdgesFb, smaaWeightsFb, smaaOutFb;
   std::unique_ptr<RenderDescriptorSet> smaaEdgeSet, smaaWeightSet, smaaBlendSet, smaaPresentSet;
@@ -380,7 +407,6 @@ struct Renderer final {
   std::unique_ptr<RenderPipeline> depthCopyPipe;
   std::unique_ptr<RenderFramebuffer> depthCopyFb;
   std::unique_ptr<RenderDescriptorSet> depthCopySet;
-  std::unique_ptr<RenderBuffer> depthCopyBuf;
   std::unique_ptr<RenderPipelineLayout> layout;
   // key: (vertex shader << 48) | (pixel shader << 32) | RB_BLENDCONTROL
   std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
@@ -402,9 +428,9 @@ struct Renderer final {
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = TitleShaders().vs (nullptr = none)
   std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = TitleShaders().ps (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
-  std::unique_ptr<RenderBuffer> vbuf, ibuf, cbuf;
+  std::unique_ptr<RenderBuffer> vbuf;  // static arena, then two places for dynamic vertices
+  uint32_t arenaTop = 0;  // the arena was written up to here
   std::unique_ptr<RenderBuffer> readback;
-  size_t vbufSize = 0, ibufSize = 0, cbufSize = 0;
   // Textures t0-t3 and samplers s4-s7 (sampler sN of the title -> tN / s(N+4)).
   RenderDescriptorRange ranges[8] = {{RenderDescriptorRangeType::TEXTURE, 0, 1}, {RenderDescriptorRangeType::TEXTURE, 1, 1},
                                      {RenderDescriptorRangeType::TEXTURE, 2, 1}, {RenderDescriptorRangeType::TEXTURE, 3, 1},
@@ -471,8 +497,66 @@ struct Renderer final {
     return raw;
   }
 
-  // Like DropSets, but while a frame is being recorded: the sets may be in use in the command list, so they live until
-  // the end of the frame (frameSets).
+  void CreateFrameResources(FrameResources& f) {
+    auto constants = [&](uint64_t size) { return device->createBuffer(RenderBufferDesc::UploadBuffer(size, RenderBufferFlag::CONSTANT)); };
+    f.list = queue->createCommandList();
+    f.list2 = queue->createCommandList();
+    f.fence = device->createCommandFence();
+    f.acquire = device->createCommandSemaphore();
+    f.lutBuf = constants(256 * 16 + 256);
+    for (auto* b : {&f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.depthCopyBuf, &f.imCbuf}) *b = constants(256);
+    if (r3port::DebugMode()) f.stamps = device->createQueryPool(kStamps);
+  }
+
+  void WaitFor(FrameResources& f) {
+    if (!f.busy) return;
+    using Clock = std::chrono::steady_clock;
+    const auto asked = Clock::now();
+    queue->waitForCommandFence(f.fence.get());
+    f.busy = false;
+    f.dynamicBase = 0;
+    f.usesStaging = false;
+    if (!f.stamps) return;
+    f.stamps->queryResults();
+    const uint64_t* t = f.stamps->getResults();
+    const double gpuMs = t[1] >= t[0] && t[3] >= t[2] ? double((t[1] - t[0]) + (t[3] - t[2])) * 1e-6 : 0.0;
+    g_acc.gpu += gpuMs;
+    // The GPU was ready now, or, if there was nothing to wait for, after its work on this frame.
+    auto done = Clock::now();
+    if (done - asked < std::chrono::microseconds(50))
+      done = std::min(done, std::max(gpuDone, f.submitted) +
+                                std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(gpuMs)));
+    gpuDone = done;
+    if (f.gameFrame != Clock::time_point{}) latencies.push_back(std::chrono::duration<double, std::milli>(done - f.gameFrame).count());
+    f.gameFrame = {};
+  }
+  std::chrono::steady_clock::time_point gpuDone{};
+  std::vector<double> latencies;  // ms, for the latency log
+
+  // Afterwards the GPU uses nothing any more. Before a shared object is destroyed or overwritten by the CPU.
+  void WaitIdle() {
+    WaitFor(other);
+    WaitFor(*this);
+  }
+
+  // Makes the resources of the next frame free. If the last one was submitted without waiting for it, that is the older
+  // one of the two. ThreadMain calls it before it takes a frame of the game: time spent here does not age the frame.
+  void BeginFrame() {
+    if (!busy) return;
+    const auto t = std::chrono::steady_clock::now();
+    std::swap(static_cast<FrameResources&>(*this), other);
+    WaitFor(*this);
+    waitMs += MsSince(t);
+  }
+  double waitMs = 0;  // since the last frame drawn
+
+  void Stamp(uint32_t i) {
+    if (!stamps) return;
+    if (i == 0) list->resetQueryPool(stamps.get(), 0, kStamps);
+    list->writeTimestamp(stamps.get(), i);
+  }
+
+  // Like DropSets, but the GPU may still use the sets, for this frame or the previous one (frameSets).
   void DropSetsLater(uint64_t texKey) {
     for (auto it = sets.begin(); it != sets.end();) {
       const auto& k = it->first;
@@ -542,7 +626,7 @@ struct Renderer final {
   // The sampler heap of D3D12 has 2048 places, i.e. about 500 such sets, and this cache would grow without limit (new
   // levels; every change of filtering needs new sets). Therefore:
   //   - a change of filtering, or more than kSetTrim sets, empties the cache at the start of a frame
-  //     (the GPU has finished the previous one),
+  //     (after waiting for the GPU),
   //   - within a frame kSetLimit is a hard limit: above it a substitute set is used.
   static constexpr size_t kSetTrim = 256, kSetLimit = 440;
   uint32_t setFilterGen = 0;
@@ -551,6 +635,7 @@ struct Renderer final {
   void TrimSets() {
     const uint32_t gen = (g_gameFiltering ? 0x100u : 0u) | uint32_t(std::clamp(g_aniso.load(), 1, 16));
     if (gen != setFilterGen || sets.size() > kSetTrim) {
+      WaitIdle();  // freeing them later instead would need room for both in the sampler heap
       setFilterGen = gen;
       sets.clear();
       samplers.clear();
@@ -990,8 +1075,6 @@ struct Renderer final {
   std::unique_ptr<RenderShader> imVs, imPs;
   std::unique_ptr<RenderPipeline> imPipe;
   std::unique_ptr<RenderSampler> imSampler;
-  std::unique_ptr<RenderBuffer> imVbuf, imIbuf, imCbuf;
-  size_t imVcap = 0, imIcap = 0;
   RenderDescriptorRange imRanges[2] = {RenderDescriptorRange(RenderDescriptorRangeType::TEXTURE, 0, 1),
                                        RenderDescriptorRange(RenderDescriptorRangeType::SAMPLER, 1, 1)};
   struct ImTex {
@@ -1003,7 +1086,6 @@ struct Renderer final {
     std::weak_ptr<const r3port::OverlayTexture> source;
   };
   std::unordered_map<uint64_t, HostImTex> imTextures;  // OverlayTexture::id
-  std::vector<std::unique_ptr<RenderBuffer>> imStaging;  // staging buffers until the end of the frame
   std::vector<uint32_t> imIdx;
 
   // Texture of an overlay on the GPU (uploaded at first use).
@@ -1034,9 +1116,14 @@ struct Renderer final {
   // Overlays from the UI thread (r3port::Overlay) on top of the picture, while the command list is being recorded.
   void RenderHostOverlay(const r3port::OverlayFrame& f) {
     if (!imPipe || f.items.empty() || f.vertices.empty() || f.width <= 0 || f.height <= 0) return;
-    for (auto it = imTextures.begin(); it != imTextures.end();) {  // the GPU has finished the previous frame
-      if (it->second.source.expired()) it = imTextures.erase(it);
-      else ++it;
+    for (auto it = imTextures.begin(); it != imTextures.end();) {
+      if (it->second.source.expired()) {
+        frameTextures.push_back(std::move(it->second.im.tex));
+        frameSets.push_back(std::move(it->second.im.set));
+        it = imTextures.erase(it);
+      } else {
+        ++it;
+      }
     }
     if (!imWhite) {
       imWhite = std::make_shared<r3port::OverlayTexture>();
@@ -1118,7 +1205,6 @@ struct Renderer final {
     smp.mipmapMode = RenderMipmapMode::NEAREST;
     smp.addressU = smp.addressV = smp.addressW = RenderTextureAddressMode::CLAMP;
     imSampler = device->createSampler(smp);
-    imCbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
     return true;
   }
 
@@ -1194,6 +1280,7 @@ struct Renderer final {
   }
 
   void CreateFramebuffers() {
+    WaitIdle();
     framebuffers.clear();
     if (onHudTargets) SwapTargets();
     hudTargets = {};
@@ -1305,7 +1392,8 @@ struct Renderer final {
   }
 
   // Decodes the textures of the list on the worker threads, creates them and records their upload at the start of the
-  // command list. The upload buffer is kept: every frame waits for the GPU, and a new one costs page faults.
+  // command list. The upload buffer is kept, because a new one costs page faults. There is only one:
+  // after two frames with uploads this waits for the GPU.
   void Upload(const std::vector<TextureUpload>& ups) {
     if (ups.empty()) return;
     const auto start = std::chrono::steady_clock::now();
@@ -1326,6 +1414,8 @@ struct Renderer final {
         h = std::max(h / 2, 1u);
       }
     }
+    if (other.usesStaging) WaitFor(other);
+    usesStaging = true;
     if (total > stagingSize || stagingSize > kStagingBytes) {
       stagingSize = std::max(total, kStagingBytes);
       staging = device->createBuffer(RenderBufferDesc::UploadBuffer(stagingSize));
@@ -1390,7 +1480,10 @@ struct Renderer final {
           oldSize->second.second == u.height && oldLevels != texLevels.end() && oldLevels->second == count) {
         tex = old->second.get();
       } else {
-        if (old != textures.end()) DropSets(u.key);
+        if (old != textures.end()) {
+          DropSetsLater(u.key);
+          frameTextures.push_back(std::move(old->second));
+        }
         auto created =
             device->createTexture(RenderTextureDesc::Texture2D(u.width, u.height, count, RenderFormat::R8G8B8A8_UNORM));
         tex = created.get();
@@ -1433,15 +1526,12 @@ struct Renderer final {
     if (api) device = api->createDevice();
     error = device ? gpu->Attach(device.get(), DebugLog()) : std::string("no usable graphics card");
     if (!error.empty()) return false;
-    vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + kDynamicVertBytes, RenderBufferFlag::STORAGE));
-    vbufSize = size_t(kStaticArenaBytes) + kDynamicVertBytes;
+    vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + 2 * uint64_t(kDynamicVertBytes), RenderBufferFlag::STORAGE));
     queue = device->createCommandQueue(RenderCommandListType::DIRECT);
-    fence = device->createCommandFence();
-    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, kBufferCount));
+    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, BufferCount()));
     swap->resize();
-    list = queue->createCommandList();
-    list2 = queue->createCommandList();
-    acquire = device->createCommandSemaphore();
+    CreateFrameResources(*this);
+    CreateFrameResources(other);
     CreateFramebuffers();
 
     RenderSamplerDesc sd;  // LINEAR + WRAP by default
@@ -1503,8 +1593,6 @@ struct Renderer final {
       pd.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
       depthCopyPipe = device->createGraphicsPipeline(pd);
       Valid(depthCopyPipe, "depth copy");
-      depthCopyBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
-      lutBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256 * 16 + 256, RenderBufferFlag::CONSTANT));
     }
 
     // Character shadows: 1024x1024 shadow map (depth) and the pass that applies it to the scene.
@@ -1554,7 +1642,6 @@ struct Renderer final {
       pd.cullMode = RenderCullMode::NONE;
       applyPipe = device->createGraphicsPipeline(pd);
       Valid(applyPipe, "shadow pass");
-      applyBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
     }
 
     // SMAA: layout, shaders, pipelines, samplers (linear and nearest, clamp).
@@ -1619,7 +1706,6 @@ struct Renderer final {
         pd.cullMode = RenderCullMode::NONE;
         scalePipe = device->createGraphicsPipeline(pd);
         Valid(scalePipe, "resolution scale");
-        scaleBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
       }
       const ShaderCode fgPs[FrameGen::kPassCount] = {R3_SHADER(r3FgLumaPs), R3_SHADER(r3FgDownPs), R3_SHADER(r3FgCutPs),
                                                          R3_SHADER(r3FgCutSumPs), R3_SHADER(r3FgMatchPs), R3_SHADER(r3FgSmoothPs),
@@ -1646,7 +1732,6 @@ struct Renderer final {
       RenderSamplerDesc pt = lin;
       pt.minFilter = pt.magFilter = RenderFilter::NEAREST;
       smaaPoint = device->createSampler(pt);
-      smaaBuf = device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
     }
 
     // White 1x1 texture for draws without one; the SMAA tables (AreaTex RG8, SearchTex R8) as RGBA8.
@@ -1671,6 +1756,7 @@ struct Renderer final {
     const RenderCommandList* cmd = list.get();
     queue->executeCommandLists(&cmd, 1, nullptr, 0, nullptr, 0, fence.get());
     queue->waitForCommandFence(fence.get());
+    usesStaging = false;
     CreateSmaaTargets(sceneW, sceneH);  // now that AreaTex / SearchTex exist
     InitOverlays();
     DrainDebug("init");
@@ -1747,9 +1833,17 @@ struct Renderer final {
     list->setViewports(RenderViewport(ox, oy, vw, vh));
   }
 
-  // Writes to the static arena, before a new frame is drawn (the GPU has finished the previous one).
+  // Writes to the static arena, before a new frame is drawn. A new buffer goes behind all others, where the GPU does not
+  // read yet; for a changed one, or after the arena has started again, it has to finish first.
   void ApplyStatics(Frame& fr) {
     if (fr.statics.empty() || !vbuf) return;
+    const uint32_t top = arenaTop;
+    bool used = false;
+    for (const StaticWrite& w : fr.statics) {
+      used = used || w.offset < top;
+      arenaTop = std::max(arenaTop, w.offset + w.words * 4);
+    }
+    if (used) WaitIdle();
     auto* dst = static_cast<uint8_t*>(vbuf->map());
     for (const StaticWrite& w : fr.statics)
       if (uint64_t(w.offset) + uint64_t(w.words) * 4 <= kStaticArenaBytes)
@@ -1786,9 +1880,11 @@ struct Renderer final {
     if (swap->isEmpty() || !swap->acquireTexture(acquire.get(), &image)) return false;
     imStaging.clear();
     list->begin();
+    for (uint32_t i = 0; i < 3; ++i) Stamp(i);
     RenderTexture* tex = swap->getTexture(image);
     PresentPass(tex, image, swap->getWidth(), swap->getHeight(), realSet.get());
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
+    Stamp(3);
     list->end();
     if (gpu->ListError(list.get())) return false;
     while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
@@ -1797,17 +1893,19 @@ struct Renderer final {
     RenderCommandSemaphore* signal = release[image].get();
     const auto t1 = std::chrono::steady_clock::now();
     queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
+    busy = true;
+    submitted = t1;
     swap->present(image, &signal, 1);
-    queue->waitForCommandFence(fence.get());
+    WaitFor(*this);
     g_acc.frames++;
     g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
-    g_acc.gpu += MsSince(t1);
     return true;
   }
 
   // capture: keep the picture without the HUD; generate: show the intermediate frame and leave the real one to
   // PresentReal(). Returns true if the frame, with its texture uploads, went to the GPU.
   bool Draw(const Frame& fr, bool capture = false, bool generate = false) {
+    BeginFrame();
     const auto t0 = std::chrono::steady_clock::now();
     realPending = false;
     if (generate) {  // a capture gets the real frame, not the intermediate one
@@ -1817,6 +1915,7 @@ struct Renderer final {
     if (swap->isVsyncEnabled() != vsyncNow) swap->setVsyncEnabled(vsyncNow);
     if (UseVulkan() && swap->needsResize()) g_resized = true;  // another V-Sync mode needs a new swap chain
     if (g_resized.exchange(false)) {
+      WaitIdle();
       framebuffers.clear();
       if (!swap->resize()) {  // e.g. the window is closing: try again at the next draw
         g_resized = true;
@@ -1851,7 +1950,7 @@ struct Renderer final {
     // Scaling of the scene to the window (r3_present.hlsl): r3Map and r3Rect, filled in below when the window size is
     // known.
 
-    // Buffers of the frame (upload heap; they can be overwritten, because every frame waits for the GPU).
+    // Buffers of the frame (upload heap; BeginFrame has waited for them).
     auto fill = [&](std::unique_ptr<RenderBuffer>& buf, size_t& cap, const void* src, size_t n, RenderBufferDesc desc) {
       if (n > cap) {
         cap = n + n / 2 + 65536;
@@ -1867,8 +1966,10 @@ struct Renderer final {
     const bool any = ibytes && !fr.consts.empty() && vbuf;  // all vertices may be in the arena
     if (any) {
       if (vbytes && vbytes <= kDynamicVertBytes) {
+        if (other.dynamicBase == fr.dynamicBase) WaitFor(other);  // the same frame once more, or one between was left out
+        dynamicBase = fr.dynamicBase;
         auto* dst = static_cast<uint8_t*>(vbuf->map());
-        std::memcpy(dst + kStaticArenaBytes, fr.verts.data(), vbytes);
+        std::memcpy(dst + fr.dynamicBase, fr.verts.data(), vbytes);
         vbuf->unmap();
       }
       fill(ibuf, ibufSize, fr.indices.data(), ibytes, RenderBufferDesc::IndexBuffer(0, RenderHeapType::UPLOAD));
@@ -1880,13 +1981,14 @@ struct Renderer final {
       if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
       return false;
     }
-    frameSets.clear();  // the GPU has finished the previous frame
+    frameSets.clear();
     frameTextures.clear();
     frameFbs.clear();
     ++drawFrame;
     imStaging.clear();
     TrimSets();
     list->begin();
+    Stamp(0);
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
@@ -2210,6 +2312,7 @@ struct Renderer final {
       lutBuf->unmap();
     }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    Stamp(1);
     if (realPending) {
       // Frame generation: scene and intermediate frame go in a list of their own that does not use the back buffer. A
       // list that uses it waits on the GPU until the screen releases it, and its time looked like an overloaded card.
@@ -2219,6 +2322,7 @@ struct Renderer final {
         g_frameGen = false;
         if (anyAo) g_ao = 0;
         if (FILE* f = DebugLog()) std::fprintf(f, "frame generation off: command list rejected\n"), std::fflush(f);
+        WaitIdle();
         return false;
       }
       queue->executeCommandLists(list.get(), fence.get());
@@ -2233,12 +2337,14 @@ struct Renderer final {
       if (gpu->ListError(list.get())) {
         if (anyApply) g_shadowsOn = false;
         if (anyAo) g_ao = 0;
+        WaitIdle();
         return false;
       }
       queue->executeCommandLists(list.get(), nullptr);
       std::swap(list, list2);
       list->begin();
     }
+    Stamp(2);
     PresentPass(tex, image, w, h, sceneSet.get());
 
     std::filesystem::path shot;
@@ -2254,6 +2360,7 @@ struct Renderer final {
                               RenderTextureCopyLocation::Subresource(tex));
     }
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
+    Stamp(3);
     list->end();
 
     // Executing a list with an invalid call (Close != S_OK) loses the device. It is dropped and logged, and the
@@ -2266,6 +2373,7 @@ struct Renderer final {
       }
       if (anyApply) g_shadowsOn = false;
       if (anyAo) g_ao = 0;
+      WaitIdle();
       return false;
     }
     while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
@@ -2275,13 +2383,15 @@ struct Renderer final {
     DrainDebug("recording");
     const auto t1 = std::chrono::steady_clock::now();
     queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
+    busy = true;
+    submitted = t1;
     swap->present(image, &signal, 1);
-    queue->waitForCommandFence(fence.get());
+    if (!g_twoFrames || vsyncNow || capture || generate || !shot.empty()) WaitFor(*this);
     const auto t2 = std::chrono::steady_clock::now();
     // Hitch log: a frame that kept this thread busy for longer than one refresh at 60 Hz.
     static int slowLogs = 0;
     const double cpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    const double gpuMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    const double gpuMs = std::chrono::duration<double, std::milli>(t2 - t1).count() + std::exchange(waitMs, 0.0);
     if (cpuMs + gpuMs > 20.0 && slowLogs < 400) {
       if (FILE* f = DebugLog()) {
         ++slowLogs;
@@ -2295,7 +2405,6 @@ struct Renderer final {
     }
     g_acc.frames++;
     g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
-    g_acc.gpu += std::chrono::duration<double, std::milli>(t2 - t1).count();
     DrainDebug("after the frame");
     if (!shot.empty() && readback) {
       if (auto* p = static_cast<const unsigned char*>(readback->map())) {
@@ -2382,8 +2491,9 @@ struct FgPacer {
   double lagSum = 0, lagMax = 0;
   Clock::time_point lagAt = Clock::now();
   void Latency(Clock::time_point started) {
-    if (started == Clock::time_point{}) return;
-    const double ms = Ms(Clock::now() - started);
+    if (started != Clock::time_point{}) Latency(Ms(Clock::now() - started));
+  }
+  void Latency(double ms) {
     ++lagN;
     lagSum += ms;
     lagMax = std::max(lagMax, ms);
@@ -2393,8 +2503,9 @@ struct FgPacer {
     if (Clock::now() - lagAt < std::chrono::seconds(5)) return;
     lagAt = Clock::now();
     if (FILE* f = DebugLog(); f && lagN) {
-      std::fprintf(f, "latency game -> screen: average %.1f ms, max %.1f ms, %.1f game frames/s, %s queue, V-Sync %s\n",
-                   lagSum / lagN, lagMax, lagN / 5.0, g_lowLatency ? "short" : "normal", vsync ? "on" : "off");
+      std::fprintf(f, "latency game -> screen: average %.1f ms, max %.1f ms, %.1f game frames/s, %s queue, V-Sync %s, %s\n",
+                   lagSum / lagN, lagMax, lagN / 5.0, g_lowLatency ? "short" : "normal", vsync ? "on" : "off",
+                   g_twoFrames && !vsync ? "two frames in work" : "one frame in work");
       std::fflush(f);
     }
     lagN = 0;
@@ -2453,6 +2564,7 @@ void ThreadMain(void* window) {
       g_resized = true;
     }
     PollGameWindowKeys();
+    r.BeginFrame();
     bool fresh = false;
     {
       std::unique_lock<std::mutex> l(g_mu);
@@ -2484,7 +2596,12 @@ void ThreadMain(void* window) {
       r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());
       if (r.Draw(frame, fgOn && fresh, generate) && fresh) frame.uploads.clear();  // textures are uploaded only once
       if (fresh) ReleaseGame(frame.seq);
-      if (fresh && !r.realPending) pacer.Latency(frame.started);
+      if (fresh && !r.realPending) {
+        if (r.busy) r.gameFrame = frame.started;
+        else pacer.Latency(frame.started);
+      }
+      for (double ms : r.latencies) pacer.Latency(ms);
+      r.latencies.clear();
       if (r.realPending) {
         const auto mid = std::chrono::steady_clock::now();
         const auto half = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -2508,6 +2625,7 @@ void ThreadMain(void* window) {
       g_stats.fps = g_acc.frames / el;
       g_stats.cpuMs = g_acc.frames ? g_acc.cpu / g_acc.frames : 0;
       g_stats.gpuMs = g_acc.frames ? g_acc.gpu / g_acc.frames : 0;
+      g_stats.gpuBusy = g_acc.gpu / el / 10.0;
       g_stats.skippedPerSec = int(g_acc.skipped / el + 0.5);
       g_acc = StatAcc{};
       last = now;
@@ -2585,15 +2703,20 @@ void RequestScreenshot(const std::filesystem::path& bmp) {
 }
 
 Frame TakeFrame() {
+  static bool second = false;  // game thread only
+  second = !second;
+  const uint32_t base = kStaticArenaBytes + (second ? kDynamicVertBytes : 0);
   {
     std::lock_guard<std::mutex> l(g_mu);
     if (!g_framePool.empty()) {
       Frame f = std::move(g_framePool.back());
       g_framePool.pop_back();
+      f.dynamicBase = base;
       return f;
     }
   }
   Frame f;
+  f.dynamicBase = base;
   f.verts.reserve(4u << 20);
   f.indices.reserve(1u << 20);
   f.consts.reserve(300u * (kVsConstBytes + kPsConstBytes));

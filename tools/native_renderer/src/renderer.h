@@ -121,6 +121,7 @@ struct Frame {
   FrameVec<uint8_t> consts;  // constant blocks b0 / b1
   std::vector<Batch> batches;
   std::vector<TextureUpload> uploads;
+  uint32_t dynamicBase = kStaticArenaBytes;  // where `verts` go: two places in turn, because the GPU may still read the last frame
   float aspectY = 1.0f;  // 1 = 16:9; 16:10: (window width / height) / (16/9), i.e. 0.9 (R3HDAspectProjectionYScale)
   std::chrono::steady_clock::time_point started{};  // when the game started this frame (return of the previous SubmitFrame)
   uint64_t seq = 0;  // number given by SubmitFrame
@@ -170,7 +171,8 @@ void SetGammaRamp(bool pwl, const uint16_t* v);
 struct Stats {
   double fps = 0;  // frames drawn by the renderer
   double cpuMs = 0;  // CPU time to record one frame
-  double gpuMs = 0;  // from submission to completion on the GPU (includes Present)
+  double gpuMs = 0;  // work of the GPU on one frame, from its own clock (only with R3HD_NATIVE_DEBUG=1)
+  double gpuBusy = 0;  // the same in percent of the time
   int skippedPerSec = 0;  // game frames replaced before they were drawn
 };
 Stats GetStats();

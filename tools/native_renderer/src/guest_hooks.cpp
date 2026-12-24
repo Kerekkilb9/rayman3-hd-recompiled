@@ -678,7 +678,7 @@ bool CopyRange(ResolveCtx& rc, unsigned addr, unsigned n, uint32_t* where) {
   rc.frame.verts.resize(w0 + n / 4);
   SwapCopy(rc.frame.verts.data() + w0, src, n & ~3u);
   rc.vertBytes += n;
-  *where = r3plume::kStaticArenaBytes + uint32_t(w0 * 4);
+  *where = rc.frame.dynamicBase + uint32_t(w0 * 4);
   return true;
 }
 
@@ -964,9 +964,9 @@ void PerfOnPresent() {
   const r3plume::Stats ps = r3plume::GetStats();
   const double n = frames;
   REXLOG_INFO("R3PLUME perf: game {:.1f} fps | hooks {:.2f} ms (draws {:.2f}, Present {:.2f}, of which assembly {:.2f}) | "
-              "renderer {:.1f} fps, CPU {:.2f} ms, GPU {:.2f} ms, {} skipped/s",
+              "renderer {:.1f} fps, CPU {:.2f} ms, GPU {:.2f} ms ({:.0f}% busy), {} skipped/s",
               n / el, (pa.drawSec + pa.presentSec) * 1000.0 / n, pa.drawSec * 1000.0 / n, pa.presentSec * 1000.0 / n,
-              pa.resolveSec * 1000.0 / n, ps.fps, ps.cpuMs, ps.gpuMs, ps.skippedPerSec);
+              pa.resolveSec * 1000.0 / n, ps.fps, ps.cpuMs, ps.gpuMs, ps.gpuBusy, ps.skippedPerSec);
   REXLOG_INFO("R3PLUME per frame: {:.0f} draws, vertices {:.0f} KB copied + {:.0f} KB reused (arena: {:.0f} KB checked, "
               "{:.0f} KB uploaded, {:.1f} MB in use), shared pixel constants {:.0f}%, soft particles {:.1f}",
               double(pa.draws) / n, pa.vertBytes / 1024.0 / n, pa.reusedBytes / 1024.0 / n, pa.hashedBytes / 1024.0 / n,
@@ -1445,7 +1445,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       ReportMiss(Miss::Overflow, int(pd.batch.shader), int(pd.batch.pixel), 1, [] { return std::string("movie"); });
       return;
     }
-    const uint32_t vbase = r3plume::kStaticArenaBytes + uint32_t(rc.frame.verts.size() * 4);
+    const uint32_t vbase = rc.frame.dynamicBase + uint32_t(rc.frame.verts.size() * 4);
     rc.frame.verts.insert(rc.frame.verts.end(), pd.upVerts.begin(), pd.upVerts.end());
     unsigned char* cb = rc.frame.consts.data() + pd.batch.constOffset;
     std::memcpy(cb + r3plume::kHeaderOffset + offsetof(r3plume::DrawHeader, base), &vbase, 4);
@@ -1565,7 +1565,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       if (have)
         if (const unsigned char* src = frozen ? frozen : Ptr(unsigned(st.addr + from), have)) SwapCopy(rc.frame.verts.data() + w0, src, have);
       rc.vertBytes += n;
-      bases[s] = r3plume::kStaticArenaBytes + uint32_t(w0 * 4);
+      bases[s] = rc.frame.dynamicBase + uint32_t(w0 * 4);
       continue;
     }
     uint32_t v0;
@@ -1577,7 +1577,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       rc.frame.verts.resize(w0 + (bytes + 3) / 4, 0u);
       SwapCopy(rc.frame.verts.data() + w0, frozen, bytes & ~size_t(3));
       rc.vertBytes += bytes;
-      bases[s] = r3plume::kStaticArenaBytes + uint32_t(w0 * 4);
+      bases[s] = rc.frame.dynamicBase + uint32_t(w0 * 4);
     } else if (StaticStream(rc, st, &v0, &mesh)) {
       if (s == 0) meshKey = mesh;
       bases[s] = v0 + first * st.stride;
