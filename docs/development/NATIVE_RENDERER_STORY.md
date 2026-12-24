@@ -11,7 +11,8 @@ State: 24 December 2026, based on port 1.8.0. Still called experimental.
 
 Two steps:
 
-1. **Be faster than emulating the console's graphics chip.** Reached, see [Performance](#performance).
+1. **Be faster than emulating the console's graphics chip.** Reached: more than three times as fast on an integrated graphics
+   card, see [Performance](#performance).
 2. **Come close to the PC version of 2003.** That one is unlikely to be reached completely. It was compiled for PC
    processors, while this game is translated code of a console with another processor and another byte order, and the HD
    version draws more. Coming close would already be an achievement. Nothing has been measured yet. The plan is to compare
@@ -155,6 +156,18 @@ In the port, 1280x720, about 161 draws, both without the diagnostic call in ever
 | Average | 823 FPS | 611 FPS | +35 % |
 | Slowest 1 % | 539 FPS | 400 FPS | +35 % |
 | Processor time per frame | 2.07 ms | 4.01 ms | half |
+
+On the integrated Radeon 780M of the same laptop the difference is largest. Port, one place in Intro_17, about 136 draws,
+1920x1200 screen, ambient occlusion off:
+
+| Rendering resolution | Native | Emulated | |
+|---|---|---|---|
+| 720p | 474 FPS | 143 FPS | 3.3 times |
+| 1440p | 156 FPS | 40 FPS | 3.9 times |
+
+So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
+of this. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and smooths edges in its own
+way, the emulated one runs the title's smoothing.
 
 **What the steps brought**
 
