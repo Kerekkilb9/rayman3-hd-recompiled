@@ -40,8 +40,9 @@ constexpr bool IsResolvedKey(uint64_t key) { return (key >> 28) == 1; }
 
 // Vertex buffer on the GPU (root SRV t8): [static arena | dynamic vertices of the frame]. The arena keeps guest buffers
 // that do not change (level geometry); they are uploaded once and then only compared by hash.
+// All of it stays within 128 MB, the largest storage buffer that every Vulkan driver has to support.
 constexpr uint32_t kStaticArenaBytes = 96u << 20;
-constexpr uint32_t kDynamicVertBytes = 32u << 20;
+constexpr uint32_t kDynamicVertBytes = 16u << 20;
 
 // Write to the static arena: `words` dwords from Frame::staticData[data] to byte `offset`.
 struct StaticWrite {

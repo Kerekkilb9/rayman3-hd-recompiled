@@ -243,7 +243,7 @@ void CaptureOnPresent() {
 // Stream n: buffer object at 12836 + 4n, stride in dwords in the byte 12904 + n, fetch constant (physical address with
 // the offset of SetStreamSource) at 1912 - 8n.
 namespace {
-constexpr size_t kMaxVertWords = r3plume::kDynamicVertBytes / 4;  // dynamic vertices of one frame (32 MB)
+constexpr size_t kMaxVertWords = r3plume::kDynamicVertBytes / 4;  // dynamic vertices of one frame (16 MB)
 
 struct DeclEl {
   unsigned stream, offset, fmt, slot;
