@@ -345,10 +345,10 @@ class ModernFeaturesG6P206(unittest.TestCase):
     def test_player_variables(self):
         """The portable start drops every R3HD_ variable except those meant for the player."""
         import r3hd_portable
-        given = {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "R3HD_USER_HOME": "/elsewhere", "OTHER": "x"}
+        given = {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "R3HD_NATIVE_GPU": "780M", "R3HD_USER_HOME": "/elsewhere", "OTHER": "x"}
         with mock.patch.dict(os.environ, given, clear=True):
             r3hd_portable.clear_r3hd_overrides()
-            self.assertEqual(dict(os.environ), {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "OTHER": "x"})
+            self.assertEqual(dict(os.environ), {"R3HD_CPU": "avx2", "R3HD_NATIVE_DEBUG": "1", "R3HD_NATIVE_GPU": "780M", "OTHER": "x"})
 
     def test_cpu_program(self):
         """The best program that the processor can run; R3HD_CPU chooses another one, but never an impossible one."""

@@ -409,8 +409,9 @@ def prepare(home, source=None, *, releases=None, ask=False, log=print, preset=No
         return {"home": str(home), "data": "verified", "version": payload["version"]}
 
 
-# Variables meant for the player. They choose the processor program and the renderer's performance log, never a path.
-PLAYER_VARIABLES = ("R3HD_CPU", "R3HD_NATIVE_DEBUG")
+# Variables meant for the player. They choose the processor program, the graphics card and the
+# performance log of the renderer, never a path.
+PLAYER_VARIABLES = ("R3HD_CPU", "R3HD_NATIVE_DEBUG", "R3HD_NATIVE_GPU")
 
 
 def clear_r3hd_overrides():

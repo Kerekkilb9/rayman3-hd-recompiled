@@ -23,6 +23,7 @@
 #include <algorithm>
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -293,6 +294,21 @@ void WriteBmp(const std::filesystem::path& path, const unsigned char* bgra, uint
   std::fwrite(hdr, 1, 54, f);
   for (uint32_t y = 0; y < h; ++y) std::fwrite(bgra + size_t(y) * pitch, 1, row, f);
   std::fclose(f);
+}
+
+// R3HD_NATIVE_GPU: a part of the name of the graphics card, upper or lower case ("780M"). Empty: Plume takes the one with
+// the most memory of its own (Direct3D 12) or a dedicated one (Vulkan).
+std::string ChosenCard(const std::vector<std::string>& names) {
+  const char* v = std::getenv("R3HD_NATIVE_GPU");
+  if (!v || !*v) return {};
+  auto lower = [](std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  for (const std::string& name : names)
+    if (lower(name).find(lower(v)) != std::string::npos) return name;
+  if (FILE* f = DebugLog()) std::fprintf(f, "R3HD_NATIVE_GPU: there is no \"%s\"\n", v), std::fflush(f);
+  return {};
 }
 
 // What the CPU writes while it records a frame and the GPU reads while it draws it. There are two, so that one can be
@@ -1533,9 +1549,15 @@ struct Renderer final : FrameResources {
       return false;
     }
     api = gpu->CreateInterface();
-    if (api) device = api->createDevice();
+    if (api) device = api->createDevice(ChosenCard(api->getDeviceNames()));
     error = device ? gpu->Attach(device.get(), DebugLog()) : std::string("no usable graphics card");
     if (!error.empty()) return false;
+    if (FILE* f = DebugLog()) {
+      std::fprintf(f, "graphics card: %s, out of:", device->getDescription().name.c_str());
+      for (const std::string& name : api->getDeviceNames()) std::fprintf(f, " [%s]", name.c_str());
+      std::fprintf(f, "\n");
+      std::fflush(f);
+    }
     vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + 2 * uint64_t(kDynamicVertBytes), RenderBufferFlag::STORAGE));
     queue = device->createCommandQueue(RenderCommandListType::DIRECT);
     swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, buffers = BufferCount()));
