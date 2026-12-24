@@ -26,9 +26,10 @@ constexpr uint32_t kHeaderOffset = 256 * 16;  // c256: r3Slots, r3Base, r3Stride
 constexpr uint32_t kVsConstBytes = 4352;
 constexpr uint32_t kPsConstBytes = 4096;
 
-// Texture key of the scene depth copy (soft particles, C_NOOV_SOFT.psh, sampler 1). Keys of guest textures are address
-// << 32, so small numbers are free (0 = white, 1-2 = SMAA tables).
+// Texture key of the scene depth (soft particles, C_NOOV_SOFT.psh, sampler 1), and of a copy of it (CopySceneDepth). Keys of
+// guest textures are address << 32, so small numbers are free (0 = white, 1-2 = SMAA tables).
 constexpr uint64_t kSceneDepthTexKey = 3;
+constexpr uint64_t kSceneDepthCopyTexKey = 5;
 // Copy of the scene color (a 1280x720 render target of the title used as a texture, e.g. Glow + Mirrors): made just
 // before the draw that uses it.
 constexpr uint64_t kSceneColorTexKey = 4;
@@ -99,7 +100,7 @@ struct Batch {
   uint32_t resolveSrc = 0;  // kind 4: source target (0 = scene, otherwise the id of an off-screen target)
   uint32_t offscreen = 0;  // draw to an off-screen target (EDRAM outside the scene, e.g. the 640x360 glow)
   uint16_t offW = 0, offH = 0;  // size of that target in the title's pixels (at 1280x720)
-  bool softDepth = false;  // soft particles: copy the scene depth first (once per frame)
+  bool softDepth = false;  // soft particles: they read the scene depth
   uint64_t mesh = 0;  // static vertex buffer: MeshKey of its first triangle (level_geometry.h), 0 = none
   float viewport[4] = {0, 0, 1280, 720};  // viewport of the title (x, y, width, height), device + 13024-13036
 };

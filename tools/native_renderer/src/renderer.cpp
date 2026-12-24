@@ -327,7 +327,7 @@ struct FrameResources {
   uint32_t stampCount = 0;
   std::chrono::steady_clock::time_point submitted;
   std::chrono::steady_clock::time_point gameFrame{};  // Frame::started, if the latency log still waits for this frame
-  std::unique_ptr<RenderBuffer> lutBuf, applyBuf, scaleBuf, smaaBuf, depthCopyBuf;  // constants of single passes
+  std::unique_ptr<RenderBuffer> lutBuf, applyBuf, scaleBuf, smaaBuf;  // constants of single passes
   std::unique_ptr<RenderBuffer> ibuf, cbuf;
   size_t ibufSize = 0, cbufSize = 0;
   uint32_t dynamicBase = 0;  // Frame::dynamicBase of the vertices in use, 0 = none
@@ -439,7 +439,7 @@ struct Renderer final : FrameResources {
   };
   std::unordered_map<uint64_t, LateResolve> lateResolves;
 
-  // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthTexKey, with the
+  // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthCopyTexKey, with the
   // layout of the final pass (t0 + root CBV b0).
   std::unique_ptr<RenderShader> depthCopyVs, depthCopyPs;
   std::unique_ptr<RenderPipeline> depthCopyPipe;
@@ -542,7 +542,7 @@ struct Renderer final : FrameResources {
     f.fence = device->createCommandFence();
     f.acquire = device->createCommandSemaphore();
     f.lutBuf = constants(256 * 16 + 256);
-    for (auto* b : {&f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.depthCopyBuf, &f.imCbuf}) *b = constants(256);
+    for (auto* b : {&f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.imCbuf}) *b = constants(256);
     if (r3port::DebugMode()) f.stamps = device->createQueryPool(kStamps);
   }
 
@@ -724,9 +724,9 @@ struct Renderer final : FrameResources {
     std::array<uint64_t, 8> key;
     bool slotGame[4];
     for (int i = 0; i < 4; ++i) {
-      key[i] = textures.count(tex[i]) ? tex[i] : 0;
-      // Encoded depth must not be filtered; EDRAM copies (Resolve) are sampled as in the title, without anisotropy.
-      slotGame[i] = game || key[i] == kSceneDepthTexKey || IsResolvedKey(key[i]);
+      key[i] = tex[i] == kSceneDepthTexKey || textures.count(tex[i]) ? tex[i] : 0;
+      // Depth is not filtered; EDRAM copies (Resolve) are sampled as in the title, without anisotropy.
+      slotGame[i] = game || key[i] == kSceneDepthTexKey || key[i] == kSceneDepthCopyTexKey || IsResolvedKey(key[i]);
       key[4 + i] = uint64_t(samp[i]) | (slotGame[i] ? 0 : (0x10000 | (uint64_t(g_aniso.load()) << 20))) |
                    (hud ? 0x8000000000ull : 0);
     }
@@ -744,7 +744,8 @@ struct Renderer final : FrameResources {
     }
     auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
     for (uint32_t i = 0; i < 4; ++i) {
-      set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
+      if (key[i] == kSceneDepthTexKey) set->setTexture(i, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+      else set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
       set->setSampler(4 + i, Sampler(samp[i], slotGame[i], hud));
     }
     RenderDescriptorSet* raw = set.get();
@@ -1340,6 +1341,7 @@ struct Renderer final : FrameResources {
     lateResolves[b.resolveKey] = {empty ? nullptr : scene.get(), sceneW, sceneH, ClearColor(fr)};
     return true;
   }
+  static bool WritesDepth(const Batch& b) { return (b.depthCtl & 5) != 0; }  // depth write or stencil
   static bool Reads(const Batch& b, uint64_t key) {
     return b.kind != 4 && (b.tex[0] == key || b.tex[1] == key || b.tex[2] == key || b.tex[3] == key);
   }
@@ -1388,16 +1390,10 @@ struct Renderer final : FrameResources {
   }
 
   // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
-  void CopySceneDepth(float ox, float oy, float vw, float vh) {
+  void CopySceneDepth() {
     const Section time(*this, kCopies);
-    RenderTexture* dc = textures[kSceneDepthTexKey].get();
+    RenderTexture* dc = textures[kSceneDepthCopyTexKey].get();
     if (!dc || !depthCopyPipe || !depthCopySet || onHudTargets) return;
-    auto* p = static_cast<float*>(depthCopyBuf->map());
-    p[0] = ox;
-    p[1] = oy;
-    p[2] = vw / float(sceneW);
-    p[3] = vh / float(sceneH);
-    depthCopyBuf->unmap();
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dc, RenderTextureLayout::COLOR_WRITE));
     list->setFramebuffer(depthCopyFb.get());
@@ -1406,7 +1402,6 @@ struct Renderer final : FrameResources {
     list->setPipeline(depthCopyPipe.get());
     list->setGraphicsPipelineLayout(presentLayout.get());
     list->setGraphicsDescriptorSet(depthCopySet.get(), 0);
-    list->setGraphicsRootDescriptor(RenderBufferReference(depthCopyBuf.get()), 0);
     list->drawInstanced(3, 1, 0, 0);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dc, RenderTextureLayout::SHADER_READ));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
@@ -1474,9 +1469,10 @@ struct Renderer final : FrameResources {
     offs.clear();
     depthCopySet.reset();
     depthCopyFb.reset();
-    if (textures.count(kSceneDepthTexKey)) {
-      DropSets(kSceneDepthTexKey);
-      textures.erase(kSceneDepthTexKey);
+    DropSets(kSceneDepthTexKey);
+    if (textures.count(kSceneDepthCopyTexKey)) {
+      DropSets(kSceneDepthCopyTexKey);
+      textures.erase(kSceneDepthCopyTexKey);
     }
     if (textures.count(kSceneColorTexKey)) {
       DropSets(kSceneColorTexKey);
@@ -1547,7 +1543,7 @@ struct Renderer final : FrameResources {
       sceneColorFb = device->createFramebuffer(desc);
     }
     {
-      auto dc = device->createTexture(RenderTextureDesc::ColorTarget(w, h, RenderFormat::R8G8B8A8_UNORM));
+      auto dc = device->createTexture(RenderTextureDesc::ColorTarget(w, h, RenderFormat::R32_FLOAT));
       const RenderTexture* color = dc.get();
       RenderFramebufferDesc desc;
       desc.colorAttachments = &color;
@@ -1555,9 +1551,9 @@ struct Renderer final : FrameResources {
       depthCopyFb = device->createFramebuffer(desc);
       depthCopySet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
       depthCopySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
-      textures[kSceneDepthTexKey] = std::move(dc);
-      texSizes[kSceneDepthTexKey] = {w, h};
-      texLevels[kSceneDepthTexKey] = 1;
+      textures[kSceneDepthCopyTexKey] = std::move(dc);
+      texSizes[kSceneDepthCopyTexKey] = {w, h};
+      texLevels[kSceneDepthCopyTexKey] = 1;
     }
     textures[kSceneColorTexKey] = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
     texSizes[kSceneColorTexKey] = {w, h};
@@ -1772,12 +1768,12 @@ struct Renderer final : FrameResources {
       pd.cullMode = RenderCullMode::NONE;
       presentPipe = device->createGraphicsPipeline(pd);
       if (!Valid(presentPipe, "final pass")) return false;
-      // Depth copy for soft particles: the same layout (t0 + b0), RGBA8 target.
+      // Depth copy for soft particles: the same layout (t0; b0 is not used).
       depthCopyVs = Shader(R3_SHADER(r3DepthCopyVs), "VSMain");
       depthCopyPs = Shader(R3_SHADER(r3DepthCopyPs), "PSMain");
       pd.vertexShader = depthCopyVs.get();
       pd.pixelShader = depthCopyPs.get();
-      pd.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
+      pd.renderTargetFormat[0] = RenderFormat::R32_FLOAT;
       depthCopyPipe = device->createGraphicsPipeline(pd);
       Valid(depthCopyPipe, "depth copy");
     }
@@ -2260,7 +2256,8 @@ struct Renderer final : FrameResources {
       const RenderDescriptorSet* bound = nullptr;
       RenderPipeline* boundPipe = nullptr;
       bool afterAa = false;  // after the title's MLAA only the HUD is drawn
-      bool depthCopied = false;
+      uint64_t softDepth = kSceneDepthTexKey;  // what soft particles read: the depth itself or a copy of it
+      bool depthReading = false;               // the depth is bound to be read, not written
       bool sceneDirty = true;  // something was drawn since the last copy of the scene color
       uint32_t curOff = 0;  // current target: 0 = scene, otherwise off-screen
       OffTarget* curT = nullptr;
@@ -2272,6 +2269,22 @@ struct Renderer final : FrameResources {
           list->setFramebuffer(sceneFb.get());
           list->setScissors(RenderRect(0, 0, sceneW, sceneH));
         }
+      };
+      auto readDepth = [&](bool on) {
+        if (on == depthReading) return;
+        depthReading = on;
+        list->barriers(RenderBarrierStage::GRAPHICS,
+                       RenderTextureBarrier(depth.get(), on ? RenderTextureLayout::DEPTH_READ : RenderTextureLayout::DEPTH_WRITE));
+        if (!curT) list->setFramebuffer(on ? sceneFbRO.get() : sceneFb.get());
+      };
+      auto copyDepth = [&] {
+        readDepth(false);
+        CopySceneDepth();
+        softDepth = kSceneDepthCopyTexKey;
+        bindTarget();
+        bindScene();
+        bound = nullptr;
+        boundPipe = nullptr;
       };
       auto useTarget = [&](uint32_t id, uint32_t gw, uint32_t gh) {
         if (id == curOff) return;
@@ -2333,6 +2346,7 @@ struct Renderer final : FrameResources {
       auto drawBatches = [&](size_t from, bool hudOnly) {
       for (size_t bi = from; bi < fr.batches.size(); ++bi) {
         const Batch& b = fr.batches[bi];
+        if (b.kind != 0 || !b.softDepth || (aoAt && bi == aoAt)) readDepth(false);
         if (aoAt && bi == aoAt && !hudOnly) applyOcclusion();
         if (b.kind == 1) continue;
         if (hudOnly && b.kind != 5 && (b.kind != 0 || b.offscreen)) continue;
@@ -2374,27 +2388,21 @@ struct Renderer final : FrameResources {
         }
         if (b.clearDepth) list->clearDepthStencil(true, true, 1.0f, 0);
         if (b.kind == 4) {  // Resolve of the title: copy the depth at the same moment
-          // Copy of the scene depth (1280x720 target), if there are soft particles until the next one.
-          bool soft = false;
-          for (size_t i = bi + 1; i < fr.batches.size() && !soft; ++i) {
-            if (fr.batches[i].kind == 4 && (fr.batches[i].resolve & 0x80000000u)) break;
-            soft = fr.batches[i].softDepth;
-          }
-          if ((b.resolve & 0x80000000u) && g_softOn && soft) {
-            CopySceneDepth(ox, oy, vw, vh);
-            depthCopied = true;
-            bindScene();
-            bound = nullptr;
-            boundPipe = nullptr;
+          // Here the title copies its depth for soft particles. They can read the depth itself, unless something changes
+          // it before the last of them.
+          if (b.resolve & 0x80000000u) {
+            bool changed = false, copy = false;
+            for (size_t i = bi + 1; i < fr.batches.size(); ++i) {
+              const Batch& c = fr.batches[i];
+              if (c.kind == 4 && (c.resolve & 0x80000000u)) break;
+              if (c.kind != 0 || c.offscreen) continue;
+              if (c.softDepth) copy = changed;
+              if (WritesDepth(c)) changed = true;
+            }
+            softDepth = kSceneDepthTexKey;
+            if (copy && g_softOn) copyDepth();
           }
           continue;
-        }
-        if (b.softDepth && !depthCopied && g_softOn) {
-          CopySceneDepth(ox, oy, vw, vh);
-          depthCopied = true;
-          bindScene();
-          bound = nullptr;
-          boundPipe = nullptr;
         }
         if (b.kind == 3) {
           afterAa = true;
@@ -2444,7 +2452,16 @@ struct Renderer final : FrameResources {
           list->setPipeline(pipe);
         }
         uint64_t tex4[4] = {b.tex[0], b.tex[1], b.tex[2], b.tex[3]};
-        if (b.softDepth && !g_softOn) tex4[1] = 0;  // off: white = far away, particles without softening
+        if (b.softDepth) {
+          if (softDepth == kSceneDepthTexKey && WritesDepth(b)) {  // cannot read it at the same time
+            copyDepth();
+            boundPipe = pipe;
+            list->setPipeline(pipe);
+          }
+          // Off, or no depth of this size: 0 = far away, particles without softening.
+          tex4[1] = g_softOn && !curT && !onHudTargets ? softDepth : 0;
+          readDepth(tex4[1] == kSceneDepthTexKey);
+        }
         RenderDescriptorSet* set = Set(tex4, b.samp, b.hud || afterAa);
         if (set != bound) {
           bound = set;
@@ -2473,6 +2490,7 @@ struct Renderer final : FrameResources {
         list->drawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
         sceneDirty = true;
       }
+      readDepth(false);
       };
       drawBatches(0, false);
       if (aoAt && aoAt == fr.batches.size()) applyOcclusion();

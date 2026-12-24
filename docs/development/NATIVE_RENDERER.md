@@ -47,7 +47,8 @@ once if something later in the frame reads it (`ResolveLater`). Otherwise the pi
 begins. If that frame does not make a new copy first, the old one is made then (`MakeLateResolves`): the title may stop drawing
 and go on using the last picture, for example behind a menu. So no copy is lost.
 
-The depth is copied only if soft particles follow. SMAA and the red correction write to a second texture, which then becomes
+Soft particles (`C_NOOV_SOFT.psh`) read the depth itself while it is bound as read-only. The depth is copied only if the title
+changes it between its own copy and the last of these particles. SMAA and the red correction write to a second texture, which then becomes
 the scene (`SwapPicture`), instead of copying the result back.
 
 ### Two frames in work

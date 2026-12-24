@@ -102,6 +102,18 @@ float2 R3Snap(float2 uv, float2 size, float2 wpix) {
     return (q + saturate((p - q - 0.5) / w + 0.5)) / size;
 }
 
+// Depth of the scene behind this pixel, for soft particles (port_game_shaders.py). At most 0xFFFF00 of 24 bits: with an empty
+// background (depth 1.0) the inverse projection of the title divides by zero, or gives a negative view depth, and clip()
+// drops the particle (waves and smoke in front of the sky). 0xFFFF00 is about 16000 units away. No depth (a 1x1 texture):
+// far away as well.
+static float2 r3Pixel;
+float4 R3SceneDepth(Texture2D<float4> t) {
+    const float farthest = 16776960.0 / 16777215.0;
+    uint w, h;
+    t.GetDimensions(w, h);
+    return w > 1 ? min(t.Load(int3(int2(r3Pixel), 0)).rrrr, farthest) : farthest;
+}
+
 float4 R3Tex(float mask, uint slot, Texture2D<float4> t, SamplerState s, float2 uv) {
     const float2 dx = ddx(uv), dy = ddy(uv);
     const uint m = uint(mask + 0.5);

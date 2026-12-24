@@ -199,7 +199,7 @@ def port_ps(path):
     return '\n'.join(L), mask
 
 # HD+ corrections, off by default. A bit in r3Misc.y turns one on (guest_hooks.cpp, kFixLitUv / kFixLayers); without it
-# the shader computes exactly what the title computes.
+# the shader computes exactly what the title computes. And changes that are always on, with the same result.
 FIXES = {
     # 1t_d_lighting ignores the texture offset in c10 that the title sets (the charge trail stays gray).
     'r3vs_1t_d_lighting': [('float4x4 matUV : packoffset(c10);', 'float4 matUV[4] : packoffset(c10);'),
@@ -210,6 +210,11 @@ FIXES = {
                      ('srcTexture1_r3t, srcTexture1_r3s, input.uv)',
                       'srcTexture1_r3t, srcTexture1_r3s, (uint(r3Misc.y) & 8u) ? input.r3Uv2 : input.uv.xy)'),
                      ('    i.uv = r.t0.xyz;', '    i.uv = r.t0.xyz;\n    i.r3Uv2 = r.t1.xy;')],
+    # Soft particles: the title puts the depth together from three bytes of a copy, here it is read directly.
+    'r3ps_c_noov_soft': [('R3Tex(r3Misc.w, 1, depthTex_r3t, depthTex_r3s, newUV)', 'R3SceneDepth(depthTex_r3t)'),
+                         ('dot(depthColor.arg, float3( 65536.0/16777215.0, 256.0/16777215.0, 1.0/16777215.0) * 255.f)',
+                          'depthColor.r'),
+                         ('    i.uv = r.t0.xyz;', '    r3Pixel = r.pos.xy;\n    i.uv = r.t0.xyz;')],
     # 16:10: HUD, menus and subtitles keep their proportions. r3Misc.z = 0 (16:9) or the y scale around the center.
     'r3vs_2t_2d': [('    r.pos = o.pos;', '    r.pos = o.pos;\n    if (r3Misc.z > 0.0) r.pos.y *= r3Misc.z;')],
 }
