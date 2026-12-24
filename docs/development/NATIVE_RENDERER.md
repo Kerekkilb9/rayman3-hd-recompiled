@@ -8,6 +8,8 @@ It is experimental and off by default twice: the build leaves it out unless it i
 that contains it still starts with the emulated renderer until the player chooses **PC Settings > Renderer > Native
 (experimental)**.
 
+How it came to be, what went wrong and what is planned: [NATIVE_RENDERER_STORY.md](NATIVE_RENDERER_STORY.md).
+
 ## Why
 
 Emulating the GPU costs CPU time in every frame: the title writes commands for hardware that is not there, and the
@@ -90,7 +92,8 @@ python tools\native_renderer\make_shader_pack.py C:\R3HD\data\content C:\R3HD\ca
 ```
 
 Tested with Mesa's software driver (X11 and Wayland, validation layers without errors): two captured frames differ from the
-Direct3D 12 picture by 0.9 and 1.7 of 255 on average. **Not tested yet with a graphics card on Linux.**
+Direct3D 12 picture by 0.9 and 1.7 of 255 on average. With a graphics card tested on one PC: Radeon RX 9070 XT, Fedora 45,
+Mesa 26.3.2.
 
 ## Faster translated code
 
@@ -323,7 +326,7 @@ renderer, choose the emulated one in PC Settings and compare.
 
 ## Known limits
 
-- On Linux tested with a software driver only.
+- On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - HD texture mods do not show.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
 - On Windows tested on one PC (NVIDIA) and not yet through the whole game.
