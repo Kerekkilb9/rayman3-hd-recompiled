@@ -68,6 +68,21 @@ class D3D12Backend final : public GpuBackend {
     return FAILED(hr) ? long(hr) : 0;
   }
 
+  void SetBufferCount(RenderSwapChain* swap, uint32_t count) const override {
+    auto* s = static_cast<D3D12SwapChain*>(swap);
+    for (D3D12Texture& t : s->textures) {  // ResizeBuffers fails while somebody holds a picture
+      if (t.d3d) t.d3d->Release();
+      t.d3d = nullptr;
+    }
+    if (FAILED(s->d3d->ResizeBuffers(count, 0, 0, DXGI_FORMAT_UNKNOWN, s->swapChainFlags))) return;
+    s->textures.resize(count);
+    for (D3D12Texture& t : s->textures) {
+      t.device = s->textures[0].device;
+      t.desc = s->textures[0].desc;
+    }
+    s->desc.textureCount = count;
+  }
+
   Memory MemoryUse() const override {
     DXGI_QUERY_VIDEO_MEMORY_INFO local{}, sys{};
     IDXGIAdapter3* a3 = nullptr;

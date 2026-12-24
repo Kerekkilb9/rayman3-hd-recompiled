@@ -42,8 +42,14 @@ The files of the translated game code are not changed, so their pinned digest st
 ### Two frames in work
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had
-nothing to do during the recording: in 2560x1440 it was busy for 78 % of the time, and 87 % with real-time ambient
-occlusion on High.
+nothing to do during the recording. Measured on the test PC in 2560x1440 with real-time ambient occlusion on High, without
+a limit:
+
+| | FPS | card busy |
+|---|---|---|
+| one frame in work | 412 | 80 % |
+| two frames, two pictures in the swap chain | 431 | 86 % |
+| two frames, three pictures | 475 | 99 % |
 
 - Everything that the processor writes for a frame exists twice (`FrameResources`): command lists, constants, indices,
   overlay data. Dynamic vertices have two places behind the static arena (`Frame::dynamicBase`).
@@ -54,7 +60,12 @@ occlusion on High.
   necessary.
 - With V-Sync the screen sets the pace, and with frame generation the intermediate frame, so there the renderer still
   waits for the card after each frame. A frame rate limit below what the card can do also leaves nothing to gain.
-- The price is latency when the card is the slowest part: a frame waits until the card has finished the one before it.
+- Without V-Sync the swap chain has three pictures. With two, the card had to wait about 0.3 ms per frame until the screen
+  had let go of the older one. With V-Sync there are two, because a third one would make the queue longer
+  (`BufferCount`, `GpuBackend::SetBufferCount`).
+- When the card is the slowest part, a frame has to wait for the one before it. So the game may start its next frame only
+  when the renderer has taken the last one, as with V-Sync (`g_gpuBound`, `SubmitFrame`). Otherwise that frame would be
+  ready too early and get old in the queue.
 
 `Ctrl+T` (with `R3HD_NATIVE_DEBUG=1`) switches between one and two frames while the game runs. The performance log then
 shows the time of the card from its own time stamps and how much of the time it was busy.
@@ -338,7 +349,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
-| `R3HD_NATIVE_BUFFERS=3` | three pictures in the swap chain instead of two |
+| `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix

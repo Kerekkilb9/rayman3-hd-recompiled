@@ -166,13 +166,14 @@ In the port, 1280x720, about 161 draws, both without the diagnostic call in ever
 | Registers as local variables in 3,361 drawing functions | +6 % |
 | Programs for AVX2 and AVX-512 | +0.8 % and +2.1 % |
 | Waiting threads sleep (Linux) | 99.9 % to 1.7 % of a core while waiting |
+| Two frames in work, three pictures in the swap chain | +15 % when the graphics card is the slowest part |
 
 In the fork, in the high frame rate mode, this place went from about 1,310 to about 1,580-1,650 FPS. The Radeon RX 9070 XT with
 Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 
-**Where the time goes now.** Most of a frame is the game's own code. The graphics card is not busy all the time: only one
-frame is in work, so the card waits while the next one is recorded. In 2560x1440 it is busy for about 78 % of a frame, and
-87 % with real-time ambient occlusion on High.
+**Where the time goes now.** Most of a frame is the game's own code. With effects like real-time ambient occlusion the
+graphics card is the slowest part, and it is busy for 99 % of the time. Before, with one frame in work, it was 80 %: the card
+waited while the next frame was recorded.
 
 ## What is still missing
 
@@ -192,20 +193,18 @@ In this order for now, and nothing here is a promise.
 **To get closer to the PC version**
 
 4. Measure the PC version of 2003 in the same places.
-5. Two frames in work, so that the graphics card does not wait. Up to about 15 % without a frame rate limit, more when the
-   picture is simple. With a limit nothing changes.
-6. Let the compiler optimize with a profile of the running game.
-7. Better upscaling below 100 % resolution scale.
+5. Let the compiler optimize with a profile of the running game.
+6. Better upscaling below 100 % resolution scale.
 
 **The picture, always as an option**
 
-8. Sharper character shadows. The game uses 1024x1024.
-9. Texture filtering and anti-aliasing in the settings menu. The renderer has them already.
-10. Baked ambient occlusion calculated by the graphics card, behind the loading screen. Today the processor needs about 1 to
+7. Sharper character shadows. The game uses 1024x1024.
+8. Texture filtering and anti-aliasing in the settings menu. The renderer has them already.
+9. Baked ambient occlusion calculated by the graphics card, behind the loading screen. Today the processor needs about 1 to
     7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has almost
     nothing to do, so the work would not cost frames, and the level would start with its shadows. It also makes a finer
     grid possible, which keeps smaller details. The version for the processor stays as a fallback.
-11. Ultrawide screens. The hardest one, because the game skips everything outside a 16:9 picture.
+10. Ultrawide screens. The hardest one, because the game skips everything outside a 16:9 picture.
 
 ## Given back
 

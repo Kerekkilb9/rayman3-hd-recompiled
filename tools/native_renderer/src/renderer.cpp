@@ -110,11 +110,6 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
   }
   return RenderComparisonFunction::ALWAYS;
 }
-// Pictures of the window. R3HD_NATIVE_BUFFERS=3: to compare.
-uint32_t BufferCount() {
-  const char* v = std::getenv("R3HD_NATIVE_BUFFERS");
-  return v && *v == '3' ? 3 : 2;
-}
 constexpr uint32_t kStamps = 4;  // time stamps per frame: begin and end of the scene, begin and end of the final pass
 constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
 
@@ -167,8 +162,8 @@ void MergeOlderStatics(Frame& newer, Frame& older) {
 
 bool g_hasPending = false;
 bool g_started = false;  // the renderer is ready, or could not start; guarded by g_mu
-// Short queue, with V-Sync only. If the game starts its next frame right after submitting one, that frame then waits a
-// whole screen refresh for its turn while its controller input gets old. So SubmitFrame lets the game go on only when
+// Short queue, with V-Sync or when the GPU is the slowest part (g_gpuBound). If the game starts its next frame right after
+// submitting one, that frame then waits for its turn while its controller input gets old. So SubmitFrame lets the game go on only when
 // the renderer takes its frame or, with frame generation, when the intermediate frame has been shown.
 std::atomic<bool> g_lowLatency{true};
 uint64_t g_submitSeq = 0, g_releasedSeq = 0;  // guarded by g_mu
@@ -184,6 +179,8 @@ void ReleaseGame(uint64_t seq) {
 // it instead left the GPU without work during the recording. With V-Sync the screen sets the pace, and the renderer waits,
 // so that the queue stays short. Frame generation has a pace of its own.
 std::atomic<bool> g_twoFrames{true};
+// Without V-Sync: this thread had to wait for the GPU (BeginFrame).
+std::atomic<bool> g_gpuBound{false};
 std::atomic<bool> g_resized{false};
 // Scene resolution: 1280x720 times this value, 0 = size of the window.
 std::atomic<int> g_resScale{1};
@@ -229,6 +226,13 @@ std::atomic<bool> g_aoCharacters{false};  // real-time only: darken the characte
 // Frames per second, CPU time to record a frame, time the GPU works on it, and game frames that were replaced before they
 // were drawn. Averages of the last second.
 std::atomic<bool> g_vsync{true};
+// Pictures of the window. Without V-Sync three: the screen shows one until the next is flipped in, and with two the GPU
+// had to wait for it between two frames. With V-Sync a third one would only make the queue longer.
+uint32_t BufferCount() {
+  static const char* const v = std::getenv("R3HD_NATIVE_BUFFERS");  // to compare
+  if (v && (*v == '2' || *v == '3')) return uint32_t(*v - '0');
+  return !g_vsync && g_twoFrames ? 3 : 2;
+}
 
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
 void SetOption(const char* setting, int v) {
@@ -380,6 +384,7 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderFramebuffer> sceneColorFb;  // scene without depth (to compose the intermediate frame)
   bool realPending = false;  // PresentReal() still has to show the real frame
   bool vsyncNow = true;
+  uint32_t buffers = 0;  // BufferCount() of the swap chain
   double workMs = 0;  // frame generation: CPU + GPU work on the scene and the intermediate frame, without the wait for the screen
   std::unique_ptr<RenderShader> redPs;
   std::unique_ptr<RenderPipeline> redPipe;  // red correction of the title (converted from redcorrection.psh); layout and targets of SMAA
@@ -546,9 +551,14 @@ struct Renderer final : FrameResources {
     const auto t = std::chrono::steady_clock::now();
     std::swap(static_cast<FrameResources&>(*this), other);
     WaitFor(*this);
-    waitMs += MsSince(t);
+    const double ms = MsSince(t);
+    waitMs += ms;
+    const auto now = std::chrono::steady_clock::now();
+    g_gpuBound = ms > 0.2 * std::chrono::duration<double, std::milli>(now - lastBegin).count();
+    lastBegin = now;
   }
   double waitMs = 0;  // since the last frame drawn
+  std::chrono::steady_clock::time_point lastBegin{};
 
   void Stamp(uint32_t i) {
     if (!stamps) return;
@@ -1528,7 +1538,7 @@ struct Renderer final : FrameResources {
     if (!error.empty()) return false;
     vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + 2 * uint64_t(kDynamicVertBytes), RenderBufferFlag::STORAGE));
     queue = device->createCommandQueue(RenderCommandListType::DIRECT);
-    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, BufferCount()));
+    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, buffers = BufferCount()));
     swap->resize();
     CreateFrameResources(*this);
     CreateFrameResources(other);
@@ -1914,6 +1924,13 @@ struct Renderer final : FrameResources {
     }
     if (swap->isVsyncEnabled() != vsyncNow) swap->setVsyncEnabled(vsyncNow);
     if (UseVulkan() && swap->needsResize()) g_resized = true;  // another V-Sync mode needs a new swap chain
+    if (const uint32_t n = BufferCount(); n != buffers && !swap->isEmpty()) {
+      WaitIdle();
+      framebuffers.clear();
+      gpu->SetBufferCount(swap.get(), n);
+      buffers = n;
+      g_resized = true;
+    }
     if (g_resized.exchange(false)) {
       WaitIdle();
       framebuffers.clear();
@@ -2386,7 +2403,10 @@ struct Renderer final : FrameResources {
     busy = true;
     submitted = t1;
     swap->present(image, &signal, 1);
-    if (!g_twoFrames || vsyncNow || capture || generate || !shot.empty()) WaitFor(*this);
+    if (!g_twoFrames || vsyncNow || capture || generate || !shot.empty()) {
+      WaitFor(*this);
+      g_gpuBound = false;
+    }
     const auto t2 = std::chrono::steady_clock::now();
     // Hitch log: a frame that kept this thread busy for longer than one refresh at 60 Hz.
     static int slowLogs = 0;
@@ -2746,7 +2766,7 @@ void SubmitFrame(Frame&& frame) {
     g_pending.started = started;
     const uint64_t seq = g_pending.seq = ++g_submitSeq;
     g_hasPending = true;
-    if (g_lowLatency && g_vsync) {
+    if (g_lowLatency && (g_vsync || g_gpuBound)) {
       g_cv.notify_all();
       g_cv.wait_for(l, std::chrono::milliseconds(100), [seq] { return g_releasedSeq >= seq; });
     }

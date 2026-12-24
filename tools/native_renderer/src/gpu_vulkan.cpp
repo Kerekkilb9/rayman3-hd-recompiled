@@ -50,6 +50,14 @@ class VulkanBackend final : public GpuBackend {
   }
   long ListError(const RenderCommandList*) const override { return 0; }
 
+  void SetBufferCount(RenderSwapChain* swap, uint32_t count) const override {
+    auto* s = static_cast<VulkanSwapChain*>(swap);
+    VkSurfaceCapabilitiesKHR caps{};
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device_->physicalDevice, s->surface, &caps);
+    count = std::max(count, caps.minImageCount);
+    s->desc.textureCount = caps.maxImageCount ? std::min(count, caps.maxImageCount) : count;  // 0 = no limit
+  }
+
   Memory MemoryUse() const override {
     Memory m;
     if (!device_) return m;

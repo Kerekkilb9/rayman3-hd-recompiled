@@ -31,6 +31,10 @@ class GpuBackend {
   // Result of the last end(); 0 = good. A bad list must not be executed.
   virtual long ListError(const plume::RenderCommandList* list) const = 0;
 
+  // Another number of pictures for the window. Only while the GPU is idle, and before RenderSwapChain::resize(), which
+  // creates them. A refused change leaves the old number.
+  virtual void SetBufferCount(plume::RenderSwapChain* swap, uint32_t count) const = 0;
+
   virtual Memory MemoryUse() const = 0;
   // Graphics card and driver version: with another one the driver compiles every pipeline again.
   virtual std::string DriverId() const = 0;
