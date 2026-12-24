@@ -31,6 +31,10 @@ emulate, and the picture is under control: resolution, anti-aliasing and new eff
 
 It also began as an experiment, to find out whether it can be done at all.
 
+The picture is meant to be the same:
+
+![The same place with the emulated and the native renderer](native_renderer/emulated_and_native.jpg)
+
 ## Where the ideas came from
 
 | Project | What it gave |
@@ -52,6 +56,8 @@ The game helped as well: it ships the HLSL source of its shaders.
 | 22 December | Moved into MysteriousAeon's port, the hardest way of several. 16:10, high frame rates, frame generation, choice of the renderer in the settings. Own fork. Shaders compiled at the start, ambient occlusion, settings that change while the game runs, first Linux build with Vulkan in the night |
 | 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Programs for AVX2 and AVX-512, faster translated code, merge with port 1.8.0 |
 | 24 December | Resolution scale from 50 to 200 %, choices for the ambient occlusion |
+
+![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
 It went this fast because it stands on other people's work, and because the code is written with AI assistance (Claude). The
 direction, the decisions and the tests in the game are made by people.
@@ -84,6 +90,8 @@ They come from decisions made on the way:
 | Boards of the slide levels with black pieces | Two causes. Positions were not exact enough far from the center of the world. And the textures are only 16x16: the console packs such small ones together with their smaller copies, and we read from the wrong place |
 | Makuku's head stretched above 60 FPS | A bug of the port: blending two poses lost a part of the matrix. Fixed in the port too |
 | Objects at the top and bottom disappear in 16:10 | Another one of the port: the wider picture was not known to the code that skips invisible objects. Fixed in the port too |
+
+![Before and after: boards of a slide level, Makuku above 60 FPS, ambient occlusion on Rayman](native_renderer/problems.jpg)
 
 ### Behaviour
 
@@ -203,3 +211,5 @@ Problems of the port that turned up here go back to its author as small, separat
 - waiting threads on Linux: pull request #23,
 - start with Python 3.15 on Linux: pull request #24,
 - water above 60 FPS: to be confirmed with the emulated renderer first.
+
+The pictures show Rayman 3 HD, a game by Ubisoft. They are screenshots; no files of the game are part of this repository.
