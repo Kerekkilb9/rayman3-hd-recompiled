@@ -135,7 +135,9 @@ effect reaches farther than he is tall. The characters are now left out unless t
 
 ## Performance
 
-All numbers come from one laptop (Ryzen 7 260, GeForce RTX 5070 Laptop) unless noted. Compare only numbers inside one table:
+All numbers come from one laptop (Ryzen 7 260, GeForce RTX 5070 Laptop) unless noted. Its processor and its graphics
+card share one power budget: when one of them works harder, the other gets fewer watts and a lower clock. So the same place
+can differ by a few percent, unless the clock of the card is locked. Compare only numbers inside one table:
 the measured places, the resolution and the way of measuring differ between them.
 
 **Against emulation.** Separate recompilation, one place, about 159 draws:
@@ -166,13 +168,13 @@ In the port, 1280x720, about 161 draws, both without the diagnostic call in ever
 | Registers as local variables in 3,361 drawing functions | +6 % |
 | Programs for AVX2 and AVX-512 | +0.8 % and +2.1 % |
 | Waiting threads sleep (Linux) | 99.9 % to 1.7 % of a core while waiting |
-| Two frames in work, three pictures in the swap chain | +15 % when the graphics card is the slowest part |
+| Two frames in work, three pictures in the swap chain | +19 % when the graphics card is the slowest part, and 16 % less latency |
 
 In the fork, in the high frame rate mode, this place went from about 1,310 to about 1,580-1,650 FPS. The Radeon RX 9070 XT with
 Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 
 **Where the time goes now.** Most of a frame is the game's own code. With effects like real-time ambient occlusion the
-graphics card is the slowest part, and it is busy for 99 % of the time. Before, with one frame in work, it was 80 %: the card
+graphics card is the slowest part, and it is busy for 99 % of the time. Before, with one frame in work, it was 85 %: the card
 waited while the next frame was recorded.
 
 ## What is still missing

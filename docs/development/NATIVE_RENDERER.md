@@ -43,13 +43,12 @@ The files of the translated game code are not changed, so their pinned digest st
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had
 nothing to do during the recording. Measured on the test PC in 2560x1440 with real-time ambient occlusion on High, without
-a limit:
+a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -lgc`):
 
-| | FPS | card busy |
-|---|---|---|
-| one frame in work | 412 | 80 % |
-| two frames, two pictures in the swap chain | 431 | 86 % |
-| two frames, three pictures | 475 | 99 % |
+| | FPS | card busy | power of the card | latency |
+|---|---|---|---|---|
+| one frame in work | 297 | 85 % | 41 W | 10.1 ms |
+| two frames, three pictures in the swap chain | 353 | 99 % | 47 W | 8.5 ms |
 
 - Everything that the processor writes for a frame exists twice (`FrameResources`): command lists, constants, indices,
   overlay data. Dynamic vertices have two places behind the static arena (`Frame::dynamicBase`).
@@ -61,7 +60,7 @@ a limit:
 - With V-Sync the screen sets the pace, and with frame generation the intermediate frame, so there the renderer still
   waits for the card after each frame. A frame rate limit below what the card can do also leaves nothing to gain.
 - Without V-Sync the swap chain has three pictures. With two, the card had to wait about 0.3 ms per frame until the screen
-  had let go of the older one. With V-Sync there are two, because a third one would make the queue longer
+  had let go of the older one, and most of the gain was lost. With V-Sync there are two, because a third one would make the queue longer
   (`BufferCount`, `GpuBackend::SetBufferCount`).
 - When the card is the slowest part, a frame has to wait for the one before it. So the game may start its next frame only
   when the renderer has taken the last one, as with V-Sync (`g_gpuBound`, `SubmitFrame`). Otherwise that frame would be
