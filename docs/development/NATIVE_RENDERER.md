@@ -39,6 +39,17 @@ One PC, one scene: take it as an indication, not as a general result.
 
 The files of the translated game code are not changed, so their pinned digest stays the same.
 
+### Copies of the picture
+
+The title copies the whole picture up to five times per frame. Most of these copies were for its MLAA, which SMAA replaces, so
+nobody reads them, and on an integrated Radeon 780M they took 41 % of the time of the card in 1440p. Now a copy is only made at
+once if something later in the frame reads it (`ResolveLater`). Otherwise the picture stays in its target until the next frame
+begins. If that frame does not make a new copy first, the old one is made then (`MakeLateResolves`): the title may stop drawing
+and go on using the last picture, for example behind a menu. So no copy is lost.
+
+The depth is copied only if soft particles follow. SMAA and the red correction write to a second texture, which then becomes
+the scene (`SwapPicture`), instead of copying the result back.
+
 ### Two frames in work
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had

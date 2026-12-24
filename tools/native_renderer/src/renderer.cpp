@@ -427,6 +427,17 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderTexture> smaaEdges, smaaWeights, smaaOut;
   std::unique_ptr<RenderFramebuffer> smaaEdgesFb, smaaWeightsFb, smaaOutFb;
   std::unique_ptr<RenderDescriptorSet> smaaEdgeSet, smaaWeightSet, smaaBlendSet, smaaPresentSet;
+  // The same for smaaOut as the scene and the scene as smaaOut (SwapPicture).
+  std::unique_ptr<RenderFramebuffer> otherSceneFb, otherSceneFbRO;
+  std::unique_ptr<RenderDescriptorSet> otherEdgeSet, otherBlendSet, otherScaleSet;
+
+  // Copies of the picture that the title made and nothing has read so far (ResolveLater).
+  struct LateResolve {
+    RenderTexture* src;  // still has the picture until the next frame begins; nullptr: only `color`
+    uint32_t w, h;
+    RenderColor color;
+  };
+  std::unordered_map<uint64_t, LateResolve> lateResolves;
 
   // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthTexKey, with the
   // layout of the final pass (t0 + root CBV b0).
@@ -656,8 +667,7 @@ struct Renderer final : FrameResources {
   }
 
   // Resolve of the title (color copy): src -> texture `key` of the same size (created or replaced here).
-  void ResolveInto(uint64_t key, RenderTexture* src, uint32_t w, uint32_t h) {
-    const Section time(*this, kCopies);
+  RenderTexture* ResolveTarget(uint64_t key, uint32_t w, uint32_t h) {
     auto it = textures.find(key);
     auto sz = texSizes.find(key);
     if (it == textures.end() || sz == texSizes.end() || sz->second != std::make_pair(w, h)) {
@@ -669,7 +679,11 @@ struct Renderer final : FrameResources {
       texSizes[key] = {w, h};
       texLevels[key] = 1;
     }
-    RenderTexture* dst = textures[key].get();
+    return textures[key].get();
+  }
+  void ResolveInto(uint64_t key, RenderTexture* src, uint32_t w, uint32_t h) {
+    const Section time(*this, kCopies);
+    RenderTexture* dst = ResolveTarget(key, w, h);
     list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(src, RenderTextureLayout::COPY_SOURCE));
     list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(dst, RenderTextureLayout::COPY_DEST));
     list->copyTexture(dst, src);
@@ -1012,7 +1026,7 @@ struct Renderer final : FrameResources {
       desc.colorAttachmentsCount = 1;
       fb = device->createFramebuffer(desc);
     };
-    target(smaaEdges, smaaEdgesFb, RenderFormat::R8G8B8A8_UNORM);
+    target(smaaEdges, smaaEdgesFb, RenderFormat::R8G8_UNORM);
     target(smaaWeights, smaaWeightsFb, RenderFormat::R8G8B8A8_UNORM);
     target(smaaOut, smaaOutFb, kSwapFormat);
     auto set = [&](std::unique_ptr<RenderDescriptorSet>& s, std::initializer_list<const RenderTexture*> tex) {
@@ -1028,6 +1042,18 @@ struct Renderer final : FrameResources {
     set(smaaBlendSet, {scene.get(), smaaWeights.get()});
     smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
     smaaPresentSet->setTexture(0, smaaOut.get(), RenderTextureLayout::SHADER_READ);
+    {
+      const RenderTexture* color = smaaOut.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      desc.depthAttachment = depth.get();
+      otherSceneFb = device->createFramebuffer(desc);
+      desc.depthAttachmentReadOnly = true;
+      otherSceneFbRO = device->createFramebuffer(desc);
+    }
+    set(otherEdgeSet, {smaaOut.get()});
+    set(otherBlendSet, {smaaOut.get(), smaaWeights.get()});
     if (sceneScale > 0 && g_resPercent != 100) {
       Targets& t = hudTargets;
       t.w = uint32_t(ResPixels(1280));
@@ -1051,7 +1077,22 @@ struct Renderer final : FrameResources {
       set(t.workSet, {t.color.get()});
       set(scaleSet, {scene.get()});
       scaleSet->setTexture(1, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+      set(otherScaleSet, {smaaOut.get()});
+      otherScaleSet->setTexture(1, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
     }
+  }
+
+  // After a pass from the scene to smaaOut: smaaOut becomes the scene, which saves the copy back. The old picture stays
+  // where it was until the next pass of this kind or the next frame. Not on the HUD targets.
+  void SwapPicture() {
+    std::swap(scene, smaaOut);
+    std::swap(sceneFb, otherSceneFb);
+    std::swap(sceneFbRO, otherSceneFbRO);
+    std::swap(sceneColorFb, smaaOutFb);
+    std::swap(sceneSet, smaaPresentSet);
+    std::swap(smaaEdgeSet, otherEdgeSet);
+    std::swap(smaaBlendSet, otherBlendSet);
+    std::swap(scaleSet, otherScaleSet);
   }
 
   void SwapTargets() {
@@ -1098,9 +1139,10 @@ struct Renderer final : FrameResources {
     return true;
   }
 
+  bool SmaaReady() const { return smaaPresentSet && smaaEdgePipe && smaaWeightPipe && smaaBlendPipe; }
   // SMAA 1x on the scene -> smaaOut.
   bool RunSmaa() {
-    if (!smaaPresentSet || !smaaEdgePipe || !smaaWeightPipe || !smaaBlendPipe) return false;
+    if (!SmaaReady()) return false;
     auto* m = static_cast<float*>(smaaBuf->map());
     m[0] = 1.0f / float(sceneW);
     m[1] = 1.0f / float(sceneH);
@@ -1273,6 +1315,71 @@ struct Renderer final : FrameResources {
   }
 
   // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
+  // The title copies the whole picture up to five times per frame, mostly for its MLAA, which is replaced here, and then
+  // nobody reads the copies. So a copy that nothing later in the frame reads waits. It is made at the beginning of the
+  // next frame, unless that frame makes a new one first: the title may stop drawing and go on using the last picture, for
+  // example behind a menu. False: copy now.
+  bool ResolveLater(const Frame& fr, size_t at, size_t occlusionAt, bool aaSwaps) {
+    const Batch& b = fr.batches[at];
+    auto draws = [](const Batch& c) { return (c.kind == 0 && !c.offscreen) || c.kind == 2 || c.kind == 5; };
+    bool kept = true, leaves = false;  // the source keeps this picture; later draws go to another texture
+    for (size_t i = at + 1; i < fr.batches.size(); ++i) {
+      const Batch& c = fr.batches[i];
+      if (c.kind == 4 && c.resolveKey == b.resolveKey) return true;  // replaced before anything could read it
+      if (Reads(c, b.resolveKey)) return false;
+      if (c.kind == 5 || (!leaves && (draws(c) || i == occlusionAt))) kept = false;
+      if (c.kind == 3 && aaSwaps) {
+        if (leaves) kept = false;
+        leaves = true;
+      }
+    }
+    if (b.resolveSrc) return false;
+    bool empty = !occlusionAt || occlusionAt > at;  // nothing drawn yet: only the color of the clear
+    for (size_t i = 0; i < at && empty; ++i) empty = !draws(fr.batches[i]) && fr.batches[i].kind != 3;
+    if (!empty && (!kept || (!leaves && occlusionAt == fr.batches.size()))) return false;
+    lateResolves[b.resolveKey] = {empty ? nullptr : scene.get(), sceneW, sceneH, ClearColor(fr)};
+    return true;
+  }
+  static bool Reads(const Batch& b, uint64_t key) {
+    return b.kind != 4 && (b.tex[0] == key || b.tex[1] == key || b.tex[2] == key || b.tex[3] == key);
+  }
+  static RenderColor ClearColor(const Frame& fr) {  // as in the title; it shows through gaps in the sky
+    const uint32_t c = fr.clearColor;
+    return RenderColor(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, 1.0f);
+  }
+  // At the beginning of a frame, before the targets are cleared.
+  void MakeLateResolves(const Frame& fr) {
+    for (const auto& [key, late] : lateResolves) {
+      bool needed = std::any_of(fr.batches.begin(), fr.batches.end(), [&, k = key](const Batch& b) { return b.kind == 1 && Reads(b, k); });
+      if (!needed) {
+        const auto first = std::find_if(fr.batches.begin(), fr.batches.end(), [&, k = key](const Batch& b) {
+          return Reads(b, k) || (b.kind == 4 && b.resolveKey == k);
+        });
+        needed = first == fr.batches.end() || first->kind != 4;
+      }
+      if (!needed) continue;
+      if (static int logged = 0; logged < 40) {
+        ++logged;
+        if (FILE* f = DebugLog()) std::fprintf(f, "copy of the last picture made late: %llX\n", static_cast<unsigned long long>(key)), std::fflush(f);
+      }
+      if (late.src) {
+        ResolveInto(key, late.src, late.w, late.h);
+        continue;
+      }
+      RenderTexture* dst = ResolveTarget(key, late.w, late.h);
+      const RenderTexture* color = dst;
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      frameFbs.push_back(device->createFramebuffer(desc));
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dst, RenderTextureLayout::COLOR_WRITE));
+      list->setFramebuffer(frameFbs.back().get());
+      list->clearColor(0, late.color);
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dst, RenderTextureLayout::SHADER_READ));
+    }
+    lateResolves.clear();
+  }
+
   void CopySceneColor() {
     const Section time(*this, kCopies);
     ResolveInto(kSceneColorTexKey, scene.get(), sceneW, sceneH);
@@ -1306,17 +1413,13 @@ struct Renderer final : FrameResources {
     list->setFramebuffer(sceneFb.get());
   }
 
-  // SMAA at the place of the title's MLAA: scene (without HUD) -> smaaOut -> back to the scene; the HUD is drawn after
+  // SMAA at the place of the title's MLAA: scene (without HUD) -> smaaOut, which becomes the scene; the HUD is drawn after
   // it. Leaves the scene target set for further draws (the caller sets the viewport).
   bool SmaaIntoScene() {
     const Section time(*this, kSmaa);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
     const bool ok = RunSmaa();
-    if (ok) {
-      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COPY_SOURCE));
-      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_DEST));
-      list->copyTexture(scene.get(), smaaOut.get());
-    }
+    if (ok) SwapPicture();
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(sceneFb.get());
@@ -1324,10 +1427,10 @@ struct Renderer final : FrameResources {
     return true;
   }
 
-  // Red correction of the title (last pass over the picture): scene -> smaaOut -> back to the scene.
+  // Red correction of the title (last pass over the picture): scene -> smaaOut, which becomes the scene.
   void RedIntoScene(uint32_t constOffset) {
     const Section time(*this, kRed);
-    if (!redPipe || !smaaEdgeSet || !smaaOutFb) return;
+    if (!redPipe || !smaaEdgeSet || !smaaOutFb || !smaaPresentSet) return;
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COLOR_WRITE));
     list->setFramebuffer(smaaOutFb.get());
@@ -1338,9 +1441,13 @@ struct Renderer final : FrameResources {
     list->setGraphicsDescriptorSet(smaaEdgeSet.get(), 0);
     list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), constOffset), 0);
     list->drawInstanced(3, 1, 0, 0);
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COPY_SOURCE));
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_DEST));
-    list->copyTexture(scene.get(), smaaOut.get());
+    if (onHudTargets) {
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COPY_SOURCE));
+      list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_DEST));
+      list->copyTexture(scene.get(), smaaOut.get());
+    } else {
+      SwapPicture();
+    }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(sceneFb.get());
@@ -1352,6 +1459,12 @@ struct Renderer final : FrameResources {
     framebuffers.clear();
     if (onHudTargets) SwapTargets();
     hudTargets = {};
+    lateResolves.clear();
+    otherSceneFb.reset();
+    otherSceneFbRO.reset();
+    otherEdgeSet.reset();
+    otherBlendSet.reset();
+    otherScaleSet.reset();
     scaleSet.reset();
     for (auto& [id, o] : offs) {  // the size depends on the scene; they come back at their next use
       if (o.color) frameTextures.push_back(std::move(o.color));
@@ -1746,7 +1859,7 @@ struct Renderer final : FrameResources {
         Valid(p, what);
         return p;
       };
-      smaaEdgePipe = pipe(0, RenderFormat::R8G8B8A8_UNORM, "SMAA edges");
+      smaaEdgePipe = pipe(0, RenderFormat::R8G8_UNORM, "SMAA edges");
       smaaWeightPipe = pipe(2, RenderFormat::R8G8B8A8_UNORM, "SMAA weights");
       smaaBlendPipe = pipe(4, kSwapFormat, "SMAA blend");
       redPs = Shader(title.red, "PSMain");
@@ -2071,6 +2184,7 @@ struct Renderer final : FrameResources {
     TrimSets();
     list->begin();
     BeginStamps(kUpload);
+    MakeLateResolves(fr);
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
@@ -2133,10 +2247,7 @@ struct Renderer final : FrameResources {
     list->setFramebuffer(sceneFb.get());
     list->setViewports(RenderViewport(ox, oy, vw, vh));
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
-    {
-      const uint32_t cc = fr.clearColor;  // as in the title; it shows through gaps in the sky
-      list->clearColor(0, RenderColor(((cc >> 16) & 255) / 255.0f, ((cc >> 8) & 255) / 255.0f, (cc & 255) / 255.0f, 1.0f));
-    }
+    list->clearColor(0, ClearColor(fr));
     list->clearDepthStencil(true, true, 1.0f, 0);
     if (any) {
       RenderIndexBufferView iview(ibuf.get(), uint32_t(ibytes), RenderFormat::R32_UINT);
@@ -2227,6 +2338,9 @@ struct Renderer final : FrameResources {
         if (hudOnly && b.kind != 5 && (b.kind != 0 || b.offscreen)) continue;
         // Color resolve: copy of the current contents of a target to a texture (e.g. scene -> glow, glow -> AutoGlow).
         if (b.kind == 4 && b.resolveKey) {
+          // The scene changes its texture at the title's MLAA if SMAA runs (SwapPicture) or the HUD has its own targets.
+          const bool aaSwaps = (g_aaOn && SmaaReady()) || (hudTargets.color && scaleSet && gpu->Valid(scalePipe.get()));
+          if (!capture && !generate && ResolveLater(fr, bi, aoAt, aaSwaps)) continue;
           RenderTexture* src = scene.get();
           uint32_t sw = sceneW, sh = sceneH;
           if (b.resolveSrc) {
@@ -2260,7 +2374,13 @@ struct Renderer final : FrameResources {
         }
         if (b.clearDepth) list->clearDepthStencil(true, true, 1.0f, 0);
         if (b.kind == 4) {  // Resolve of the title: copy the depth at the same moment
-          if ((b.resolve & 0x80000000u) && g_softOn) {  // copy of the scene depth (1280x720 target)
+          // Copy of the scene depth (1280x720 target), if there are soft particles until the next one.
+          bool soft = false;
+          for (size_t i = bi + 1; i < fr.batches.size() && !soft; ++i) {
+            if (fr.batches[i].kind == 4 && (fr.batches[i].resolve & 0x80000000u)) break;
+            soft = fr.batches[i].softDepth;
+          }
+          if ((b.resolve & 0x80000000u) && g_softOn && soft) {
             CopySceneDepth(ox, oy, vw, vh);
             depthCopied = true;
             bindScene();
