@@ -111,7 +111,10 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
   }
   return RenderComparisonFunction::ALWAYS;
 }
-constexpr uint32_t kStamps = 4;  // time stamps per frame: begin and end of the scene, begin and end of the final pass
+constexpr uint32_t kStamps = 64;  // time stamps per frame at most
+// Parts of a frame for the performance log. A time stamp stands where one part ends and the next begins.
+enum GpuPart : uint8_t { kUpload, kShadowMap, kScene, kShadows, kOcclusion, kCopies, kSmaa, kScale, kRed, kHud, kFinal, kIdle, kGpuParts };
+constexpr const char* kGpuPartNames[kGpuParts] = {"upload", "shadow map", "scene", "shadows", "occlusion", "copies", "SMAA", "scaling", "red correction", "HUD", "final pass", ""};
 constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
 
 std::once_flag g_once;
@@ -242,6 +245,7 @@ void SetOption(const char* setting, int v) {
 struct StatAcc {
   int frames = 0, skipped = 0;
   double cpu = 0, gpu = 0;
+  std::array<double, kGpuParts> parts{};
 };
 StatAcc g_acc;  // renderer thread (skipped: guarded by g_mu)
 Stats g_stats;  // guarded by g_mu
@@ -319,6 +323,8 @@ struct FrameResources {
   bool busy = false;  // submitted, and nobody has waited for `fence` yet
   std::unique_ptr<RenderCommandSemaphore> acquire;
   std::unique_ptr<RenderQueryPool> stamps;  // kStamps, only with R3HD_NATIVE_DEBUG=1
+  std::array<GpuPart, kStamps> stampPart{};  // what begins at each stamp
+  uint32_t stampCount = 0;
   std::chrono::steady_clock::time_point submitted;
   std::chrono::steady_clock::time_point gameFrame{};  // Frame::started, if the latency log still waits for this frame
   std::unique_ptr<RenderBuffer> lutBuf, applyBuf, scaleBuf, smaaBuf, depthCopyBuf;  // constants of single passes
@@ -540,7 +546,13 @@ struct Renderer final : FrameResources {
     if (!f.stamps) return;
     f.stamps->queryResults();
     const uint64_t* t = f.stamps->getResults();
-    const double gpuMs = t[1] >= t[0] && t[3] >= t[2] ? double((t[1] - t[0]) + (t[3] - t[2])) * 1e-6 : 0.0;
+    double gpuMs = 0;
+    for (uint32_t i = 0; i + 1 < f.stampCount; ++i) {
+      if (f.stampPart[i] == kIdle || t[i + 1] < t[i]) continue;
+      const double ms = double(t[i + 1] - t[i]) * 1e-6;
+      g_acc.parts[f.stampPart[i]] += ms;
+      gpuMs += ms;
+    }
     g_acc.gpu += gpuMs;
     // The GPU was ready now, or, if there was nothing to wait for, after its work on this frame.
     auto done = Clock::now();
@@ -576,11 +588,35 @@ struct Renderer final : FrameResources {
   double waitMs = 0;  // since the last frame drawn
   std::chrono::steady_clock::time_point lastBegin{};
 
-  void Stamp(uint32_t i) {
-    if (!stamps) return;
-    if (i == 0) list->resetQueryPool(stamps.get(), 0, kStamps);
-    list->writeTimestamp(stamps.get(), i);
+  // Time stamps. BeginStamps after begin(), EndStamps before the last end() of the frame. kIdle: between two lists.
+  GpuPart part = kIdle;  // now
+  void BeginStamps(GpuPart first) {
+    stampCount = 0;
+    if (stamps) list->resetQueryPool(stamps.get(), 0, kStamps);
+    Mark(first);
   }
+  void Mark(GpuPart next) {
+    part = next;
+    if (!stamps || stampCount >= kStamps - 1) return;  // the last one is for EndStamps
+    stampPart[stampCount] = next;
+    list->writeTimestamp(stamps.get(), stampCount++);
+  }
+  void EndStamps() {
+    part = kIdle;
+    if (!stamps) return;
+    stampPart[stampCount] = kIdle;
+    list->writeTimestamp(stamps.get(), stampCount++);
+    if (UseVulkan())  // it gives no results at all while one is missing
+      for (uint32_t i = stampCount; i < kStamps; ++i) list->writeTimestamp(stamps.get(), i);
+  }
+  // A pass in the middle of another part.
+  struct Section {
+    Renderer& r;
+    const GpuPart before;
+    Section(Renderer& renderer, GpuPart now) : r(renderer), before(renderer.part) { r.Mark(now); }
+    ~Section() { r.Mark(before); }
+    Section(const Section&) = delete;
+  };
 
   // Like DropSets, but the GPU may still use the sets, for this frame or the previous one (frameSets).
   void DropSetsLater(uint64_t texKey) {
@@ -621,6 +657,7 @@ struct Renderer final : FrameResources {
 
   // Resolve of the title (color copy): src -> texture `key` of the same size (created or replaced here).
   void ResolveInto(uint64_t key, RenderTexture* src, uint32_t w, uint32_t h) {
+    const Section time(*this, kCopies);
     auto it = textures.find(key);
     auto sz = texSizes.find(key);
     if (it == textures.end() || sz == texSizes.end() || sz->second != std::make_pair(w, h)) {
@@ -1035,6 +1072,7 @@ struct Renderer final : FrameResources {
   // The scene and its depth into the unscaled targets, which are the current ones afterwards. from, to: rectangle of the
   // picture in both (x, y, width, height).
   bool ToHudTargets(const std::array<float, 4>& from, const std::array<float, 4>& to) {
+    const Section time(*this, kScale);
     Targets& t = hudTargets;
     if (onHudTargets || !t.color || !scaleSet || !gpu->Valid(scalePipe.get())) return false;
     auto* m = static_cast<float*>(scaleBuf->map());
@@ -1236,6 +1274,7 @@ struct Renderer final : FrameResources {
 
   // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
   void CopySceneColor() {
+    const Section time(*this, kCopies);
     ResolveInto(kSceneColorTexKey, scene.get(), sceneW, sceneH);
     list->setFramebuffer(sceneFb.get());
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
@@ -1243,6 +1282,7 @@ struct Renderer final : FrameResources {
 
   // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
   void CopySceneDepth(float ox, float oy, float vw, float vh) {
+    const Section time(*this, kCopies);
     RenderTexture* dc = textures[kSceneDepthTexKey].get();
     if (!dc || !depthCopyPipe || !depthCopySet || onHudTargets) return;
     auto* p = static_cast<float*>(depthCopyBuf->map());
@@ -1269,6 +1309,7 @@ struct Renderer final : FrameResources {
   // SMAA at the place of the title's MLAA: scene (without HUD) -> smaaOut -> back to the scene; the HUD is drawn after
   // it. Leaves the scene target set for further draws (the caller sets the viewport).
   bool SmaaIntoScene() {
+    const Section time(*this, kSmaa);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
     const bool ok = RunSmaa();
     if (ok) {
@@ -1285,6 +1326,7 @@ struct Renderer final : FrameResources {
 
   // Red correction of the title (last pass over the picture): scene -> smaaOut -> back to the scene.
   void RedIntoScene(uint32_t constOffset) {
+    const Section time(*this, kRed);
     if (!redPipe || !smaaEdgeSet || !smaaOutFb) return;
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::COLOR_WRITE));
@@ -1834,6 +1876,7 @@ struct Renderer final : FrameResources {
   }
 
   void ApplyShadows(const Batch& b, const Frame& fr, float ox, float oy, float vw, float vh) {
+    const Section time(*this, kShadows);
     (void)fr;
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
     list->setFramebuffer(sceneFbRO.get());
@@ -1912,11 +1955,11 @@ struct Renderer final : FrameResources {
     if (swap->isEmpty() || !swap->acquireTexture(acquire.get(), &image)) return false;
     imStaging.clear();
     list->begin();
-    for (uint32_t i = 0; i < 3; ++i) Stamp(i);
+    BeginStamps(kFinal);
     RenderTexture* tex = swap->getTexture(image);
     PresentPass(tex, image, swap->getWidth(), swap->getHeight(), realSet.get());
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
-    Stamp(3);
+    EndStamps();
     list->end();
     if (gpu->ListError(list.get())) return false;
     while (release.size() < swap->getTextureCount()) release.push_back(device->createCommandSemaphore());
@@ -2027,7 +2070,7 @@ struct Renderer final : FrameResources {
     imStaging.clear();
     TrimSets();
     list->begin();
-    Stamp(0);
+    BeginStamps(kUpload);
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
@@ -2056,6 +2099,7 @@ struct Renderer final : FrameResources {
       return RenderViewport(ox + b.viewport[0] * sx, oy + b.viewport[1] * sy, b.viewport[2] * sx, b.viewport[3] * sy);
     };
 
+    Mark(kShadowMap);
     // 1. Shadow map: the characters into the 1024x1024 depth buffer, each in its tile (viewport of the title).
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(shadowDepth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(shadowFb.get());
@@ -2082,6 +2126,7 @@ struct Renderer final : FrameResources {
     }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(shadowDepth.get(), RenderTextureLayout::SHADER_READ));
 
+    Mark(kScene);
     // 2. The scene in the order of the title; the shadow pass (kind 2) interrupts it for a moment.
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
@@ -2145,6 +2190,7 @@ struct Renderer final : FrameResources {
         baked.Stop();
       }
       auto applyOcclusion = [&] {
+        const Section time(*this, kOcclusion);
         useTarget(0, 0, 0);
         const RenderViewport p = sceneViewport(*aoLens);
         aoView.x = p.x;
@@ -2242,6 +2288,7 @@ struct Renderer final : FrameResources {
             fg.Capture(list.get(), scene.get(), sceneW, sceneH);
             changed = true;
           }
+          Mark(kHud);
           if (changed) {
             bindTarget();
             list->setViewports(RenderViewport(ox, oy, vw, vh));
@@ -2351,7 +2398,7 @@ struct Renderer final : FrameResources {
       lutBuf->unmap();
     }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
-    Stamp(1);
+    Mark(kIdle);
     if (realPending) {
       // Frame generation: scene and intermediate frame go in a list of their own that does not use the back buffer. A
       // list that uses it waits on the GPU until the screen releases it, and its time looked like an overloaded card.
@@ -2383,7 +2430,7 @@ struct Renderer final : FrameResources {
       std::swap(list, list2);
       list->begin();
     }
-    Stamp(2);
+    Mark(kFinal);
     PresentPass(tex, image, w, h, sceneSet.get());
 
     std::filesystem::path shot;
@@ -2399,7 +2446,7 @@ struct Renderer final : FrameResources {
                               RenderTextureCopyLocation::Subresource(tex));
     }
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
-    Stamp(3);
+    EndStamps();
     list->end();
 
     // Executing a list with an invalid call (Close != S_OK) loses the device. It is dropped and logged, and the
@@ -2669,6 +2716,13 @@ void ThreadMain(void* window) {
       g_stats.gpuMs = g_acc.frames ? g_acc.gpu / g_acc.frames : 0;
       g_stats.gpuBusy = g_acc.gpu / el / 10.0;
       g_stats.skippedPerSec = int(g_acc.skipped / el + 0.5);
+      g_stats.gpuParts.clear();
+      for (int i = 0; i < kIdle && g_acc.frames; ++i) {
+        char text[64];
+        if (g_acc.parts[i] <= 0) continue;
+        std::snprintf(text, sizeof text, "%s%s %.3f", g_stats.gpuParts.empty() ? "" : ", ", kGpuPartNames[i], g_acc.parts[i] / g_acc.frames);
+        g_stats.gpuParts += text;
+      }
       g_acc = StatAcc{};
       last = now;
     }

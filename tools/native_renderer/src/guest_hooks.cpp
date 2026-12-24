@@ -972,6 +972,7 @@ void PerfOnPresent() {
               double(pa.draws) / n, pa.vertBytes / 1024.0 / n, pa.reusedBytes / 1024.0 / n, pa.hashedBytes / 1024.0 / n,
               pa.staticUpBytes / 1024.0 / n, g_arenaTop / 1048576.0, pa.psTotal ? 100.0 * pa.psReused / pa.psTotal : 0.0,
               double(pa.softDraws) / n);
+  if (!ps.gpuParts.empty()) REXLOG_INFO("R3PLUME GPU ms per frame: {}", ps.gpuParts);
   frames = 0;
   g_perf = {};
   last = now;

@@ -344,7 +344,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the emulated renderer only the frame rate; F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |

@@ -15,7 +15,8 @@ Two steps:
    card, see [Performance](#performance).
 2. **Come close to the PC version of 2003.** That one is unlikely to be reached completely. It was compiled for PC
    processors, while this game is translated code of a console with another processor and another byte order, and the HD
-   version draws more. Coming close would already be an achievement. Nothing has been measured yet. The plan is to compare
+   version draws more. Coming close would already be an achievement. There is a first measurement
+   ([below](#performance)). The plan is to compare
    the same place in both games:
    - frames per second without a limit,
    - load of the processor and the graphics card at a steady 60 FPS. This is the honest number, because without a limit this port
@@ -169,6 +170,20 @@ The picture was the same in both. So on such a card 1440p with 60 FPS is only po
 of this. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and smooths edges in its own
 way, the emulated one runs the title's smoothing.
 
+**Against the PC version of 2003.** First measurement on the Radeon 780M, the beginning of a new game, both at 72 FPS (the PC
+version does not go higher on its own) and with nearly the same number of pixels:
+
+| | PC version | Native renderer |
+|---|---|---|
+| Pixels | 1024x768 | 1126x704 |
+| Load of the graphics card | 6 % at 800 MHz | 33 % |
+| Its time per frame | about 0.8 ms | 4.3 ms |
+| Load of the processor, all threads | 0.98 of a core | 0.49 of a core |
+
+The clock of the card was only noted for the PC version, at its lowest step, so the port needs at least five times the work. The
+load of the processor says little: the PC version seems to wait for the next frame in a loop, which fills a core without
+doing anything.
+
 **What the steps brought**
 
 | Step | Effect |
@@ -221,7 +236,7 @@ In this order for now, and nothing here is a promise.
 
 **To get closer to the PC version**
 
-4. Measure the PC version of 2003 in the same places.
+4. Find out where the time of the graphics card goes, and measure the PC version of 2003 in more places.
 5. Let the compiler optimize with a profile of the running game.
 6. Better upscaling below 100 % resolution scale.
 

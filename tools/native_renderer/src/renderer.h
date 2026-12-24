@@ -12,6 +12,7 @@
 #include <new>
 #include <string_view>
 #include <utility>
+#include <string>
 #include <vector>
 
 #include "texture_decode.h"
@@ -174,6 +175,7 @@ struct Stats {
   double gpuMs = 0;  // work of the GPU on one frame, from its own clock (only with R3HD_NATIVE_DEBUG=1)
   double gpuBusy = 0;  // the same in percent of the time
   int skippedPerSec = 0;  // game frames replaced before they were drawn
+  std::string gpuParts;  // where the time of the GPU goes, ms per frame
 };
 Stats GetStats();
 // Writes the next drawn frame to a BMP file (part of a capture).
