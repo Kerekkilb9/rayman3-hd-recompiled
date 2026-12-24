@@ -201,7 +201,11 @@ In this order for now, and nothing here is a promise.
 
 8. Sharper character shadows. The game uses 1024x1024.
 9. Texture filtering and anti-aliasing in the settings menu. The renderer has them already.
-10. Ultrawide screens. The hardest one, because the game skips everything outside a 16:9 picture.
+10. Baked ambient occlusion calculated by the graphics card, behind the loading screen. Today the processor needs about 1 to
+    7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has almost
+    nothing to do, so the work would not cost frames, and the level would start with its shadows. It also makes a finer
+    grid possible, which keeps smaller details. The version for the processor stays as a fallback.
+11. Ultrawide screens. The hardest one, because the game skips everything outside a 16:9 picture.
 
 ## Given back
 
