@@ -51,6 +51,17 @@ Soft particles (`C_NOOV_SOFT.psh`) read the depth itself while it is bound as re
 changes it between its own copy and the last of these particles. SMAA and the red correction write to a second texture, which then becomes
 the scene (`SwapPicture`), instead of copying the result back.
 
+The title's last copy is the picture after its MLAA but before the HUD. It is not made either: if the next frame needs it,
+SMAA runs once more on the scene before SMAA, which is still in the other texture. Without anti-aliasing no such texture
+exists, so one copy per frame remains, and the second one is taken from the first (`SameCopy`).
+
+### SMAA
+
+The edge pass writes the depth of a separate 16-bit target where it finds an edge, and the depth test then keeps the weight
+pass, the most expensive one, away from all other pixels. The result is the same. Threshold (0.1) and brightness formula of the
+edges are those of the title's MLAA, before the gamma curve, so weak edges in dark places stay as they are on the console.
+**Anti-aliasing** in PC Settings > Graphics turns it off.
+
 ### Two frames in work
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had

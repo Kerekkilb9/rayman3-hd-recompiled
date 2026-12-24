@@ -65,12 +65,13 @@ R3SmaaV2P EdgeVS(uint vid : SV_VertexID) {
 
 float4 EdgePS(R3SmaaV2P i) : SV_Target {
     float4 off[3] = {i.off0, i.off1, i.off2};
-    return float4(SMAALumaEdgeDetectionPS(i.uv, off, r3T0), 0, 0);
+    return float4(SMAALumaEdgeDetectionPS(i.uv, off, r3T0), 0, 0);  // discards pixels without an edge; the depth of the others is 0
 }
 
 R3SmaaV2P WeightVS(uint vid : SV_VertexID) {
     R3SmaaV2P o = R3SmaaBase(vid);
     float4 off[3];
+    o.pos.z = 0.5;  // the depth test passes where the edge pass wrote 0
     SMAABlendingWeightCalculationVS(o.uv, o.pix, off);
     o.off0 = off[0];
     o.off1 = off[1];
