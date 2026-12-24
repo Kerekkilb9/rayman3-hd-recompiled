@@ -173,6 +173,19 @@ In the port, 1280x720, about 161 draws, both without the diagnostic call in ever
 In the fork, in the high frame rate mode, this place went from about 1,310 to about 1,580-1,650 FPS. The Radeon RX 9070 XT with
 Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 
+**On an integrated graphics card.** Radeon 780M in the same laptop, on its own 1920x1200 screen, Intro_17, no limit:
+
+| Rendering resolution | Ambient occlusion | FPS | GPU time |
+|---|---|---|---|
+| 720p (1280x800) | off | 470 | 2.0 ms |
+| 720p | baked | 437 | 2.2 ms |
+| 720p | real-time, High | 294 | 3.3 ms |
+| 1080p (1920x1200) | off | 254 | 3.8 ms |
+| 1440p (2560x1600) | off | 155 | 6.3 ms |
+
+Two frames in work give 9 % there (232 to 254 FPS in 1080p). The baked occlusion costs 0.2 ms and the real-time one 1.3 ms:
+on such a card this is the difference it was made for.
+
 **Where the time goes now.** Most of a frame is the game's own code. With effects like real-time ambient occlusion the
 graphics card is the slowest part, and it is busy for 99 % of the time. Before, with one frame in work, it was 85 %: the card
 waited while the next frame was recorded.
@@ -181,7 +194,8 @@ waited while the next frame was recorded.
 
 - Nobody has played the whole game with it. Three rare shaders of the game have never been seen in use.
 - HD texture mods do not show. It is the only thing the emulated renderer can do and this one cannot.
-- It has only run on two fast graphics cards.
+- It has run on three graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux) and the integrated Radeon 780M. None
+  of them is old.
 
 ## Plans
 
@@ -189,7 +203,7 @@ In this order for now, and nothing here is a promise.
 
 **To lose the word "experimental"**
 1. Play the whole game, and look at everything that seems wrong.
-2. Slow hardware: choose the graphics card, then test on an integrated Radeon 780M. It is also the first AMD card on Windows.
+2. Older hardware, and heavier levels on the integrated Radeon 780M.
 3. HD texture mods.
 
 **To get closer to the PC version**
