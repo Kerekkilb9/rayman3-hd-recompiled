@@ -165,7 +165,7 @@ On the integrated Radeon 780M of the same laptop the difference is largest. Port
 | 720p | 474 FPS | 143 FPS | 3.3 times |
 | 1440p | 156 FPS | 40 FPS | 3.9 times |
 
-So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
+The picture was the same in both. So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
 of this. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and smooths edges in its own
 way, the emulated one runs the title's smoothing.
 
