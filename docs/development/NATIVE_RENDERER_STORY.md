@@ -13,14 +13,11 @@ Two steps:
 
 1. **Be faster than emulating the console's graphics chip.** Reached: more than three times as fast on an integrated graphics
    card, see [Performance](#performance).
-2. **Come close to the PC version of 2003.** That one is unlikely to be reached completely. It was compiled for PC
-   processors, while this game is translated code of a console with another processor and another byte order, and the HD
-   version draws more. Coming close would already be an achievement. There is a first measurement
-   ([below](#performance)). The plan is to compare
-   the same place in both games:
-   - frames per second without a limit,
-   - load of the processor and the graphics card at a steady 60 FPS. This is the honest number, because without a limit this port
-     calculates the game logic only 60 times per second and draws the other frames without it.
+2. **Cost at most twice as much as the PC version of 2003.** To match it is not the aim. It was compiled for PC processors,
+   while this game is translated code of a console with another processor and another byte order, and the HD version draws
+   more. Today the graphics card needs at least five times the work ([measurement](#performance)), so its part has to become
+   at least 2.6 times cheaper: from 4.3 ms to about 1.7 ms per frame in the measured place, with the options that are not
+   part of the game turned off.
 
 ## Why it exists
 
@@ -236,7 +233,7 @@ In this order for now, and nothing here is a promise.
 
 **To get closer to the PC version**
 
-4. Find out where the time of the graphics card goes, and measure the PC version of 2003 in more places.
+4. Find out where the time of the graphics card goes, part by part, and make the expensive parts cheaper.
 5. Let the compiler optimize with a profile of the running game.
 6. Better upscaling below 100 % resolution scale.
 
