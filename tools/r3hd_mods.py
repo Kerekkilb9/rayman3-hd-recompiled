@@ -394,7 +394,7 @@ def fnv1a64(data: bytes) -> int:
 
 
 def version_key(v: str):
-    parts = re.split(r"[-+]", v, 1)[0].split(".")
+    parts = re.split(r"[-+]", v, maxsplit=1)[0].split(".")
     return tuple(int(p) for p in parts) + (0,) * (4 - len(parts))
 
 
