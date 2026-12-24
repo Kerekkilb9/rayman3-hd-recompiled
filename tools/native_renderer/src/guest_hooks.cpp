@@ -977,6 +977,25 @@ void PerfOnPresent() {
   last = now;
 }
 
+// The same with the emulated renderer, which has no such log: only the frame rate, to compare the two.
+void PerfOnEmulatedPresent() {
+  using Clock = std::chrono::steady_clock;
+  if (!r3port::DebugMode()) return;
+  static auto last = Clock::now(), previous = last;
+  static int frames = 0;
+  static double longest = 0;
+  const auto now = Clock::now();
+  longest = std::max(longest, std::chrono::duration<double, std::milli>(now - previous).count());
+  previous = now;
+  ++frames;
+  const double el = std::chrono::duration<double>(now - last).count();
+  if (el < 5.0) return;
+  REXLOG_INFO("R3PLUME perf: emulated renderer, game {:.1f} fps, longest frame {:.1f} ms", frames / el, longest);
+  frames = 0;
+  longest = 0;
+  last = now;
+}
+
 // Resolve (sub_823283A8, only called by the public D3DDevice_Resolve): r3 device, r4 flags (bits 0-2: 0-3 = color
 // target, 4 = depth/stencil), r5 source rectangle, r8 destination texture, f1 clear depth.
 // Kept in the order of the draws: when the title copies depth, the renderer copies its own depth at the same point, so
@@ -1864,14 +1883,19 @@ REX_HOOK_RAW(sub_82325150) {
   __imp__sub_82325150(ctx, base);
 }
 
-// The remaining hooks read their arguments and then call the original function.
+// The other hooks read their arguments and then call the original function.
 #define R3_HOOK_ENTRY(sub, hook)   \
   REX_EXTERN(__imp__##sub);        \
   REX_HOOK_RAW(sub) {              \
     if (g_plumeOn) hook(ctx);      \
     __imp__##sub(ctx, base);       \
   }
-R3_HOOK_ENTRY(sub_82323978, HookPresent)
+REX_EXTERN(__imp__sub_82323978);
+REX_HOOK_RAW(sub_82323978) {
+  if (g_plumeOn) HookPresent(ctx);
+  else PerfOnEmulatedPresent();
+  __imp__sub_82323978(ctx, base);
+}
 R3_HOOK_ENTRY(sub_82333010, HookGammaPwl)
 R3_HOOK_ENTRY(sub_82332F20, HookGamma256)
 R3_HOOK_ENTRY(sub_82325CA0, HookDrawUP)
