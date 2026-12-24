@@ -85,6 +85,21 @@
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "emulated = the SDK's Xenos GPU emulation; native = tools/native_renderer (D3D12 on Windows, Vulkan on Linux), which draws the title's own draw calls without GPU emulation. A build without it (R3HD_NATIVE_RENDERER unset) logs a warning and stays with emulated"
     },
+    "antialiasing": {
+      "label": "Anti-aliasing",
+      "help": "Smooths the edges of the 3D picture (SMAA) without blurring the HUD. Off gives a little more speed on slow graphics cards, with visible steps on edges. Works only with the Native renderer.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["off", "on"],
+      "value_labels": {"off": "Off", "on": "On"},
+      "vanilla": "on",
+      "hdplus": "on",
+      "requires": {"renderer": "native"},
+      "launcher": "AntiAliasing",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: SMAA in place of the title's own MLAA, so on is what the title does. On an integrated graphics card it is a quarter of the time of the card. The emulated renderer always runs the title's MLAA"
+    },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
       "help": "Adds soft shadows where surfaces meet. The game itself does not have this effect. Baked is the fastest: the shadows of each level are calculated once on the processor, for some seconds at the first visit, and only the level itself has them. Real-time also includes characters and moving objects and costs graphics card time. Works only with the Native renderer.",

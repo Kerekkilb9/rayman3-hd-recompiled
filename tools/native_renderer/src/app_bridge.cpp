@@ -258,6 +258,7 @@ void Configure(rex::RuntimeConfig& config) {
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) ApplyRenderScale(v);
   else g_renderScale = std::to_string(REXCVAR_GET(plume_resolution_scale));
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE_PERCENT"); v && *v) SetLiveSetting("resolution_percent", v);
+  if (const char* v = std::getenv("R3HD_NATIVE_AA"); v && *v) SetLiveSetting("antialiasing", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO_STRENGTH"); v && *v) SetLiveSetting("occlusion_strength", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO_CHARACTERS"); v && *v) SetLiveSetting("occlusion_characters", v);
@@ -303,6 +304,7 @@ std::map<std::string, std::string> LiveSettings() {
   out["ambient_occlusion"] = kAoLevels[std::clamp(REXCVAR_GET(plume_ao), 0, 3)];
   out["occlusion_strength"] = REXCVAR_GET(plume_ao_strength) >= kAoStrong ? "strong" : "normal";
   out["occlusion_characters"] = REXCVAR_GET(plume_ao_characters) ? "on" : "off";
+  out["antialiasing"] = REXCVAR_GET(plume_aa) ? "on" : "off";
   out["render_scale"] = g_renderScale;
   out["resolution_percent"] = std::to_string(REXCVAR_GET(plume_resolution_percent));
   return out;
@@ -312,6 +314,7 @@ void SetLiveSetting(const std::string& key, const std::string& value) {
   if (key == "ambient_occlusion") ApplyAmbientOcclusion(value);
   else if (key == "occlusion_strength") ApplySetting("plume_ao_strength", value == "strong" ? kAoStrong : kAoNormal);
   else if (key == "occlusion_characters") ApplySetting("plume_ao_characters", value == "on");
+  else if (key == "antialiasing") ApplySetting("plume_aa", value != "off");
   else if (key == "render_scale") ApplyRenderScale(value);
   else if (key == "resolution_percent") ApplySetting("plume_resolution_percent", std::clamp(std::atoi(value.c_str()), 50, 200));
 }

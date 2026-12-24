@@ -328,9 +328,10 @@ class ModernFeaturesG6P206(unittest.TestCase):
     def test_native_renderer(self):
         """R3HD_RENDERER as in play.ps1; the shader pack is made before the start, a failure means emulated."""
         self.assertEqual(plan()["env"]["R3HD_RENDERER"], "xenos")
-        p = plan(("set", ["renderer=native", "ambient_occlusion=baked", "display_vsync=off"]))
+        p = plan(("set", ["renderer=native", "antialiasing=off", "ambient_occlusion=baked", "display_vsync=off"]))
         env = p["env"]
-        self.assertEqual((env["R3HD_RENDERER"], env["R3HD_NATIVE_AO"], env["R3HD_NATIVE_VSYNC"]), ("plume", "baked", "off"))
+        self.assertEqual((env["R3HD_RENDERER"], env["R3HD_NATIVE_AA"], env["R3HD_NATIVE_AO"], env["R3HD_NATIVE_VSYNC"]),
+                         ("plume", "off", "baked", "off"))
         done = P.subprocess.CompletedProcess([], 0, "NATIVE_RENDERER_PACK OK", "")
         with mock.patch.object(P.subprocess, "run", return_value=done) as run:
             P.prepare_native_shaders(p)

@@ -47,6 +47,7 @@ inline constexpr Row kRows[] = {
     {"renderer", "", When::kRestart},
     {"render_scale", "", When::kRestart},
     {"resolution_percent", "", When::kRestart},
+    {"antialiasing", "", When::kRestart},
     {"ambient_occlusion", "", When::kRestart},
     {"occlusion_strength", "", When::kRestart},
     {"occlusion_characters", "", When::kRestart},
