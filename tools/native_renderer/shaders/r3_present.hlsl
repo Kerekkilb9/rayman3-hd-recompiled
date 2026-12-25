@@ -1,6 +1,6 @@
 // Final pass: the scene (t0) through the gamma curve of the title (table of 256 values per channel in b0, computed from
-// the ramp that D3D loads into the display output). The scene has its own resolution and is scaled to the window here
-// (with Load), with black bars outside of the picture: bilinear, and from more than two scene pixels per window pixel on as
+// the ramp that D3D loads into the display output). The scene has its own resolution and is scaled to the window here,
+// with black bars outside of the picture: bilinear, and from more than two scene pixels per window pixel on as
 // the average of all scene pixels under the window pixel, because bilinear would leave some of them out.
 
 #include "r3_resample.hlsli"

@@ -384,7 +384,11 @@ struct Renderer final : FrameResources {
                                           {RenderDescriptorRangeType::TEXTURE, 2, 1}};
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> texSizes;
   std::unordered_map<uint64_t, uint32_t> texLevels;  // number of mip levels
-  RenderDescriptorRange sceneRange{RenderDescriptorRangeType::TEXTURE, 0, 1};
+  // Final pass: texture t0, and s4 as a fixed part of the layout, so that the sets need no place in the sampler heap.
+  std::unique_ptr<RenderSampler> sceneLinear;
+  const RenderSampler* sceneSampler = nullptr;
+  RenderDescriptorRange sceneRanges[2] = {{RenderDescriptorRangeType::TEXTURE, 0, 1},
+                                          {RenderDescriptorRangeType::SAMPLER, 4, 1, &sceneSampler}};
 
   // SMAA: textures t0-t2, samplers s4 (linear) and s5 (nearest), root CBV b0 = metrics of the target.
   static constexpr uint64_t kAreaTexKey = 1, kSearchTexKey = 2;  // keys in `textures` (those of the title are address << 32)
@@ -1049,7 +1053,7 @@ struct Renderer final : FrameResources {
     set(smaaEdgeSet, {scene.get()});
     set(smaaWeightSet, {smaaEdges.get(), textures[kAreaTexKey].get(), textures[kSearchTexKey].get()});
     set(smaaBlendSet, {scene.get(), smaaWeights.get()});
-    smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+    smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
     smaaPresentSet->setTexture(0, smaaOut.get(), RenderTextureLayout::SHADER_READ);
     {
       const RenderTexture* color = smaaOut.get();
@@ -1081,7 +1085,7 @@ struct Renderer final : FrameResources {
       desc.colorAttachments = &work;
       desc.depthAttachment = nullptr;
       t.workFb = device->createFramebuffer(desc);
-      t.set = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+      t.set = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
       t.set->setTexture(0, t.color.get(), RenderTextureLayout::SHADER_READ);
       set(t.workSet, {t.color.get()});
       set(scaleSet, {scene.get()});
@@ -1579,7 +1583,7 @@ struct Renderer final : FrameResources {
       desc.depthAttachmentReadOnly = true;  // the shadow pass reads the scene depth
       sceneFbRO = device->createFramebuffer(desc);
     }
-    sceneSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+    sceneSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
     sceneSet->setTexture(0, scene.get(), RenderTextureLayout::SHADER_READ);
     {
       const RenderTexture* color = scene.get();
@@ -1595,7 +1599,7 @@ struct Renderer final : FrameResources {
       desc.colorAttachments = &color;
       desc.colorAttachmentsCount = 1;
       depthCopyFb = device->createFramebuffer(desc);
-      depthCopySet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+      depthCopySet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
       depthCopySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
       textures[kSceneDepthCopyTexKey] = std::move(dc);
       texSizes[kSceneDepthCopyTexKey] = {w, h};
@@ -1761,6 +1765,14 @@ struct Renderer final : FrameResources {
     swap->resize();
     CreateFrameResources(*this);
     CreateFrameResources(other);
+    {
+      RenderSamplerDesc lin;
+      lin.minFilter = lin.magFilter = RenderFilter::LINEAR;
+      lin.mipmapMode = RenderMipmapMode::NEAREST;
+      lin.addressU = lin.addressV = lin.addressW = RenderTextureAddressMode::CLAMP;
+      sceneLinear = device->createSampler(lin);
+      sceneSampler = sceneLinear.get();
+    }
     CreateFramebuffers();
 
     RenderSamplerDesc sd;  // LINEAR + WRAP by default
@@ -1793,7 +1805,7 @@ struct Renderer final : FrameResources {
 
     // Final pass: scene -> window through the gamma curve (t0 = scene, b0 = table).
     {
-      RenderDescriptorSetDesc presentSet(&sceneRange, 1);
+      RenderDescriptorSetDesc presentSet(sceneRanges, 2);
       RenderRootDescriptorDesc lutRoot(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER);
       RenderPipelineLayoutDesc ld;
       ld.descriptorSetDescs = &presentSet;
@@ -2555,7 +2567,7 @@ struct Renderer final : FrameResources {
         // top.
         if (!real) {
           real = device->createTexture(RenderTextureDesc::ColorTarget(sceneW, sceneH, kSwapFormat));
-          realSet = device->createDescriptorSet(RenderDescriptorSetDesc(&sceneRange, 1));
+          realSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
           realSet->setTexture(0, real.get(), RenderTextureLayout::SHADER_READ);
         }
         list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));

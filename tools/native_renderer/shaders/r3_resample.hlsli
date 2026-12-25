@@ -1,14 +1,10 @@
-// Reads a picture at another size, with Load. `center` = position in pixels of the source, `step` = source pixels per
+// Reads a picture at another size. `center` = position in pixels of the source, `step` = source pixels per
 // target pixel.
 
+SamplerState r3Linear : register(s4);  // linear, clamp
+
 float3 R3Bilinear(Texture2D<float4> tex, int2 size, float2 center) {
-    const float2 p = center - 0.5;  // texel centers are whole numbers
-    const float2 f = frac(p);
-    const int2 a = clamp(int2(floor(p)), int2(0, 0), size - 1);
-    const int2 b = min(a + 1, size - 1);
-    const float3 c00 = tex.Load(int3(a.x, a.y, 0)).rgb, c10 = tex.Load(int3(b.x, a.y, 0)).rgb;
-    const float3 c01 = tex.Load(int3(a.x, b.y, 0)).rgb, c11 = tex.Load(int3(b.x, b.y, 0)).rgb;
-    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+    return tex.SampleLevel(r3Linear, center / float2(size), 0).rgb;
 }
 
 // The average of everything under the target pixel, for step > 1.
