@@ -1981,7 +1981,7 @@ struct Renderer final : FrameResources {
                 R3_SHADER(r3GtaoApplyVs),
                 R3_SHADER(r3GtaoApplyPs)},
                kSwapFormat, kSceneDepthFormat, gpu->ShaderFormat(), gpu.get());
-      baked.Setup(device.get(), R3_SHADER(r3BakedAoVs), R3_SHADER(r3BakedAoPs),
+      baked.Setup(device.get(), R3_SHADER(r3BakedAoVs), R3_SHADER(r3BakedAoPs), R3_SHADER(r3BakeRaysCs),
                   kSwapFormat, gpu->ShaderFormat(), gpu.get(),
                   [](const char* text) {
                     if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text), std::fflush(f);
@@ -2403,7 +2403,7 @@ struct Renderer final : FrameResources {
       std::array<double, 16> aoWorldView{};
       size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
       if (aoMode == kAoBaked) {
-        baked.Update(fr);
+        baked.Update(fr, list.get());
         if (!baked.FindView(fr, aoWorldView)) aoAt = 0;
       } else {
         baked.Stop();

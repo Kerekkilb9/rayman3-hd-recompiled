@@ -18,6 +18,7 @@
 #include "gpu_backend.h"
 #include "level_geometry.h"
 #include "occlusion_bake.h"
+#include "occlusion_tracer.h"
 #include "plume_render_interface.h"
 #include "renderer.h"
 #include "title_shaders.h"
@@ -28,14 +29,15 @@ class BakedOcclusion {
  public:
   using LogFn = void (*)(const char* text);
 
-  void Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, plume::RenderFormat colorFormat,
+  void Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, ShaderCode rays, plume::RenderFormat colorFormat,
              plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu, LogFn log, std::filesystem::path game,
              std::filesystem::path cache);
 
   // Once per drawn frame, on or off: frees what the last frames may still have used.
   void NextFrame();
-  // Once per frame while the effect is on: starts the work for a new level and takes over finished results.
-  void Update(const Frame& frame);
+  // Once per frame while the effect is on, also behind a loading screen: starts the work for a new level, takes over
+  // finished results and brings them to the GPU. Before the first draw of `list`.
+  void Update(const Frame& frame, plume::RenderCommandList* list);
   // The effect was switched off: stops the work and frees the memory.
   void Stop();
   // Before the scene targets are recreated.
@@ -65,6 +67,8 @@ class BakedOcclusion {
     std::vector<uint8_t> moving;  // empty: as in the saved result
     std::atomic<bool> cancel{false}, geometryReady{false}, done{false};
     std::shared_ptr<const LevelGeometry> geometry;  // written before geometryReady
+    std::shared_ptr<GpuOcclusionTracer> tracer;  // null: the processor traces the rays
+    bool gentle = false;  // the level is already on the screen
     BakedAo result;  // written before done
     std::string note;
   };
@@ -90,7 +94,7 @@ class BakedOcclusion {
   Consts Constants(const std::array<double, 16>& vp, const double (&r)[9], uint32_t w, uint32_t h, const View& view, float strength) const;
 
   plume::RenderDevice* device_ = nullptr;
-  ShaderCode vsBlob_{}, psBlob_{};
+  ShaderCode vsBlob_{}, psBlob_{}, raysBlob_{};
   plume::RenderFormat colorFormat_ = plume::RenderFormat::UNKNOWN;
   plume::RenderShaderFormat shaderFormat_ = plume::RenderShaderFormat::UNKNOWN;
   const GpuBackend* gpu_ = nullptr;
@@ -99,13 +103,16 @@ class BakedOcclusion {
 
   std::string level_;
   std::shared_ptr<Job> job_;
+  std::shared_ptr<GpuOcclusionTracer> tracer_;
+  bool tracerTried_ = false;
   std::shared_ptr<const LevelGeometry> geometry_;
   std::unordered_map<uint64_t, std::vector<uint32_t>> meshes_;  // MeshKey -> elements
   std::vector<uint8_t> moving_;  // per object: it was seen away from its place in the level file
   std::vector<uint8_t> casts_;  // per object: it has opaque surfaces, so it counts in the result
   bool rebake_ = false;  // the result contains an object that moves
   std::chrono::seconds patience_{};  // time without a new moving object before the level is baked again
-  Clock::time_point movingAt_{}, shownAt_{};
+  Clock::time_point movingAt_{}, shownAt_{}, startedAt_{};
+  bool firstPicture_ = false;  // the level has not been drawn yet since startedAt_
 
   std::unique_ptr<plume::RenderPipelineLayout> layout_;
   std::unique_ptr<plume::RenderShader> vs_, ps_;

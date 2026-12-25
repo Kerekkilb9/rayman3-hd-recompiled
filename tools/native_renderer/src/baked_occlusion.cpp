@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -80,12 +81,13 @@ constexpr double kSamePlace = 0.15;
 
 }  // namespace
 
-void BakedOcclusion::Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, plume::RenderFormat colorFormat,
-                           plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu, LogFn log, std::filesystem::path game,
-                           std::filesystem::path cache) {
+void BakedOcclusion::Setup(plume::RenderDevice* device, ShaderCode vs, ShaderCode ps, ShaderCode rays,
+                           plume::RenderFormat colorFormat, plume::RenderShaderFormat shaderFormat, const GpuBackend* gpu,
+                           LogFn log, std::filesystem::path game, std::filesystem::path cache) {
   device_ = device;
   vsBlob_ = vs;
   psBlob_ = ps;
+  raysBlob_ = rays;
   colorFormat_ = colorFormat;
   shaderFormat_ = shaderFormat;
   gpu_ = gpu;
@@ -125,11 +127,15 @@ void BakedOcclusion::Work(std::shared_ptr<Job> job) {
                   job->result.keys.size(), readMs, ms());
   } else {
     const unsigned threads = std::max(1u, std::thread::hardware_concurrency() / 2);
-    if (!BakeOcclusion(g, job->moving, threads, prepare, job->cancel, job->result)) return;  // cancelled
+    bool traced = false;
+    if (!BakeOcclusion(g, job->moving, threads, prepare, job->cancel, job->result, job->tracer.get(), job->gentle, &traced))
+      return;  // cancelled
     const double bakeMs = ms();
     const bool saved = SaveBakedAo(file, g.source, job->result);
-    std::snprintf(text, sizeof text, "baked occlusion: %s baked in %.0f ms on %u threads, %zu bricks (%.0f MB), %d moving objects, %s",
-                  job->level.c_str(), bakeMs, threads, job->result.keys.size(), double(job->result.texels.size()) / 1048576.0,
+    std::snprintf(text, sizeof text,
+                  "baked occlusion: %s baked in %.0f ms on %s%u threads, geometry %.0f ms, %zu bricks (%.0f MB), %d moving objects, %s",
+                  job->level.c_str(), bakeMs, traced ? "the graphics card and " : "", threads, readMs, job->result.keys.size(),
+                  double(job->result.texels.size()) / 1048576.0,
                   int(std::count(job->result.moving.begin(), job->result.moving.end(), uint8_t(1))), saved ? "saved" : "NOT SAVED");
   }
   job->note = text;
@@ -138,7 +144,14 @@ void BakedOcclusion::Work(std::shared_ptr<Job> job) {
 
 void BakedOcclusion::Start(const std::string& level, std::shared_ptr<const LevelGeometry> geometry, std::vector<uint8_t> moving) {
   if (job_) job_->cancel = true;
+  if (!tracerTried_) {
+    tracerTried_ = true;
+    const char* cpu = std::getenv("R3HD_NATIVE_BAKE_CPU");  // 1: the processor traces the rays, for comparisons
+    if (!cpu || *cpu != '1') tracer_ = GpuOcclusionTracer::Create(device_, raysBlob_, shaderFormat_, gpu_);
+  }
   job_ = std::make_shared<Job>();
+  job_->tracer = tracer_;
+  job_->gentle = ready_;
   job_->level = level;
   job_->game = game_;
   job_->cache = cache_;
@@ -176,7 +189,9 @@ void BakedOcclusion::Stop() {
   next_ = {};
 }
 
-void BakedOcclusion::Update(const Frame& frame) {
+void BakedOcclusion::Update(const Frame& frame, plume::RenderCommandList* list) {
+  // Nothing is shown yet for a new level: a few times 4 MB, so that all of it is there when the loading screen ends.
+  for (int i = ready_ ? 1 : 4; i > 0 && uploading_; --i) Upload(list);
   const std::string level(frame.level, strnlen(frame.level, sizeof frame.level));
   std::string lower = level;
   for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));  // the title writes it in different cases
@@ -186,6 +201,8 @@ void BakedOcclusion::Update(const Frame& frame) {
     if (!plain) return;
     level_ = lower;
     patience_ = std::chrono::seconds(2);
+    startedAt_ = Clock::now();
+    firstPicture_ = true;
     Start(level_, nullptr, {});
   }
   if (!job_ && geometry_ && rebake_ && Clock::now() - movingAt_ > patience_) {
@@ -372,7 +389,7 @@ void BakedOcclusion::Upload(plume::RenderCommandList* list) {
     list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(next_.atlas.get(), RenderTextureLayout::COPY_DEST));
     retired_.push_back({3, std::move(buffer), {}, nullptr});
   }
-  if (uploaded_ < layers) {  // 4 MB per frame
+  if (uploaded_ < layers) {  // 4 MB
     auto buffer = device_->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kSide) * kSide * kLayer * 4));
     auto* dst = static_cast<uint8_t*>(buffer->map());
     for (uint32_t b = uploaded_ * kSlab; b < std::min(bricks, (uploaded_ + 1) * kSlab); ++b) {
@@ -440,7 +457,14 @@ bool BakedOcclusion::Run(plume::RenderCommandList* list, plume::RenderTexture* d
     failed_ = true;
     return false;
   }
-  if (uploading_) Upload(list);
+  if (firstPicture_) {
+    firstPicture_ = false;
+    char text[160];
+    std::snprintf(text, sizeof text, "baked occlusion: %s is drawn for the first time %.0f ms after the work began, shadows %s",
+                  level_.c_str(), std::chrono::duration<double, std::milli>(Clock::now() - startedAt_).count(),
+                  ready_ ? "ready" : "not ready yet");
+    if (log_) log_(text);
+  }
   if (!ready_) return false;
   double r[9];
   if (!Invert3(&vp[0], &vp[4], &vp[12], r)) return false;

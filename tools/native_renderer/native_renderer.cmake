@@ -12,7 +12,7 @@ endif ()
 enable_language(C)  # compiled shaders are embedded as .c files
 
 set(R3NR_SOURCES guest_hooks renderer texture_decode app_bridge baked_occlusion
-  level_geometry occlusion_bake title_shaders gpu_vulkan)
+  level_geometry occlusion_bake occlusion_tracer title_shaders gpu_vulkan)
 if (WIN32)
   list(APPEND R3NR_SOURCES gpu_d3d12 platform_windows)
 else ()
@@ -104,6 +104,7 @@ plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3GtaoApplyVs Apply
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_gtao.hlsl" r3GtaoApplyPs ApplyPS)
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_baked_ao.hlsl" r3BakedAoVs ApplyVS)
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_baked_ao.hlsl" r3BakedAoPs ApplyPS)
+plume_compile_compute_shader(r3hd "${R3NR_HLSL}/r3_bake_rays.hlsl" r3BakeRaysCs TraceCS)
 target_link_libraries(r3hd PRIVATE plume)
 if (WIN32)
   target_link_libraries(r3hd PRIVATE d3d12 dxgi)

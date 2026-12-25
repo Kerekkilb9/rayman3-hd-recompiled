@@ -266,16 +266,24 @@ For graphics cards that have no time for the real-time effect. The shadows of a 
 while playing.
 
 1. `level_geometry.cpp` reads the static geometry from the level file of the player, as `tools/r3hd_level_scene.py` does.
-2. `occlusion_bake.cpp` sends 128 rays from points on its surfaces, 0.45 units apart, on half of the processor's threads
-   with the lowest priority. The first visit of a level takes some seconds; until then the picture is without shadows.
+2. `occlusion_bake.cpp` puts points on its surfaces, 0.45 units apart, and 128 rays go out from each of them.
+   `occlusion_tracer.cpp` lets the graphics card trace the rays (`r3_bake_rays.hlsl`), because they are about 95 % of the
+   work. The processor does the rest on half of its threads with the lowest priority, and the rays too if the card cannot.
 3. The result is a sparse grid in world coordinates (`occlusion_bake.h` describes it), 16 to 70 MB per level. It is kept in
    `cache/native_renderer_ao` and is made again when the level file or the method changes. **Private data, never share it.**
+   Until it is there, the picture is without shadows.
 4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass.
 
 Why a grid and not a light map: the title's meshes have no second set of texture coordinates, and its triangles are too
 large for values per vertex (in typical scenes half of the area is in triangles with edges above 11 units). A grid needs no
 change to the meshes or to the title's shaders.
 
+- **Rays on the graphics card.** They run on a compute queue of their own, from the thread that bakes, so they go on while the
+  title loads and shows no frames. A submission is made as large as the card can finish in about 4 ms, so the picture is not
+  held up. When a level is baked again while it is on the screen, the card rests twice as long after each one. The tree of
+  bounding volumes is stored in the order of a walk through it, with the place to go on after a miss, so the shader needs no
+  stack. Both versions give the same grid: compared for Intro_10 (2.6 million points), the average difference is 0.001 of
+  255, and 0.003 % of the values differ by more than 8. These are points at edges and inside of other objects.
 - **Camera.** The pass needs view * projection in world coordinates. A static vertex buffer starts with the same bytes as
   its element in the level file (`MeshKey`), so the renderer knows which object a draw is and where it stands.
 - **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
@@ -378,6 +386,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `src/shadow_area.h` | the part of the screen where character shadows can be |
 | `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
+| `src/occlusion_tracer.*` | its rays on the graphics card |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | Windows build without the private inputs |
@@ -395,6 +404,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
+| `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 

@@ -208,6 +208,9 @@ now left out, unless the player turns that on.
 
 And because a game from 2003 should run on slow hardware, there is a second, much cheaper method called "baked": it
 calculates the shadows of a level once and then only looks them up. It cannot include characters and moving objects.
+At first the processor did this calculation alone. It sends millions of test rays through the level and took 1 to 7 seconds at
+the first visit, and the shadows appeared only after that. Now the graphics card traces the rays, already while the level
+loads. The result is saved, so later visits do not calculate anything.
 
 ### Things that were tried and dropped
 
@@ -397,10 +400,8 @@ In this order for now, and nothing here is a promise.
 
 7. Sharper character shadows. The game draws them into a picture of 1024x1024 pixels.
 8. Stronger anti-aliasing. The present one finds the same edges as the console, so in dark places steps remain.
-9. Let the graphics card calculate the baked ambient occlusion, behind the loading screen. Today the processor needs about
-   1 to 7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has
-   almost nothing to do. So the work would not cost frames, and the level would start with its shadows. It could also be
-   finer and keep smaller details. The version for the processor would stay for cards that cannot do it.
+9. Finer baked ambient occlusion, which keeps smaller details. The graphics card can probably calculate it in time, but the
+   saved results would become much larger.
 10. Ultrawide screens. The hardest one, because the game leaves out everything outside a 16:9 picture.
 
 ## Given back

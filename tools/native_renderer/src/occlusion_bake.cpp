@@ -8,6 +8,8 @@
 #include <cstring>
 #include <limits>
 #include <thread>
+#include <unordered_map>
+#include <utility>
 
 namespace r3plume {
 namespace {
@@ -138,7 +140,42 @@ class Bvh {
     return false;
   }
 
+  // For the graphics card, see OcclusionScene.
+  void Flatten(OcclusionScene& out) const {
+    out.nodes.clear();
+    out.triangles.clear();
+    if (nodes_.empty()) return;
+    out.nodes.reserve(nodes_.size() * 8);
+    Flatten(0, out.nodes);
+    out.triangles.reserve(tris_.size() * 12);
+    for (const Triangle& t : tris_)
+      out.triangles.insert(out.triangles.end(),
+                           {t.a.x, t.a.y, t.a.z, t.n.x, t.e1.x, t.e1.y, t.e1.z, t.n.y, t.e2.x, t.e2.y, t.e2.z, t.n.z});
+  }
+
  private:
+  void Flatten(uint32_t node, std::vector<uint32_t>& out) const {
+    const Node& n = nodes_[node];
+    const auto add = [&](uint32_t leaf) {
+      const float lo[3] = {n.box.lo.x, n.box.lo.y, n.box.lo.z}, hi[3] = {n.box.hi.x, n.box.hi.y, n.box.hi.z};
+      const size_t at = out.size();
+      out.resize(at + 8);
+      std::memcpy(&out[at], lo, 12);
+      out[at + 3] = uint32_t(at / 8 + 1);
+      std::memcpy(&out[at + 4], hi, 12);
+      out[at + 7] = leaf;
+      return at;
+    };
+    if (n.count) {
+      for (uint32_t i = 0; i < n.count; i += 255) add((n.first + i) << 8 | std::min(n.count - i, 255u));
+      return;
+    }
+    const size_t at = add(0);
+    Flatten(n.first, out);
+    Flatten(n.first + 1, out);
+    out[at + 3] = uint32_t(out.size() / 8);
+  }
+
   struct Node {
     Box box;
     uint32_t first = 0, count = 0;  // count = 0: children first and first + 1
@@ -228,7 +265,7 @@ class Bvh {
 
 struct Sample {
   Vec p, n;
-  float open = 1, area = 0;
+  float open = 1, area = 0;  // open: negative = not a visible place
 };
 
 // The same set of directions for all points (cosine-weighted, Hammersley): what is left of its error is even, not noise.
@@ -251,10 +288,9 @@ std::vector<Vec> Directions() {
 
 class Sampler {
  public:
-  Sampler(const Bvh& bvh, const std::vector<Vec>& directions, const std::atomic<bool>& cancel, std::vector<Sample>& out)
-      : bvh_(bvh), directions_(directions), cancel_(cancel), out_(out) {}
+  Sampler(const Bvh& bvh, const std::atomic<bool>& cancel, std::vector<Sample>& out) : bvh_(bvh), cancel_(cancel), out_(out) {}
 
-  // Divides the surface and leaves out the parts that have nothing in front of them within reach.
+  // Points on the surface, without the parts that have nothing in front of them within reach.
   void Surface(Vec a, Vec b, Vec c, Vec n, bool scenery) {
     if (cancel_) return;
     Box box;
@@ -290,35 +326,34 @@ class Sampler {
       const float h = (float(i) + 0.5f) / float(rows), width = 1.0f - h;
       const int n1 = std::max(1, int(std::ceil(longest * width / kSpacing)));
       const float share = area * 2.0f * width / float(rows) / float(n1);
-      for (int j = 0; j < n1; ++j) Point(p + (top - p) * h + (q - p) * (width * (float(j) + 0.5f) / float(n1)), n, share);
+      for (int j = 0; j < n1; ++j) out_.push_back({p + (top - p) * h + (q - p) * (width * (float(j) + 0.5f) / float(n1)), n, 1, share});
     }
   }
 
  private:
-  void Point(Vec p, Vec n, float area) {
-    const float sign = n.z < 0 ? -1.0f : 1.0f, f = -1.0f / (sign + n.z), g = n.x * n.y * f;
-    const Vec t{1.0f + sign * n.x * n.x * f, sign * g, -sign * n.x}, s{g, sign + n.y * n.y * f, -n.y};
-    const Vec o = p + n * kLift;
-    float closed = 0;
-    int back = 0;
-    int traced = 0;
-    for (const Vec& d : directions_) {
-      if (traced++ == kFirstRays && closed == 0.0f) break;  // nothing near in any direction
-      bool fromBehind;
-      const float dist = bvh_.Trace(o, t * d.x + s * d.y + n * d.z, kReach, &fromBehind);
-      closed += std::clamp(1.0f - dist / kReach, 0.0f, 1.0f);
-      back += fromBehind;
-    }
-    // A point inside another object (the floor under a crate) is never seen, but would darken the voxels around it.
-    if (back * 4 > kRays) return;
-    out_.push_back({p, n, 1.0f - closed / kRays, area});
-  }
-
   const Bvh& bvh_;
-  const std::vector<Vec>& directions_;
   const std::atomic<bool>& cancel_;
   std::vector<Sample>& out_;
 };
+
+// The openness of one point. R3Open in shaders/r3_bake_rays.hlsl does the same.
+float Openness(const Bvh& bvh, const std::vector<Vec>& directions, Vec p, Vec n) {
+  const float sign = n.z < 0 ? -1.0f : 1.0f, f = -1.0f / (sign + n.z), g = n.x * n.y * f;
+  const Vec t{1.0f + sign * n.x * n.x * f, sign * g, -sign * n.x}, s{g, sign + n.y * n.y * f, -n.y};
+  const Vec o = p + n * kLift;
+  float closed = 0;
+  int back = 0;
+  int traced = 0;
+  for (const Vec& d : directions) {
+    if (traced++ == kFirstRays && closed == 0.0f) break;  // nothing near in any direction
+    bool fromBehind;
+    const float dist = bvh.Trace(o, t * d.x + s * d.y + n * d.z, kReach, &fromBehind);
+    closed += std::clamp(1.0f - dist / kReach, 0.0f, 1.0f);
+    back += fromBehind;
+  }
+  // A point inside another object (the floor under a crate) is never seen, but would darken the voxels around it.
+  return back * 4 > kRays ? -1.0f : 1.0f - closed / kRays;
+}
 
 template <class F>
 void Parallel(unsigned threads, const std::function<void()>& prepare, F&& f) {
@@ -336,14 +371,14 @@ void Parallel(unsigned threads, const std::function<void()>& prepare, F&& f) {
 int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
 
 // The voxels of one brick from the samples around it.
-bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const std::pair<uint32_t, uint32_t>* first,
-               const std::pair<uint32_t, uint32_t>* last, uint8_t* out) {
+bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const uint32_t* first, const uint32_t* last,
+               uint8_t* out) {
   constexpr int kN = kAoBrick;
   static thread_local std::array<float, kN * kN * kN * 6> sum, weight;
   sum.fill(0.0f);
   weight.fill(0.0f);
   for (; first != last; ++first) {
-    const Sample& s = samples[first->second];
+    const Sample& s = samples[*first];
     const Vec g = s.p * (1.0f / kAoVoxel) - Vec{float(bx * kAoCells), float(by * kAoCells), float(bz * kAoCells)};
     const int x0 = int(std::floor(g.x)), y0 = int(std::floor(g.y)), z0 = int(std::floor(g.z));
     for (int c = 0; c < 8; ++c) {
@@ -404,8 +439,10 @@ FILE* Open(const std::filesystem::path& path, bool write) {
 }  // namespace
 
 bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& moving, unsigned threads,
-                   const std::function<void()>& prepare, const std::atomic<bool>& cancel, BakedAo& out) {
+                   const std::function<void()>& prepare, const std::atomic<bool>& cancel, BakedAo& out,
+                   OcclusionTracer* tracer, bool gentle, bool* traced) {
   threads = std::clamp(threads, 1u, 64u);
+  if (traced) *traced = false;
   out = {};
   out.moving = moving;
   out.moving.resize(level.objects.size());
@@ -429,11 +466,11 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
   const Bvh bvh(surfaces);
   const std::vector<Vec> directions = Directions();
 
-  // 1. Openness at points on the surfaces.
+  // 1. Points on the surfaces, and how open each of them is.
   std::vector<std::vector<Sample>> parts(threads);
   std::atomic<size_t> next{0};
   Parallel(threads, prepare, [&](unsigned id) {
-    Sampler sampler(bvh, directions, cancel, parts[id]);
+    Sampler sampler(bvh, cancel, parts[id]);
     for (size_t i; (i = next.fetch_add(16)) < surfaces.size() && !cancel;)
       for (size_t j = i; j < std::min(i + 16, surfaces.size()); ++j)
         sampler.Surface(surfaces[j].a, surfaces[j].a + surfaces[j].e1, surfaces[j].a + surfaces[j].e2, surfaces[j].n,
@@ -445,42 +482,94 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
     samples.insert(samples.end(), p.begin(), p.end());
     p = {};
   }
+  bool done = samples.empty();
+  if (tracer && !done) {
+    OcclusionScene scene;
+    bvh.Flatten(scene);
+    for (const Vec& d : directions) scene.directions.insert(scene.directions.end(), {d.x, d.y, d.z, 0.0f});
+    scene.rays = kRays;
+    scene.firstRays = kFirstRays;
+    scene.reach = kReach;
+    scene.lift = kLift;
+    std::vector<OcclusionPoint> points(samples.size());
+    for (size_t i = 0; i < samples.size(); ++i)
+      points[i] = {{samples[i].p.x, samples[i].p.y, samples[i].p.z}, {samples[i].n.x, samples[i].n.y, samples[i].n.z}};
+    std::vector<float> open;
+    done = tracer->Trace(scene, points, gentle, cancel, open) && open.size() == samples.size();
+    if (cancel) return false;
+    if (done) {
+      for (size_t i = 0; i < samples.size(); ++i) samples[i].open = open[i];
+      if (traced) *traced = true;
+    }
+  }
+  if (!done) {
+    next = 0;
+    Parallel(threads, prepare, [&](unsigned) {
+      for (size_t i; (i = next.fetch_add(256)) < samples.size() && !cancel;)
+        for (size_t j = i; j < std::min(i + 256, samples.size()); ++j) samples[j].open = Openness(bvh, directions, samples[j].p, samples[j].n);
+    });
+    if (cancel) return false;
+  }
+  std::erase_if(samples, [](const Sample& s) { return s.open < 0.0f; });
 
   // 2. Which bricks each point touches. A point counts for its 8 voxels, and a brick shares its last layer with the next.
-  std::vector<std::pair<uint32_t, uint32_t>> touch;  // brick key, sample
-  touch.reserve(samples.size() * 2);
-  for (uint32_t i = 0; i < uint32_t(samples.size()); ++i) {
+  // No value of a brick can be darker than its darkest point, so bricks without a dark point are left out here already.
+  const auto bricksOf = [&](const Sample& s, auto&& f) {
     int lo[3], hi[3];
     for (int k = 0; k < 3; ++k) {
-      const int v = int(std::floor(samples[i].p[k] / kAoVoxel));
+      const int v = int(std::floor(s.p[k] / kAoVoxel));
       lo[k] = FloorDiv(v - 1, kAoCells);
       hi[k] = FloorDiv(v + 1, kAoCells);
     }
     for (int z = lo[2]; z <= hi[2]; ++z)
       for (int y = lo[1]; y <= hi[1]; ++y)
         for (int x = lo[0]; x <= hi[0]; ++x)
-          if (const uint32_t key = AoBrickKey(x, y, z); key != 0xFFFFFFFFu) touch.push_back({key, i});
+          if (const uint32_t key = AoBrickKey(x, y, z); key != 0xFFFFFFFFu) f(key);
+  };
+  std::unordered_map<uint32_t, uint32_t> place;  // brick key -> index into `bricks`
+  struct Touched {
+    uint32_t key, first, count;
+  };
+  std::vector<Touched> bricks;
+  for (const Sample& s : samples)
+    if (s.open < kOpen) bricksOf(s, [&](uint32_t key) {
+      if (place.try_emplace(key, uint32_t(bricks.size())).second) bricks.push_back({key, 0, 0});
+    });
+  std::sort(bricks.begin(), bricks.end(), [](const Touched& a, const Touched& b) { return a.key < b.key; });
+  for (uint32_t i = 0; i < uint32_t(bricks.size()); ++i) place[bricks[i].key] = i;
+  std::vector<std::pair<uint32_t, uint32_t>> found;  // brick, sample
+  found.reserve(samples.size());
+  for (uint32_t i = 0; i < uint32_t(samples.size()); ++i)
+    bricksOf(samples[i], [&](uint32_t key) {
+      if (const auto it = place.find(key); it != place.end()) {
+        found.push_back({it->second, i});
+        ++bricks[it->second].count;
+      }
+    });
+  uint32_t total = 0;
+  for (Touched& b : bricks) {
+    b.first = total;
+    total += b.count;
+    b.count = 0;
   }
-  std::sort(touch.begin(), touch.end());
-  std::vector<size_t> starts;
-  for (size_t i = 0; i < touch.size(); ++i)
-    if (!i || touch[i].first != touch[i - 1].first) starts.push_back(i);
+  std::vector<uint32_t> touch(total);  // the samples of the first brick, of the second one, ...
+  for (const auto& [brick, sample] : found) touch[bricks[brick].first + bricks[brick].count++] = sample;
+  found = {};
 
   // 3. The bricks.
-  std::vector<uint8_t> all(starts.size() * kAoBrickBytes, 0), keep(starts.size(), 0);
+  std::vector<uint8_t> all(bricks.size() * kAoBrickBytes, 0), keep(bricks.size(), 0);
   next = 0;
   Parallel(threads, prepare, [&](unsigned) {
-    for (size_t i; (i = next.fetch_add(1)) < starts.size() && !cancel;) {
-      const uint32_t key = touch[starts[i]].first;
-      const size_t end = i + 1 < starts.size() ? starts[i + 1] : touch.size();
-      keep[i] = FillBrick(int(key & 1023) - 512, int((key >> 10) & 1023) - 512, int(key >> 20) - 512, samples,
-                          touch.data() + starts[i], touch.data() + end, all.data() + i * kAoBrickBytes);
+    for (size_t i; (i = next.fetch_add(1)) < bricks.size() && !cancel;) {
+      const uint32_t key = bricks[i].key, *const first = touch.data() + bricks[i].first;
+      keep[i] = FillBrick(int(key & 1023) - 512, int((key >> 10) & 1023) - 512, int(key >> 20) - 512, samples, first,
+                          first + bricks[i].count, all.data() + i * kAoBrickBytes);
     }
   });
   if (cancel) return false;
-  for (size_t i = 0; i < starts.size(); ++i) {
+  for (size_t i = 0; i < bricks.size(); ++i) {
     if (!keep[i]) continue;
-    out.keys.push_back(touch[starts[i]].first);
+    out.keys.push_back(bricks[i].key);
     out.texels.insert(out.texels.end(), all.begin() + ptrdiff_t(i * kAoBrickBytes), all.begin() + ptrdiff_t((i + 1) * kAoBrickBytes));
   }
   return true;
