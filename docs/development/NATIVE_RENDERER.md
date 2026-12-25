@@ -289,11 +289,16 @@ change to the meshes or to the title's shaders.
 - **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
   object is noted and the level is baked again without it. The list is saved with the result, so this happens once.
 - **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);
-  real-time High in the same place 1.32 ms (391 FPS). Baking took 1 s for Intro_17 and 5.5 s for the map menu on 8 threads.
+  real-time High in the same place 1.32 ms (391 FPS). Baking the map menu took 0.72 s on the
+  RTX 5070 and 5.9 s on the Radeon 780M, which was drawing about 1,000 frames per second at the same time. The processor alone
+  needed 5.5 s (8 threads).
 - **Strength.** Reach (2.5 units), falloff (even) and exponent (1.8) are fitted to the real-time effect on three captures
   of Intro_17: average darkening 6.2 % (real-time 5.7 %), contrast around edges 104 %. With the reach and falloff of
   XeGTAO the shadows were wide and pale, with 80 % of the contrast. Single places still differ: the real-time
   effect does not see what is outside the screen or behind something, the baked one does not see fine detail (0.5 units).
+  This is *AO Strength* Normal. *Strong* multiplies the exponent by 1.8 (100 / 55), the same step as for the real-time effect.
+  It is used when the picture is drawn, so nothing is baked again. In two places of Intro_15 the average darkening went from
+  7.2 to 11.0 % and from 3.4 to 5.4 % (real-time High: 7.4 to 13.0 % and 2.3 to 3.9 %).
 - **Limits.** Characters and moving objects have no shadow on the level, but the level darkens them. Fences and leaves
   (alpha test) neither cast nor count. Changes to the geometry by mods are not seen.
 

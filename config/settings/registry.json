@@ -102,7 +102,7 @@
     },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
-      "help": "Adds soft shadows where surfaces meet. The game itself does not have this effect. Baked is the fastest: the shadows of each level are calculated once on the processor, for some seconds at the first visit, and only the level itself has them. Real-time also includes characters and moving objects and costs graphics card time. Works only with the Native renderer.",
+      "help": "Adds soft shadows where surfaces meet. The game itself does not have this effect. Baked is the fastest: the shadows of each level are calculated once, in some seconds or less at the first visit, and only the level itself has them. Real-time also includes characters and moving objects and costs graphics card time. Works only with the Native renderer.",
       "group": "display",
       "category": "enhancement",
       "scope": "preference",
@@ -118,7 +118,7 @@
     },
     "occlusion_strength": {
       "label": "AO Strength",
-      "help": "Real-time ambient occlusion only. Normal keeps the shadows light, Strong makes corners and edges clearly darker. Baked has its own fixed strength.",
+      "help": "Strength of the ambient occlusion, Baked and Real-time. Normal keeps the shadows light, Strong makes corners and edges clearly darker.",
       "group": "display",
       "category": "enhancement",
       "scope": "preference",
@@ -129,7 +129,7 @@
       "requires": {"renderer": "native"},
       "launcher": "OcclusionStrength",
       "decision": "docs/development/NATIVE_RENDERER.md",
-      "why": "tools/native_renderer: the exponent of the real-time result; strong = as calculated with the exponent chosen first, which players found too much. The light of the levels is painted into them already. In the game the row needs a real-time value of ambient_occlusion"
+      "why": "tools/native_renderer: the exponent of the result. Real-time: strong = as calculated with the exponent chosen first, which players found too much, because the light of the levels is painted into them already. Baked: normal = as before this setting reached it, strong = 1.8 times its exponent, the same step as real-time. In the game the row needs ambient_occlusion to be on"
     },
     "occlusion_characters": {
       "label": "AO on Characters",

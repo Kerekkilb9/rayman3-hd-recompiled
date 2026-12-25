@@ -38,7 +38,7 @@ REXCVAR_DEFINE_BOOL(plume_game_filtering, false, "Plume", "Texture filtering exa
 REXCVAR_DEFINE_BOOL(plume_soft_particles, true, "Plume", "Soft particles");
 REXCVAR_DEFINE_BOOL(plume_shadows, true, "Plume", "Character shadows");
 REXCVAR_DEFINE_INT32(plume_ao, 0, "Plume", "Ambient occlusion: 0 = off, 1 = medium, 2 = high, 3 = baked").range(0, 3);
-REXCVAR_DEFINE_INT32(plume_ao_strength, 55, "Plume", "Real-time ambient occlusion: strength in percent").range(0, 200);
+REXCVAR_DEFINE_INT32(plume_ao_strength, 55, "Plume", "Ambient occlusion: strength in percent (55 = normal)").range(0, 200);
 REXCVAR_DEFINE_BOOL(plume_ao_characters, false, "Plume", "Real-time ambient occlusion on characters too");
 REXCVAR_DEFINE_BOOL(plume_gamma, true, "Plume", "The game's gamma curve");
 REXCVAR_DEFINE_BOOL(plume_vsync, true, "Plume", "V-Sync");

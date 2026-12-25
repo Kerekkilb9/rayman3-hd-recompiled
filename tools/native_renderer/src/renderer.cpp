@@ -225,7 +225,8 @@ std::atomic<int> g_aniso{16};  // anisotropic filtering of the sharp mode (1 = o
 std::atomic<bool> g_shadowsOn{true};
 std::atomic<int> g_ao{0};  // ambient occlusion: 0 = off, 1 and 2 = medium and high in real time, 3 = baked
 constexpr int kAoBaked = 3;
-std::atomic<int> g_aoStrength{55};  // percent, real-time only
+constexpr int kAoStrengthNormal = 55;  // also in app_bridge.cpp (kAoNormal)
+std::atomic<int> g_aoStrength{kAoStrengthNormal};  // percent of the exponent of the real-time effect; for the baked one Normal = 1
 std::atomic<bool> g_aoCharacters{false};  // real-time only: darken the characters too
 
 // --- Statistics ------------------------------------------------------------------------------------------
@@ -2418,7 +2419,8 @@ struct Renderer final : FrameResources {
         aoView.h = p.height;
         if (aoMode == kAoBaked)
           anyAo = baked.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoWorldView,
-                            {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}}, 1.0f);
+                            {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}},
+                            float(g_aoStrength) / float(kAoStrengthNormal));
         else
           anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), g_aoCharacters ? sceneColorFb.get() : sceneFbRO.get(), sceneW,
                          sceneH, aoView, aoMode, float(g_aoStrength) / 100.0f, g_aoCharacters);

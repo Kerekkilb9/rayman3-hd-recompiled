@@ -823,10 +823,11 @@ class Editor {
   }
   bool Forced(const Setting& s) const { return ForcedApplies(model_, pending_, s); }
   bool Satisfied(const Setting& s) const {
-    // The renderer that runs has it, whatever is saved for the next start. Two rows belong to the real-time occlusion.
+    // The renderer that runs has it, whatever is saved for the next start. Two rows belong to the ambient occlusion.
     if (r3hd_live_apply::RendererKeys().count(s.key)) {
       const auto ao = pending_.find("ambient_occlusion");
-      return s.key.rfind("occlusion_", 0) != 0 || ao == pending_.end() || (ao->second != "off" && ao->second != "baked");
+      if (s.key.rfind("occlusion_", 0) != 0 || ao == pending_.end()) return true;
+      return ao->second != "off" && (ao->second != "baked" || s.key != "occlusion_characters");  // baked has no characters
     }
     for (const auto& [other, value] : s.needs) {
       auto it = pending_.find(other);
