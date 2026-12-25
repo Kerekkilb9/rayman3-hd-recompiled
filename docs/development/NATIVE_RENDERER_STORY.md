@@ -208,6 +208,20 @@ Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 | 1080p (1920x1200) | off | 254 | 3.8 ms |
 | 1440p (2560x1600) | off | 155 | 6.3 ms |
 
+These numbers are from before the renderer stopped copying pictures that nobody reads. Afterwards, in one place of Intro_17
+with 136 draws, ambient occlusion off:
+
+| GPU time | 720p | 1440p |
+|---|---|---|
+| before | 1.98 ms | 6.25 ms |
+| only the copies that something reads | 1.33 ms | 3.53 ms |
+| soft particles read the depth itself | 1.22 ms | 3.15 ms |
+| no copies, SMAA with a mask | 1.04 ms (880 FPS) | 2.63 ms (361 FPS) |
+| the same with Anti-aliasing off | 0.91 ms (990 FPS) | 2.10 ms (445 FPS) |
+
+The emulated renderer has 143 FPS in 720p and 40 FPS in 1440p there. The PC version of 2003 takes about 0.8 ms at a lower clock of
+the card and without anti-aliasing.
+
 Two frames in work give 9 % there (232 to 254 FPS in 1080p). The baked occlusion costs 0.2 ms and the real-time one 1.3 ms:
 on such a card this is the difference it was made for.
 
