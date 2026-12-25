@@ -88,8 +88,8 @@ stays.
 information that a game from 2003 does not give, for example the direction that every surface faces. XeGTAO can work with
 the depth of the picture alone, and the depth is always there. It also has several quality levels.
 
-It did not fit perfectly. It expects a game that averages several frames, which this one does not. What followed from that
-is under [Ambient occlusion](#ambient-occlusion).
+It did not fit perfectly, and that is why it can be slower here than in other games: this renderer has to do more smoothing
+of its own. The reason is under [Ambient occlusion](#ambient-occlusion).
 
 ### Unleashed Recompiled: how to make translated code faster
 
@@ -189,9 +189,17 @@ These rules come from decisions made on the way:
 
 ### Ambient occlusion
 
-XeGTAO calculates only a rough result and expects the game to average it over several frames. This game does not do that,
-so a fine grain crawled over the walls: 30 % of the shaded pixels changed when the picture moved by a few pixels. An
-additional smoothing step brought this down to 5 %.
+**Why it can be slower than usual.** To be fast, XeGTAO looks at only a few points around every pixel. The result is grainy.
+It smooths a part of that itself and leaves the rest to a method called TAA (temporal anti-aliasing), which Intel assumed a
+modern game would have. TAA mixes every frame with the ones before it, so the grain averages out over time.
+
+This renderer has no TAA, and that is a deliberate choice: we do not like the approach. Mixing in older frames can make a
+moving picture blurry and leave trails behind moving things. Every frame here is drawn on its own.
+
+Without TAA the rest of the grain stayed visible and crawled over the walls: 30 % of the shaded pixels changed when the
+picture moved by a few pixels. So the smoothing of XeGTAO was replaced by a stronger one of our own, with four steps. It
+brought this down to 5 %, but it costs time. On the RTX 5070 in 2560x1440 the whole effect takes 1.33 ms per frame, with the
+smoothing of XeGTAO it was 0.96 ms. About 0.4 ms is the price for a calm picture without TAA.
 
 Then the effect made Rayman look dirty, because it reaches farther than he is tall and darkened all of him. Characters are
 now left out, unless the player turns that on.
