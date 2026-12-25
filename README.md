@@ -188,7 +188,7 @@ Open **PC Settings** from **Help & Options** in the main menu or pause menu, or 
 
 | When a change applies | Settings |
 |---|---|
-| Immediately | Display mode, window size, V-Sync, frame rate limit, Frame Generation, most HD+ corrections, subtitles, HUD Toggle, ambient occlusion (native renderer), compatible button-prompt changes, keyboard and controller bindings, mouse and DualSense options, Discord Rich Presence (Windows) |
+| Immediately | Display mode, window size, V-Sync, frame rate limit, Frame Generation, most HD+ corrections, subtitles, HUD Toggle, anti-aliasing, ambient occlusion and resolution scale (native renderer), compatible button-prompt changes, keyboard and controller bindings, mouse and DualSense options, Discord Rich Presence (Windows) |
 | At the next level load | Correct Grand Minimus's Crown, Seamless Music and Sound Loops |
 | The next time the game starts | Renderer, rendering resolution (immediately with the native renderer), game language, Settings interface language, diagnostics, and mods |
 

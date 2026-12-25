@@ -5,10 +5,11 @@ the title's draw calls before they become Xenos commands and draws them through
 [Plume](https://github.com/renderbag/plume), with Direct3D 12 on Windows and Vulkan on Linux.
 
 It is experimental and off by default twice: the build leaves it out unless it is asked for (see [Building](#building)), and a build
-that contains it still starts with the emulated renderer until the player chooses **PC Settings > Renderer > Native
+that contains it still starts with the emulated renderer until the player chooses **PC Settings > Graphics > Renderer > Native
 (experimental)**.
 
-How it came to be, what went wrong and what is planned: [NATIVE_RENDERER_STORY.md](NATIVE_RENDERER_STORY.md).
+How it came to be, why it uses these tools, what went wrong and what is planned, without technical terms:
+[NATIVE_RENDERER_STORY.md](NATIVE_RENDERER_STORY.md).
 
 ## Why
 
@@ -21,7 +22,9 @@ without the `M2Enter` call at every function entry):
 | Native | 823 | 539 | 2.07 ms |
 | Emulated | 611 | 400 | 4.01 ms |
 
-One PC, one scene: take it as an indication, not as a general result.
+One PC (GeForce RTX 5070 Laptop), one scene, measured on 22 December 2026: take it as an indication, not as a general
+result. The renderer has become faster since then. Newer measurements, also on an integrated Radeon 780M and against the PC
+version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 
 ## How a frame is drawn
 
@@ -68,8 +71,8 @@ The title darkens the whole picture with its shadow map. Shadows are only possib
 view depth and behind them in the direction of the light. The renderer calculates the rectangle around them from the title's
 matrices (`FindShadowArea`) and draws only there, and pixels without a shadow are not blended.
 
-Resolution Scale takes the depth along only if a later draw tests it. The HUD of the title does not, and writing the depth of
-2560x1440 pixels cost more than the picture itself.
+Resolution Scale takes the depth along only if a later draw tests it (`NeedsDepth`). The HUD of the title does not, and
+without the depth the scaling to 2560x1600 takes 0.28 ms instead of 0.64 ms on a Radeon 780M.
 
 ### Two frames in work
 
@@ -83,7 +86,8 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
 | two frames, three pictures in the swap chain | 353 | 99 % | 47 W | 8.5 ms |
 
 - Everything that the processor writes for a frame exists twice (`FrameResources`): command lists, constants, indices,
-  overlay data. Dynamic vertices have two places behind the static arena (`Frame::dynamicBase`).
+  overlay data. Dynamic vertices have two places of 16 MB behind the static arena of 96 MB (`Frame::dynamicBase`). Together
+  that is 128 MB, the largest storage buffer that every Vulkan driver has to support.
 - Render targets and textures exist once, because the card draws the frames one after another. What a frame replaces is kept
   until the card has finished it. A change of the resolution waits for both frames (`WaitIdle`), and so does a write to a
   part of the static arena that was in use before.
@@ -198,7 +202,8 @@ offset, which `tools/m11_symbolize.py` turns into the function. `-DR3HD_FAST_GUE
 ## Settings that change while the game runs
 
 PC Settings changes nearly everything while the game runs (`tools/m2_host/r3hd_live_session.h`). With this renderer
-*Rendering resolution* and *Ambient Occlusion* are among them; only *Renderer* itself waits for the next start. The session
+*Rendering resolution*, *Resolution Scale*, *Anti-aliasing* and the three rows of the ambient occlusion are among them; only
+*Renderer* itself waits for the next start. The session
 does not know the renderer, it gets three functions of `src/app_bridge.cpp` as hooks:
 
 - `LiveSettings` and `SetLiveSetting`: the settings this renderer changes itself, and their values. With the emulated
@@ -208,17 +213,19 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
 - The three HD+ corrections that this renderer draws itself read the live table between two frames (`FixesOnPresent`).
 - **Resolution Scale** (`resolution_percent`, 50 to 200 %) multiplies the size that *Rendering resolution* gives, in both
   directions: above 100 % the scene is supersampled, below it is cheaper to draw. Only the scene is scaled. At the place of the
-  title's MLAA it is finished and the HUD follows, so there `ToHudTargets` scales it with its depth into a second set of
-  targets in the unscaled size (`r3_scale_scene.hlsl`: the average of all covered pixels above 100 %, bilinear below), and
+  title's MLAA it is finished and the HUD follows, so there `ToHudTargets` scales it into a second set of targets in the
+  unscaled size (`r3_scale_scene.hlsl`: the average of all covered pixels above 100 %, the bilinear filter of the graphics
+  card below), and
   the HUD is drawn on top. Movies and loading screens are drawn there from the start. At 100 % the second set does not
   exist. The emulated renderer scales whole EDRAM tiles and cannot do steps like this, so the row belongs to this
   renderer.
+- **Anti-aliasing** (`antialiasing`, on by default) turns SMAA off. The title always smooths its edges, so on is the original.
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
 - V-Sync stays on with Frame Generation, which needs it for an even pace.
 
 ## Ambient occlusion
 
-An addition, not part of the title, so it is off in all presets: **PC Settings > Ambient Occlusion**. The player chooses
+An addition, not part of the title, so it is off in all presets: **PC Settings > Graphics > Ambient Occlusion**. The player chooses
 between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1 and 2 = real-time medium and high,
 3 = baked), `plume_ao_strength` (percent) and `plume_ao_characters` of the runtime are in its own overlay
 (`play.ps1 -DevOverlay`).
@@ -233,7 +240,8 @@ It uses XeGTAO by Intel (`third_party/xegtao`).
 - **Normals** are made from the depth, because the title does not write any.
 - **Place.** It is multiplied onto the scene after the last opaque draw. Glow, particles, soft fog layers and the HUD come
   later and stay as they are. Distance fog is part of the opaque draws, so the occlusion fades out with it.
-- **No history.** XeGTAO is made for a renderer with temporal anti-aliasing, which averages its noise over several frames.
+- **No history.** XeGTAO is made for a renderer with temporal anti-aliasing (TAA), which averages its noise over several frames.
+  This renderer has none on purpose ([why](NATIVE_RENDERER_STORY.md#ambient-occlusion)).
   Here the noise is the same in every frame, and its own denoiser left visible grain that crawled over the walls when the
   camera moved. So `R3Blur` in `r3_gtao.hlsl` replaces that denoiser: four passes of 16 pixels, weighted by the distance to
   the plane through the pixel. In a test on six captured frames, shifted by a few pixels, 30 % of the shaded pixels changed
@@ -248,7 +256,9 @@ It uses XeGTAO by Intel (`third_party/xegtao`).
   The characters stay in the depth it is calculated from, so they still darken the floor below them.
 - **Radius.** 2.5 units of the title; Rayman is about 2 high.
 - **Cost.** High at 2560x1440 takes 1.33 ms per frame on the test PC (GPU 0.87 -> 2.20 ms, 892 -> 393 FPS without a limit,
-  189 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms. With the denoiser of XeGTAO it was 0.96 ms.
+  189 draws). One PC, one scene. At 144 Hz a frame has 6.9 ms. With the denoiser of XeGTAO it was 0.96 ms. This and the cost of
+  the baked method were measured before two frames were in work and before the copies were removed. The
+  effect itself has not changed since, but the frame rates are higher now.
 
 ### Baked
 
@@ -289,7 +299,8 @@ occlusion comes on top of that.
 | Hooks on whole functions, no `[[midasm_hook]]` | the translated code stays the same with and without the renderer |
 | Raw vertices to the GPU, formats read in the shader | no conversion on the CPU; one path for all vertex declarations |
 | Static arena for vertex buffers | level geometry is uploaded once and then only compared by hash |
-| SMAA instead of the title's MLAA | successor by the same authors, made for current GPUs |
+| Plume as the graphics layer | one renderer for Direct3D 12 and Vulkan, open source; Eternal Sonata: Reprise already used it with ReXGlue |
+| SMAA instead of the title's MLAA | better successor by the same author, made for newer GPUs, open source |
 | Positions in double precision (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
 | Textures decoded on worker threads | the game thread only copies the bytes; a level load decodes many at once |
 | Textures compared by a fingerprint | the title loads new textures over old ones at the same address |
@@ -319,7 +330,8 @@ patches; its docstring lists them. The only known effect: the emulated renderer 
 The title's code uses fused multiply-adds everywhere. A program for every 64-bit processor has to call a library function for
 each; with AVX2 it is one instruction. So `build.py` compiles `r3hd.exe` three times: the normal one, and one each for
 AVX2 (`x86-64-v3`) and AVX-512 (`x86-64-v4`) in the folders `avx2` and `avx512` beside it. `play.ps1` starts the best one
-that the processor can run and writes its name to `session.json` and `support_report.txt` (`cpu_build`).
+that the processor can run and writes its name to `session.json` and `support_report.txt` (`cpu_build`). The Linux package has the
+same three programs.
 
 - The program is called `r3hd.exe` in all three folders, because the Settings app, the installer and other tools look
   for that process. Each folder has its own copy of the libraries.
@@ -363,6 +375,8 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `sdk/`, `sdk_patch.py` | null GPU backend and vblank on request for the SDK |
 | `fetch.py`, `plume_d3d12.patch`, `plume_vulkan.patch` | pinned dependencies in `external/` and our changes to Plume |
 | `third_party/xegtao`, `third_party/dxc` | XeGTAO, unchanged; licence of the DXC binaries in the Linux package |
+| `src/shadow_area.h` | the part of the screen where character shadows can be |
+| `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
@@ -383,6 +397,10 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
+
+The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`,
+`R3HD_NATIVE_AO`, `R3HD_NATIVE_AO_STRENGTH` and `R3HD_NATIVE_AO_CHARACTERS` from the settings of the player. Change those in PC
+Settings, not by hand.
 
 `native_renderer.log` in the session folder has the messages of the renderer, `runtime.log` those of the hooks (prefix
 `R3PLUME`). Lines with `missed` name draws that could not be reproduced. To see whether a problem belongs to the native
