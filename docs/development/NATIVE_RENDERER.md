@@ -393,7 +393,7 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - HD texture mods do not show.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
-- On Windows tested on one PC (NVIDIA) and not yet through the whole game.
+- On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
   `shadowblendscene.psh`, `shadowblur.psh`) have not appeared in the levels played so far.

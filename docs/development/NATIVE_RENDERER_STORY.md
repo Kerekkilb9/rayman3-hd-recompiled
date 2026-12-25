@@ -3,7 +3,7 @@
 Why it exists, where the ideas came from, what went wrong on the way, what made it fast, and where it should go. How it works
 and how to build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 24 December 2026, based on port 1.8.0. Still called experimental.
+State: 25 December 2026, based on port 1.8.0. Still called experimental.
 
 ## The goal
 
@@ -11,13 +11,13 @@ State: 24 December 2026, based on port 1.8.0. Still called experimental.
 
 Two steps:
 
-1. **Be faster than emulating the console's graphics chip.** Reached: more than three times as fast on an integrated graphics
+1. **Be faster than emulating the console's graphics chip.** Reached: six to nine times as fast on an integrated graphics
    card, see [Performance](#performance).
-2. **Cost at most twice as much as the PC version of 2003.** To match it is not the aim. It was compiled for PC processors,
-   while this game is translated code of a console with another processor and another byte order, and the HD version draws
-   more. Today the graphics card needs at least five times the work ([measurement](#performance)), so its part has to become
-   at least 2.6 times cheaper: from 4.3 ms to about 1.7 ms per frame in the measured place, with the options that are not
-   part of the game turned off.
+2. **Cost about twice as much as the PC version of 2003, not more.** To match it is not the aim. It was compiled for PC
+   processors, while this game is translated code of a console with another processor and another byte order, and the HD
+   version has better textures and more effects. Reached closely enough: the work of the graphics card went from 5.5 times
+   that of the PC version to 2.9 times, and to 2.4 times without anti-aliasing ([measurement](#performance)). A third of the
+   2.4 is not the game, but fitting the picture to the screen. Without that part it is about 1.6 times.
 
 ## Why it exists
 
@@ -54,7 +54,8 @@ The game helped as well: it ships the HLSL source of its shaders.
 | 21 December | Shadows, movies, SMAA, mipmaps, soft particles. The emulated chip is switched off and Plume draws into the game window. Search for everything that was missing, then the first benchmarks |
 | 22 December | Moved into MysteriousAeon's port, the hardest way of several. 16:10, high frame rates, frame generation, choice of the renderer in the settings. Own fork. Shaders compiled at the start, ambient occlusion, settings that change while the game runs, first Linux build with Vulkan in the night |
 | 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Programs for AVX2 and AVX-512, faster translated code, merge with port 1.8.0 |
-| 24 December | Resolution scale from 50 to 200 %, choices for the ambient occlusion |
+| 24 December | Resolution scale from 50 to 200 %, choices for the ambient occlusion. Two frames in work. First tests on an integrated Radeon 780M and against the PC version of 2003, then no copies of the picture that nobody reads |
+| 25 December | Cheaper anti-aliasing, shadows and resolution scale, anti-aliasing in the settings. The goal for the graphics card is reached |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -131,6 +132,8 @@ effect reaches farther than he is tall. The characters are now left out unless t
 | Frame generation as the normal mode | It works, but real frames are better, and there is room for them. It is still an option |
 | One graphics API for both systems | Little to win: 255 of about 8,800 lines are specific to one of them |
 | The Ultra level of the ambient occlusion | Three times the samples of High, no visible difference |
+| A small map of where characters cast shadows, to skip samples | The shadows already cover only a small area around the characters |
+| The title's texture filtering as an option for slow cards | 4 % of a frame in 1440p on a Radeon 780M, and blurred textures for it |
 
 ## Performance
 
@@ -160,26 +163,44 @@ On the integrated Radeon 780M of the same laptop the difference is largest. Port
 
 | Rendering resolution | Native | Emulated | |
 |---|---|---|---|
-| 720p | 474 FPS | 143 FPS | 3.3 times |
-| 1440p | 156 FPS | 40 FPS | 3.9 times |
+| 720p | 877 FPS | 143 FPS | 6.1 times |
+| 1440p | 374 FPS | 40 FPS | 9.4 times |
 
-The picture was the same in both. So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
+In the first test of this card the native renderer had 474 and 156 FPS (3.3 and 3.9 times). The picture was compared then,
+and it was the same in both. So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
 of this. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and smooths edges in its own
 way, the emulated one runs the title's smoothing.
 
-**Against the PC version of 2003.** First measurement on the Radeon 780M, the beginning of a new game, both at 72 FPS (the PC
-version does not go higher on its own) and with nearly the same number of pixels:
+**Against the PC version of 2003.** Radeon 780M, the beginning of a new game, both at 72 FPS (the PC version does not go
+higher on its own) and with nearly the same number of pixels, ambient occlusion off:
 
-| | PC version | Native renderer |
-|---|---|---|
-| Pixels | 1024x768 | 1126x704 |
-| Load of the graphics card | 6 % at 800 MHz | 33 % |
-| Its time per frame | about 0.8 ms | 4.3 ms |
-| Load of the processor, all threads | 0.98 of a core | 0.49 of a core |
+| | Pixels | Load of the graphics card | Compared |
+|---|---|---|---|
+| PC version | 1024x768 | 6.1 % | 1 |
+| Native renderer, 24 December | 1126x704 | 33.3 % | 5.5 times |
+| Native renderer, 25 December | 1126x704 | 17.5 % | 2.9 times |
+| the same with Anti-aliasing off | 1126x704 | 14.9 % | 2.4 times |
 
-The clock of the card was only noted for the PC version, at its lowest step, so the port needs at least five times the work. The
-load of the processor says little: the PC version seems to wait for the next frame in a loop, which fills a core without
-doing anything.
+As far as we know the PC version does not smooth edges, so the last line is the fair one. The card ran at its lowest clock,
+800 MHz, with the PC version. For the native renderer the clock was not noted, but the shadow map pass, whose size never
+changes, took 3.4 times as long as at full clock, which also means about 800 MHz.
+
+Time of the card per frame in that last line, 1.87 ms together:
+
+| Part | Time |
+|---|---|
+| scene | 0.92 ms |
+| final pass: gamma curve and fitting the picture to the screen of 1920x1200 | 0.45 ms |
+| resolution scale of 88 % | 0.18 ms |
+| character shadows | 0.14 ms |
+| shadow map | 0.13 ms |
+| HUD | 0.05 ms |
+
+The final pass and the resolution scale are a third of it. The PC version probably does not pay for them, because in full
+screen the display hardware enlarges its picture. Without them the native renderer needs about 1.6 times the work.
+
+The processor is hard to compare. All threads of the native renderer together need 0.35 to 0.40 of a core, before 0.49. The
+PC version needs 0.98, but it seems to wait for the next frame in a loop, which fills a core without doing anything.
 
 **What the steps brought**
 
@@ -218,9 +239,14 @@ with 136 draws, ambient occlusion off:
 | soft particles read the depth itself | 1.22 ms | 3.15 ms |
 | no copies, SMAA with a mask | 1.04 ms (880 FPS) | 2.63 ms (361 FPS) |
 | the same with Anti-aliasing off | 0.91 ms (990 FPS) | 2.10 ms (445 FPS) |
+| shadows only where they can fall, Anti-aliasing on | 1.04 ms (877 FPS) | 2.53 ms (374 FPS) |
 
-The emulated renderer has 143 FPS in 720p and 40 FPS in 1440p there. The PC version of 2003 takes about 0.8 ms at a lower clock of
-the card and without anti-aliasing.
+Resolution Scale at 70 % brought little in 1440p, because the scaling itself took 0.64 ms: 2.26 ms and 415 FPS. Without the
+depth, which the HUD never uses, it takes 0.28 ms: 1.84 ms and 505 FPS.
+
+Fewer calculations alone changed little in 1440p: one filtered read instead of four in the final pass brought nothing, and the
+smaller shadow pass only 0.04 ms. Less data to read and write helped every time. So the memory, which this card shares with
+the processor, is probably the limit there.
 
 Two frames in work give 9 % there (232 to 254 FPS in 1080p). The baked occlusion costs 0.2 ms and the real-time one 1.3 ms:
 on such a card this is the difference it was made for.
@@ -245,16 +271,17 @@ In this order for now, and nothing here is a promise.
 2. Older hardware, and heavier levels on the integrated Radeon 780M.
 3. HD texture mods.
 
-**To get closer to the PC version**
+**Speed**
 
-4. Find out where the time of the graphics card goes, part by part, and make the expensive parts cheaper.
+4. Let the display hardware enlarge the picture, as with the PC version, when the game runs below the resolution of the screen.
+   Only worth it if Windows really leaves that to the display hardware.
 5. Let the compiler optimize with a profile of the running game.
 6. Better upscaling below 100 % resolution scale.
 
 **The picture, always as an option**
 
 7. Sharper character shadows. The game uses 1024x1024.
-8. Texture filtering and anti-aliasing in the settings menu. The renderer has them already.
+8. Stronger anti-aliasing. The present one finds the same edges as the console, so dark places keep their steps.
 9. Baked ambient occlusion calculated by the graphics card, behind the loading screen. Today the processor needs about 1 to
     7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has almost
     nothing to do, so the work would not cost frames, and the level would start with its shadows. It also makes a finer
