@@ -259,10 +259,11 @@ SHADOW_MAIN = '''
 float4 PSMain(float4 pos : SV_Position) : SV_Target {
     float2 uv = (pos.xy - r3View.xy) * r3View.zw;  // 0..1 inside the picture
     r3Depth = r3SceneDepth.Load(int3(pos.xy, 0));
-    if (any(uv < 0) || any(uv > 1) || r3Depth >= 1.0f) return float4(1, 1, 1, 1);  // outside, or sky
+    if (any(uv < 0) || any(uv > 1) || r3Depth >= 1.0f) discard;  // outside, or sky
     float4 color;
     float depth;
     psmain(uv, float2(uv.x * 2 - 1, 1 - uv.y * 2), color, depth);
+    if (all(color.rgb == 1.0f)) discard;  // no shadow: leave the picture alone instead of multiplying it by 1
     return color;
 }
 '''

@@ -9,6 +9,7 @@
 // be reused without further bookkeeping.
 
 #include "ambient_occlusion.h"
+#include "shadow_area.h"
 #include "baked_occlusion.h"
 #include "frame_generation.h"
 #include "gpu_backend.h"
@@ -426,8 +427,8 @@ struct Renderer final : FrameResources {
   } hudTargets;
   bool onHudTargets = false;
   std::unique_ptr<RenderDescriptorSet> scaleSet;
-  std::unique_ptr<RenderShader> scalePs;
-  std::unique_ptr<RenderPipeline> scalePipe;
+  std::unique_ptr<RenderShader> scalePs, scaleColorPs;  // with the depth, only the color
+  std::unique_ptr<RenderPipeline> scalePipe, scaleColorPipe;
   std::unique_ptr<RenderSampler> smaaLinear, smaaPoint;
   std::unique_ptr<RenderTexture> smaaEdges, smaaWeights, smaaOut;
   std::unique_ptr<RenderTexture> smaaMask;  // depth: 0 = pixel with an edge, 1 = without
@@ -1125,10 +1126,10 @@ struct Renderer final : FrameResources {
 
   // The scene and its depth into the unscaled targets, which are the current ones afterwards. from, to: rectangle of the
   // picture in both (x, y, width, height).
-  bool ToHudTargets(const std::array<float, 4>& from, const std::array<float, 4>& to) {
+  bool ToHudTargets(const std::array<float, 4>& from, const std::array<float, 4>& to, bool withDepth) {
     const Section time(*this, kScale);
     Targets& t = hudTargets;
-    if (onHudTargets || !t.color || !scaleSet || !gpu->Valid(scalePipe.get())) return false;
+    if (onHudTargets || !t.color || !scaleSet || !gpu->Valid(scalePipe.get()) || !gpu->Valid(scaleColorPipe.get())) return false;
     auto* m = static_cast<float*>(scaleBuf->map());
     m[0] = from[2] / to[2];
     m[1] = from[3] / to[3];
@@ -1136,14 +1137,14 @@ struct Renderer final : FrameResources {
     m[3] = from[1] - to[1] * m[1];
     scaleBuf->unmap();
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
-    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
+    if (withDepth) list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(t.color.get(), RenderTextureLayout::COLOR_WRITE));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(t.depth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(t.fb.get());
     list->setViewports(RenderViewport(0.0f, 0.0f, float(t.w), float(t.h)));
     list->setScissors(RenderRect(0, 0, t.w, t.h));
     list->clearDepthStencil(true, true, 1.0f, 0);
-    list->setPipeline(scalePipe.get());
+    list->setPipeline(withDepth ? scalePipe.get() : scaleColorPipe.get());
     list->setGraphicsPipelineLayout(smaaLayout.get());
     list->setGraphicsDescriptorSet(scaleSet.get(), 0);
     list->setGraphicsRootDescriptor(RenderBufferReference(scaleBuf.get()), 0);
@@ -1380,6 +1381,16 @@ struct Renderer final : FrameResources {
     if (!empty && !leaves && occlusionAt == fr.batches.size()) return false;
     lateResolves[b.resolveKey] = {empty ? nullptr : scene.get(), sceneW, sceneH, ClearColor(fr)};
     return true;
+  }
+  // Does a draw from `at` on test the depth or stencil that is there now?
+  static bool NeedsDepth(const Frame& fr, size_t at) {
+    for (size_t i = at; i < fr.batches.size(); ++i) {
+      const Batch& b = fr.batches[i];
+      if (b.kind == 0 && b.offscreen) continue;
+      if (b.clearDepth) return false;
+      if (b.kind == 0 && (b.softDepth || (b.depthCtl & 3))) return true;
+    }
+    return false;
   }
   static bool WritesDepth(const Batch& b) { return (b.depthCtl & 5) != 0; }  // depth write or stencil
   static bool Reads(const Batch& b, uint64_t key) {
@@ -1953,6 +1964,11 @@ struct Renderer final : FrameResources {
         pd.cullMode = RenderCullMode::NONE;
         scalePipe = device->createGraphicsPipeline(pd);
         Valid(scalePipe, "resolution scale");
+        scaleColorPs = Shader(R3_SHADER(r3ScaleColorPs), "PSColor");
+        pd.pixelShader = scaleColorPs.get();
+        pd.depthEnabled = pd.depthWriteEnabled = false;
+        scaleColorPipe = device->createGraphicsPipeline(pd);
+        Valid(scaleColorPipe, "resolution scale without depth");
       }
       const ShaderCode fgPs[FrameGen::kPassCount] = {R3_SHADER(r3FgLumaPs), R3_SHADER(r3FgDownPs), R3_SHADER(r3FgCutPs),
                                                          R3_SHADER(r3FgCutSumPs), R3_SHADER(r3FgMatchPs), R3_SHADER(r3FgSmoothPs),
@@ -2049,8 +2065,20 @@ struct Renderer final : FrameResources {
   }
 
   void ApplyShadows(const Batch& b, const Frame& fr, float ox, float oy, float vw, float vh) {
+    unsigned slices = 0;  // the shadow map has 2x2 tiles, one for each slice
+    for (const Batch& c : fr.batches) {
+      if (c.kind != 1) continue;
+      const bool right = c.viewport[0] + c.viewport[2] * 0.5f >= kShadowSize * 0.5f;
+      const bool lower = c.viewport[1] + c.viewport[3] * 0.5f >= kShadowSize * 0.5f;
+      const bool tile = c.viewport[2] <= kShadowSize * 0.5f && c.viewport[3] <= kShadowSize * 0.5f;
+      slices |= tile ? 1u << (int(right) + 2 * int(lower)) : 15u;
+    }
+    const ShadowArea area = FindShadowArea(reinterpret_cast<const float*>(fr.consts.data() + b.psOffset), slices);
+    if (area.Empty()) return;
+    auto pixel = [](double v, uint32_t size) { return int32_t(std::clamp(v, 0.0, double(size))); };
+    const RenderRect rect(pixel(ox + (area.x0 * 0.5 + 0.5) * vw - 1.0, sceneW), pixel(oy + (0.5 - area.y1 * 0.5) * vh - 1.0, sceneH),
+                          pixel(ox + (area.x1 * 0.5 + 0.5) * vw + 2.0, sceneW), pixel(oy + (0.5 - area.y0 * 0.5) * vh + 2.0, sceneH));
     const Section time(*this, kShadows);
-    (void)fr;
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
     list->setFramebuffer(sceneFbRO.get());
     uint32_t nw = 0, nh = 0;
@@ -2070,6 +2098,7 @@ struct Renderer final : FrameResources {
     applySet->setTexture(1, shadowDepth.get(), RenderTextureLayout::SHADER_READ, shadowSrv.get());
     applySet->setTexture(2, noise, RenderTextureLayout::SHADER_READ);
     list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(rect);
     list->setPipeline(applyPipe.get());
     list->setGraphicsPipelineLayout(applyLayout.get());
     list->setGraphicsDescriptorSet(applySet, 0);
@@ -2078,6 +2107,7 @@ struct Renderer final : FrameResources {
     list->drawInstanced(3, 1, 0, 0);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(sceneFb.get());
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
     list->setViewports(RenderViewport(ox, oy, vw, vh));
   }
 
@@ -2473,7 +2503,7 @@ struct Renderer final : FrameResources {
         if (b.kind == 3) {
           afterAa = true;
           bool changed = g_aaOn && !onHudTargets && SmaaIntoScene();
-          if (const auto to = pictureIn(hudTargets.w, hudTargets.h); ToHudTargets({ox, oy, vw, vh}, to)) {
+          if (const auto to = pictureIn(hudTargets.w, hudTargets.h); ToHudTargets({ox, oy, vw, vh}, to, NeedsDepth(fr, bi + 1))) {
             ox = to[0], oy = to[1], vw = to[2], vh = to[3];
             changed = sceneDirty = true;
           }

@@ -62,6 +62,15 @@ pass, the most expensive one, away from all other pixels. The result is the same
 edges are those of the title's MLAA, before the gamma curve, so weak edges in dark places stay as they are on the console.
 **Anti-aliasing** in PC Settings > Graphics turns it off.
 
+### Character shadows and Resolution Scale
+
+The title darkens the whole picture with its shadow map. Shadows are only possible in the boxes of the four slices of the
+view depth and behind them in the direction of the light. The renderer calculates the rectangle around them from the title's
+matrices (`FindShadowArea`) and draws only there, and pixels without a shadow are not blended.
+
+Resolution Scale takes the depth along only if a later draw tests it. The HUD of the title does not, and writing the depth of
+2560x1440 pixels cost more than the picture itself.
+
 ### Two frames in work
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had
