@@ -125,8 +125,9 @@ void Save(const std::filesystem::path& p, const void* d, size_t n) {
 // Header of an object and, for buffers, the data at the address in +24 with the size in +28.
 void DumpObject(unsigned obj, bool with_data) {
   if (!obj || !g_dumped.insert(obj).second) return;
-  unsigned char hdr[256];
-  if (!Read(obj, hdr, sizeof(hdr))) return;
+  unsigned char hdr[256] = {};
+  // An object at the end of the title's heap: up to the end of its page.
+  if (!Read(obj, hdr, sizeof(hdr)) && !Read(obj, hdr, std::min<size_t>(sizeof(hdr), 0x1000u - (obj & 0xFFFu)))) return;
   char name[64];
   std::snprintf(name, sizeof(name), "obj_%08X.hdr", obj);
   Save(g_dir / name, hdr, sizeof(hdr));
@@ -453,7 +454,8 @@ r3plume::ShaderId ShaderFor(bool pixel, unsigned obj) {
   bool read = false;
   if (Read(obj, h, sizeof(h))) {
     const unsigned addr = Be32(h + (pixel ? 0x18 : 0x20));
-    for (size_t n : {size_t(2048), size_t(1024), size_t(512), size_t(256)})
+    // Up to 2 KB, or up to the end of the page if the one behind it does not exist.
+    for (size_t n : {size_t(2048), std::min<size_t>(2048, 0x1000u - (addr & 0xFFFu))})
       if (Read(addr, uc.data(), n)) {
         id = r3plume::IdentifyShader(pixel, uc.data(), n);
         read = true;
@@ -535,11 +537,11 @@ const DeclInfo& DeclLookup(unsigned decl) {
     REXLOG_INFO("R3PLUME declaration {:08X} changed, reading it again", decl);
   DeclInfo di;
   if (raw) di.raw.assign(raw, raw + rawLen);
-  unsigned char h[256];
-  if (Read(decl, h, sizeof(h))) {
-    unsigned n = Be32(h + 0x18);
-    for (unsigned i = 0; i < n && 0x34 + 12 * i + 12 <= sizeof(h); ++i) {
-      const unsigned char* e = h + 0x34 + 12 * i;
+  // Only the bytes compared above: a declaration can lie at the end of the title's heap, and the page behind it does not
+  // exist. Reading a fixed 256 bytes failed there, and everything drawn with that declaration was missing.
+  if (raw) {
+    for (unsigned i = 0; i < count; ++i) {
+      const unsigned char* e = raw + 4 + 12 * i;
       unsigned stream = (e[0] << 8) | e[1];
       if (stream == 0xFF) break;
       unsigned type = Be32(e + 4), fmt = DeclFormat(type);
