@@ -1,9 +1,28 @@
 # The story of the native renderer
 
-Why it exists, where the ideas came from, what went wrong on the way, what made it fast, and where it should go. How it works
-and how to build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
+This document tells why the native renderer exists, why it uses the tools it uses, what went wrong on the way, what made
+it fast, and what is planned. You do not need to be a programmer to read it. How the renderer works inside and how to
+build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 25 December 2026, based on port 1.8.0. Still called experimental.
+State: 25 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
+
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| Port | *Rayman 3 HD Recompiled*: the Xbox 360 version of the game, translated so that it runs as a normal PC program |
+| Recompilation | translating the finished program of the game from the processor of the console to the processor of a PC, ahead of time. The original source code is not needed |
+| [ReXGlue](https://github.com/rexglue/rexglue-sdk) | the toolkit that does this translation and gives the game the system functions it expects from an Xbox 360 |
+| Renderer | the part of a program that draws the picture |
+| Emulated renderer | the normal renderer of the port. It imitates the graphics chip of the Xbox 360 |
+| Native renderer | the subject of this document. It draws directly with the graphics card of the PC, without imitating the chip |
+| Shader | a small program that runs on the graphics card, for example to calculate the color of a surface |
+| Draw | one order to the graphics card: "draw this object". A frame of this game has roughly 130 to 230 of them |
+| Frame time | how long one frame takes, in milliseconds (ms). Lower is better. 60 frames per second (FPS) leave 16.7 ms for each |
+| Depth | how far away every pixel of the picture is. The card needs it to know what is in front |
+| HUD | what lies on top of the picture: score, energy, texts |
+| Anti-aliasing | smoothing the steps on slanted edges |
+| Ambient occlusion | soft shadows where surfaces meet, for example in corners. The game itself does not have this effect |
 
 ## The goal
 
@@ -14,65 +33,114 @@ Two steps:
 1. **Be faster than emulating the console's graphics chip.** Reached: six to nine times as fast on an integrated graphics
    card, see [Performance](#performance).
 2. **Cost about twice as much as the PC version of 2003, not more.** To match it is not the aim. It was compiled for PC
-   processors, while this game is translated code of a console with another processor and another byte order, and the HD
-   version has better textures and more effects. Reached closely enough: the work of the graphics card went from 5.5 times
-   that of the PC version to 2.9 times, and to 2.4 times without anti-aliasing ([measurement](#performance)). A third of the
-   2.4 is not the game, but fitting the picture to the screen. Without that part it is about 1.6 times.
+   processors. This game was compiled for a console with a different kind of processor and then translated, which always
+   costs something, and the HD version has better textures and more effects.
+
+   Reached closely enough. At the first measurement the graphics card had 5.5 times as much work as with the PC version.
+   Now it has 2.9 times as much, or 2.4 times with anti-aliasing turned off. About a third of those 2.4 is not spent on
+   the game, but on enlarging the finished picture to the size of the screen. Without that part it is about 1.6 times. The
+   numbers are in [Performance](#performance).
 
 ## Why it exists
 
-The port runs the translated code of the game, but the game still talks to the graphics chip of the Xbox 360. The normal
-renderer emulates that chip: the game writes commands for hardware that is not there, and the runtime reads and translates
-them again. This works well and is the stable choice, but it costs time in every frame, and more at a higher resolution.
+The port runs the translated program of the game, but the game still believes that it talks to the graphics chip of the
+Xbox 360. It writes orders for a chip that is not there. The emulated renderer reads these orders and translates them for
+the graphics card of the PC. This works well and is the stable choice, but the translation costs time in every frame.
 
-A native renderer listens one level higher, where the game still says "draw this mesh with this material". There is nothing to
-emulate, and the picture is under control: resolution, anti-aliasing and new effects can change while the game runs.
+The native renderer listens one step earlier, at the moment when the game says "draw this object with this material". It
+passes this on to the graphics card directly, so nothing has to be written for the old chip and translated back. It also
+has full control over the picture: resolution, anti-aliasing and new effects can change while the game runs.
 
 It also began as an experiment, to find out whether it can be done at all.
 
-The picture is meant to be the same:
+Both renderers are meant to show the same picture:
 
 ![The same place with the emulated and the native renderer](native_renderer/emulated_and_native.jpg)
 
-## Where the ideas came from
+## Why these tools
 
-| Project | What it gave |
-|---|---|
-| [Plume](https://github.com/renderbag/plume) | the graphics layer over Direct3D 12 and Vulkan that this renderer draws with |
-| Eternal Sonata: Reprise | the example that a recompiled Xbox 360 game can get a renderer on Plume |
-| Unleashed Recompiled | compile shaders before they are needed; use the calling convention of the console to make translated code faster |
-| [Rayman 3 HD Recompiled](https://github.com/MysteriousAeon/rayman3-hd-recompiled) by MysteriousAeon | the port that all of this lives in, its high frame rates, frame generation, 16:10 and HD+ corrections |
-| SMAA, XeGTAO | anti-aliasing by the authors of the game's own MLAA; ambient occlusion by Intel |
+The renderer stands on the work of other people. This is what was chosen, and why.
 
-The game helped as well: it ships the HLSL source of its shaders.
+### Plume: talking to the graphics card
+
+[Plume](https://github.com/renderbag/plume) is a library that lets one renderer work with several graphics interfaces:
+Direct3D 12 on Windows and Vulkan on Linux. Without it, most of the renderer would have to be written twice.
+
+The idea came from *Eternal Sonata: Reprise*, a PC version of another Xbox 360 game made in the same way. It is built with ReXGlue, like this
+port, and it draws with Plume. That was a good sign that the two work together. Plume is also open source, so it could be
+adapted where something was missing.
+
+### SMAA: smooth edges
+
+The Xbox 360 version smooths its edges with a method called MLAA. The native renderer uses its successor, SMAA, instead:
+
+- it comes from the same author, Jorge Jimenez, and his colleagues, so it continues the same idea,
+- it gives better results, for example on slanted lines,
+- it was made for newer graphics cards than the one in the console,
+- it is open source.
+
+It looks for edges in the same way as the method of the game, with the same sensitivity, so the character of the picture
+stays.
+
+### XeGTAO: ambient occlusion
+
+[XeGTAO](https://github.com/GameTechDev/XeGTAO) by Intel is open source and fits this renderer. Many methods want
+information that a game from 2003 does not give, for example the direction that every surface faces. XeGTAO can work with
+the depth of the picture alone, and the depth is always there. It also has several quality levels.
+
+It did not fit perfectly. It expects a game that averages several frames, which this one does not. What followed from that
+is under [Ambient occlusion](#ambient-occlusion).
+
+### Unleashed Recompiled: how to make translated code faster
+
+*Unleashed Recompiled*, a PC version of the Xbox 360 game Sonic Unleashed made by fans, is the gold standard for such translated games. It made sense
+to learn from it. Two of its ideas are used here:
+
+- **Prepare shaders before they are needed.** Otherwise the game stops for a moment whenever something appears for the
+  first time.
+- **Keep values where the processor reaches them fastest.** The translated game stores every value of the console's
+  processor in memory, because any other function might want to read it. That is safe but slow. The makers of the console
+  laid down rules about which values one function may expect from another; programmers call them the ABI. Where the game
+  follows these rules, most values can stay inside the processor, and the code becomes faster.
+
+### The port itself
+
+[Rayman 3 HD Recompiled](https://github.com/MysteriousAeon/rayman3-hd-recompiled) by MysteriousAeon is the home of all of
+this. High frame rates, frame generation, the 16:10 picture and the corrections called HD+ come from there.
+
+The game helped as well: it contains the readable source text of its shaders, not only the finished ones.
 
 ## How it grew
 
 | When | Step |
 |---|---|
-| 20 December | A separate recompilation of the game, made for experiments. First a captured frame, then a second window with the level as lines, then filled triangles, textures, and the game's own shaders with animated characters |
-| 21 December | Shadows, movies, SMAA, mipmaps, soft particles. The emulated chip is switched off and Plume draws into the game window. Search for everything that was missing, then the first benchmarks |
-| 22 December | Moved into MysteriousAeon's port, the hardest way of several. 16:10, high frame rates, frame generation, choice of the renderer in the settings. Own fork. Shaders compiled at the start, ambient occlusion, settings that change while the game runs, first Linux build with Vulkan in the night |
-| 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Programs for AVX2 and AVX-512, faster translated code, merge with port 1.8.0 |
-| 24 December | Resolution scale from 50 to 200 %, choices for the ambient occlusion. Two frames in work. First tests on an integrated Radeon 780M and against the PC version of 2003, then no copies of the picture that nobody reads |
-| 25 December | Cheaper anti-aliasing, shadows and resolution scale, anti-aliasing in the settings. The goal for the graphics card is reached |
+| 20 December | A separate translation of the game, made only for experiments. First the contents of one frame were recorded. Then a second window showed the level as lines, then as filled triangles, then with textures, and at last with the game's own shaders and moving characters |
+| 21 December | Shadows, movies, smooth edges, soft smoke and other particles. The imitated graphics chip was switched off, and the native renderer drew into the window of the game. Then a search for everything that was still missing, and the first speed tests |
+| 22 December | The renderer moved into MysteriousAeon's port. This was the hardest of the possible ways, but the only one with everything the port already offers: 16:10, high frame rates, frame generation, settings. Shaders are prepared at the start, ambient occlusion was added, and settings can change while the game runs. First version for Linux in the night |
+| 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Versions of the program for newer processors (AVX2 and AVX-512), faster translated code, and all changes of port 1.8.0 taken over |
+| 24 December | The 3D picture can be drawn at 50 to 200 % of the chosen resolution, and there are more choices for ambient occlusion. The next frame is prepared while the card still draws the last one. First tests on a graphics chip without its own memory (Radeon 780M) and against the PC version of 2003. After them the renderer stopped making copies of the picture that nobody uses |
+| 25 December | Cheaper anti-aliasing, shadows and scaling, and a switch for anti-aliasing in the settings. The goal for the graphics card is reached |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
-It went this fast because it stands on other people's work, and because the code is written with AI assistance (Claude). The
-direction, the decisions and the tests in the game are made by people.
+It went this fast because it stands on other people's work, and because the code is written with AI assistance (Claude).
+The direction, the decisions and the tests in the game are made by people.
 
 ## Rules
 
-They come from decisions made on the way:
+These rules come from decisions made on the way:
 
-- **Mistakes of the game stay.** Black steam in one level, a ring with a gap around the timer of a power-up: when the
-  original does the same, it is not corrected. Footage of an Xbox Series S and the emulated renderer are the reference.
-- **Improvements are options and off by default.**
-- **The game logic is not a place for risky tricks.** Only functions that draw are rewritten in a faster form.
-- **Small gains count.** Not everybody has a fast processor, and a few percent several times add up.
-- **Nothing of the game is shared.** Shaders, translated code and baked data are made on the player's or builder's computer.
-- **Unknown things must be visible.** What cannot be drawn gets a line in the log and a simple substitute.
+- **Mistakes of the game stay.** In one level the steam is black, and the ring around the timer of a power-up has a gap.
+  The original does the same, so it is not corrected. To check this, the picture is compared with the emulated renderer
+  and with recordings of the game on an Xbox Series S.
+- **Improvements are options and off by default.** Whoever wants the game as it was gets it without changing anything.
+- **No risky tricks in the game logic.** Physics, collisions and enemies run in the safe, slower form of the translated
+  code. Only functions that draw got the faster one.
+- **Small gains count.** Not everybody has a fast PC, and a few percent several times add up.
+- **Nothing of the game is shared.** Shaders, translated code and baked data are made on the player's or builder's
+  computer.
+- **Nothing may go missing silently.** If the renderer meets something it does not know, it writes that into its log file
+  and draws a simple replacement.
 
 ## Problems on the way
 
@@ -80,69 +148,88 @@ They come from decisions made on the way:
 
 | What we saw | What it was |
 |---|---|
-| Characters stood in one stiff pose | The game's vertex shaders animate them. Calculating positions on the processor was the wrong way; the shaders had to run on the graphics card |
-| Objects in rainbow colors, now and then after a change of level | The game creates new vertex layouts at the address of old ones. Our cache went by the address only |
-| Sometimes a wrong sky | The same with textures: new contents at an old address. They are now compared by a fingerprint |
-| Crash in the graphics driver | The 1024 places for samplers were used up, because sets of them were never released |
-| Rings on the water missing | Empty depth decoded to 1.0000001 instead of 1, and the game's shader threw the particle away |
-| The game was visible twice, small in a corner | Glow is drawn into a smaller target, and we drew it into the scene |
-| A room with a mirror full of purple shapes | The game draws the reflection first and then clears the depth. We did not see the clearing |
-| Boards of the slide levels with black pieces | Two causes. Positions were not exact enough far from the center of the world. And the textures are only 16x16: the console packs such small ones together with their smaller copies, and we read from the wrong place |
-| Makuku's head stretched above 60 FPS | A bug of the port: blending two poses lost a part of the matrix. Fixed in the port too |
-| Objects at the top and bottom disappear in 16:10 | Another one of the port: the wider picture was not known to the code that skips invisible objects. Fixed in the port too |
+| Characters stood in one stiff pose | The movement of the characters is calculated by the game's shaders. We had calculated the positions on the processor, without that movement. The shaders had to run on the graphics card, as in the game |
+| Objects in rainbow colors, now and then after a change of level | The game reuses memory: after a change of level, a new description of an object can lie where an old one was. We had remembered the old one by its place only |
+| Sometimes a wrong sky | The same with pictures: a new texture in the place of an old one. Textures are now compared by their contents |
+| The game crashed in the graphics driver | The card has 1,024 places for certain settings of textures (samplers). We took new ones and never gave the old ones back, until all were used up |
+| Rings on the water were missing | Where nothing had been drawn, the depth came out as 1.0000001 instead of 1. A shader of the game took that for "behind everything" and left the ring out |
+| The game was visible twice, once small in a corner | The game draws its glow effect into a separate, smaller picture. We drew it into the main one |
+| A room with a mirror was full of purple shapes | The game first draws the reflection, then deletes the depth and draws the room. We had missed the deletion, so parts of the room counted as hidden |
+| Boards in the levels where Rayman slides had black pieces | Two causes. Positions were not exact enough far away from the center of the level. And the textures of the boards are tiny, 16x16 pixels: the console stores such small textures in a special way, and we read from the wrong place |
+| Makuku's head was stretched above 60 FPS | A mistake of the port, not of the renderer: when it calculated a pose between two others, a part of the position was lost. Corrected in the port too |
+| Objects at the top and bottom disappeared in 16:10 | Also a mistake of the port: the game leaves out objects that are not visible, and that code did not know that the picture had become higher. Corrected in the port too |
 
 ![Before and after: boards of a slide level, Makuku above 60 FPS, ambient occlusion on Rayman](native_renderer/problems.jpg)
 
 ### Behaviour
 
-- **Half a second of standstill when a cage breaks.** Our own mistake. The game waited for a sign from the graphics chip,
-  and we had stopped sending the chip its work. After 500 ms the game gave up waiting.
-- **Snowballs that broke in a strange way.** They appeared after more than 43,000 functions had been changed to a faster form. It
-  happened rarely, and neither tests nor switching half of the functions back and forth found the cause. So the change was
-  taken back for everything except functions that draw. It has not happened since.
-- **"New game" pressed OK 60 times per second.** The game ignores that no key was pressed and reads what an earlier function
-  left in memory. Our faster functions left something else there. The original port is not affected.
-- **Water that jumps without a frame rate limit.** The longest wrong track. It was seen on a Radeon with Linux, so we
-  suspected the driver, rounding in the shaders and texture filtering. The rounding did need a correction, but the water
-  still jumped. The real cause: the waves move one step with every second *drawing* of the water, 30 steps per second at 60 FPS and 1,000 at 2,000 FPS.
-- **A faster game instead of more frames.** In the first version the engine had no separate clock for its logic, so
-  without a limit everything moved faster. The high frame rate mode of the port solves that.
+- **The game stood still for half a second when a cage broke.** Our own mistake. At this moment the game waits for a sign
+  from the graphics chip that its work is done. We no longer sent any work to the chip, so the sign never came, and the
+  game gave up after half a second.
+- **Snowballs broke in a strange way.** This appeared after more than 43,000 functions of the game had been changed to a
+  faster form. It happened rarely, and no test found the function that caused it. So the change was taken back for
+  everything except functions that draw. It has not happened since.
+- **"New game" pressed OK 60 times per second.** On the page for the name, the game ignores that no key was pressed and
+  reads a value that another function happened to leave in memory. Our faster functions left a different value there. The
+  original port is not affected.
+- **The water jumped when the frame rate had no limit.** This took the longest to understand. It was seen on a Radeon with
+  Linux, so we suspected the driver, rounding errors and the textures. The real cause is in the game: the waves move on by
+  one step with every second drawing of the water, no matter how much time has passed. That is 30 steps per second at 60
+  FPS, but 1,000 at 2,000 FPS.
+- **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
+  The high frame rate mode of the port separates the two, so the renderer uses that now.
 
 ### Stutter
 
-- Pipelines compiled at their first use cost up to 270 ms. The game has few enough shaders to compile all combinations once:
-  4,282 of them take 0.2 s on the test PC at the first start and are cached by the driver.
-- 16 textures of a level took 54 ms, now 29 ms: decoding moved to several threads, large textures are split between them.
+- The graphics driver has to prepare every combination of shaders and settings before its first use. When this happened in
+  the middle of the game, it stopped for up to 270 ms. The game has few enough combinations to prepare all 4,282 of them
+  at the start. On the test PC this takes 0.2 s, once, because the driver keeps the results.
+- When a level loads, 16 textures together took 54 ms, now 29 ms: several processor cores share the work.
 - One stutter in a mountain level is in the original too. It stays.
 
 ### Ambient occlusion
 
-XeGTAO is made for games that average several frames. This one does not, so grain crawled over the walls: 30 % of the shaded
-pixels changed when the picture moved by a few pixels, 5 % with a blur of our own. Then it made Rayman dirty, because the
-effect reaches farther than he is tall. The characters are now left out unless the player wants it. And because a game from
-2003 should run on slow hardware, there is a second method that calculates the shadows of a level once.
+XeGTAO calculates only a rough result and expects the game to average it over several frames. This game does not do that,
+so a fine grain crawled over the walls: 30 % of the shaded pixels changed when the picture moved by a few pixels. An
+additional smoothing step brought this down to 5 %.
+
+Then the effect made Rayman look dirty, because it reaches farther than he is tall and darkened all of him. Characters are
+now left out, unless the player turns that on.
+
+And because a game from 2003 should run on slow hardware, there is a second, much cheaper method called "baked": it
+calculates the shadows of a level once and then only looks them up. It cannot include characters and moving objects.
 
 ### Things that were tried and dropped
 
 | Idea | Why not |
 |---|---|
-| Put the frame together on a second thread | The game starts its next frame at once and had to wait for nearly all of it |
-| Correct the ring around the timer | A mistake of the game |
-| The faster form for the whole game logic | The snowballs |
-| Frame generation as the normal mode | It works, but real frames are better, and there is room for them. It is still an option |
-| One graphics API for both systems | Little to win: 255 of about 8,800 lines are specific to one of them |
-| The Ultra level of the ambient occlusion | Three times the samples of High, no visible difference |
-| A small map of where characters cast shadows, to skip samples | The shadows already cover only a small area around the characters |
-| The title's texture filtering as an option for slow cards | 4 % of a frame in 1440p on a Radeon 780M, and blurred textures for it |
+| Let a second processor core put the frame together | The game starts its next frame at once, so it had to wait for nearly all of that work anyway |
+| Close the gap in the ring around the timer | It is a mistake of the game, and those stay |
+| The faster form of the code for the whole game | The snowballs |
+| Frame generation (calculated frames between the real ones) as the normal mode | It works, but real frames are better, and the renderer is fast enough to draw them. It is still an option |
+| The same graphics interface on Windows and Linux | Little to win: only 255 of about 8,800 lines are written for one of the two systems |
+| The "Ultra" quality of the ambient occlusion | Three times the work of "High", but no visible difference |
+| A small map of where characters cast shadows, to skip work elsewhere | Their shadows can only fall into a small area around them anyway, so there was nearly nothing to skip |
+| Blurrier textures, as on the console, as an option for slow cards | Saves only 4 % of a frame in 1440p on a Radeon 780M |
 
 ## Performance
 
-All numbers come from one laptop (Ryzen 7 260, GeForce RTX 5070 Laptop) unless noted. Its processor and its graphics
-card share one power budget: when one of them works harder, the other gets fewer watts and a lower clock. So the same place
-can differ by a few percent, unless the clock of the card is locked. Compare only numbers inside one table:
-the measured places, the resolution and the way of measuring differ between them.
+All numbers come from one laptop (processor Ryzen 7 260, graphics cards GeForce RTX 5070 Laptop and Radeon 780M) unless
+another PC is named. How to read them:
 
-**Against emulation.** Separate recompilation, one place, about 159 draws:
+- **Compare only numbers inside one table.** The place in the game, the resolution and the way of measuring differ between
+  the tables.
+- **A few percent can be chance.** The processor and the graphics card of a laptop share one supply of power. When one
+  works harder, the other gets less and becomes slower.
+- **Two parts work on every frame.** The processor decides what has to be drawn, the graphics card draws it. The slower
+  one sets the frame rate.
+- 720p, 1080p and 1440p are the resolutions of the 3D picture. On a 16:10 screen they are 1280x800, 1920x1200 and
+  2560x1600.
+
+### Against the emulated renderer
+
+With the RTX 5070. The first table is from the separate translation in which the renderer began, in a place with about 159
+draws:
 
 | | Native | Emulated | |
 |---|---|---|---|
@@ -150,7 +237,8 @@ the measured places, the resolution and the way of measuring differ between them
 | 2560x1440, first version | 583 FPS | 242 FPS | +141 % |
 | 1280x720, after the first optimizations | 859 FPS | 565 FPS | +52 % |
 
-In the port, 1280x720, about 161 draws, both without the diagnostic call in every function:
+In the port, 1280x720, about 161 draws. A call that only helps to find errors was removed from every function for both
+renderers:
 
 | | Native | Emulated | |
 |---|---|---|---|
@@ -158,21 +246,25 @@ In the port, 1280x720, about 161 draws, both without the diagnostic call in ever
 | Slowest 1 % | 539 FPS | 400 FPS | +35 % |
 | Processor time per frame | 2.07 ms | 4.01 ms | half |
 
-On the integrated Radeon 780M of the same laptop the difference is largest. Port, one place in Intro_17, about 136 draws,
-1920x1200 screen, ambient occlusion off:
+The difference is largest on the Radeon 780M. This is an integrated graphics chip: it sits inside the processor and has no
+memory of its own. One place in the first level, about 136 draws, screen with 1920x1200 pixels, ambient occlusion off:
 
 | Rendering resolution | Native | Emulated | |
 |---|---|---|---|
 | 720p | 877 FPS | 143 FPS | 6.1 times |
 | 1440p | 374 FPS | 40 FPS | 9.4 times |
 
-In the first test of this card the native renderer had 474 and 156 FPS (3.3 and 3.9 times). The picture was compared then,
-and it was the same in both. So on such a card 1440p with 60 FPS is only possible with the native renderer here. On a fast card the processor hides most
-of this. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and smooths edges in its own
-way, the emulated one runs the title's smoothing.
+So on such a chip 1440p with 60 FPS is only possible with the native renderer here. On a fast card most of the difference
+is hidden, because there the processor sets the frame rate.
 
-**Against the PC version of 2003.** Radeon 780M, the beginning of a new game, both at 72 FPS (the PC version does not go
-higher on its own) and with nearly the same number of pixels, ambient occlusion off:
+In the first test of the 780M the native renderer had 474 and 156 FPS (3.3 and 3.9 times). The picture was compared then,
+and it was the same in both. The two do not do exactly the same work: the native renderer draws the full 16:10 picture and
+smooths edges with SMAA, the emulated one runs the MLAA of the game.
+
+### Against the PC version of 2003
+
+Radeon 780M, the beginning of a new game, ambient occlusion off. Both ran at 72 FPS, because the PC version does not go
+higher on its own, and with nearly the same number of pixels. So the load of the graphics card can be compared directly:
 
 | | Pixels | Load of the graphics card | Compared |
 |---|---|---|---|
@@ -181,47 +273,54 @@ higher on its own) and with nearly the same number of pixels, ambient occlusion 
 | Native renderer, 25 December | 1126x704 | 17.5 % | 2.9 times |
 | the same with Anti-aliasing off | 1126x704 | 14.9 % | 2.4 times |
 
-As far as we know the PC version does not smooth edges, so the last line is the fair one. The card ran at its lowest clock,
-800 MHz, with the PC version. For the native renderer the clock was not noted, but the shadow map pass, whose size never
-changes, took 3.4 times as long as at full clock, which also means about 800 MHz.
+As far as we know the PC version does not smooth edges, so the last line is the fair one.
 
-Time of the card per frame in that last line, 1.87 ms together:
+Such a comparison is only right if the card ran at the same speed both times, because it slows down when there is little
+to do. With the PC version it ran at its lowest clock, 800 MHz. With the native renderer the clock was not noted, but it
+can be estimated: the shadow map has the same size at every resolution, and it took 3.4 times as long as at full speed.
+That also means about 800 MHz.
+
+Where the time of the card goes in that last line, 1.87 ms per frame together:
 
 | Part | Time |
 |---|---|
-| scene | 0.92 ms |
-| final pass: gamma curve and fitting the picture to the screen of 1920x1200 | 0.45 ms |
-| resolution scale of 88 % | 0.18 ms |
-| character shadows | 0.14 ms |
-| shadow map | 0.13 ms |
+| Scene: the level, the characters and the objects | 0.92 ms |
+| Final pass: brightness curve of the game, and enlarging the picture to the screen of 1920x1200 | 0.45 ms |
+| Resolution Scale: from 88 % to 100 % of the resolution, set only to match the number of pixels | 0.18 ms |
+| Character shadows: darkening the picture where they fall | 0.14 ms |
+| Shadow map: drawing the characters as seen from the light | 0.13 ms |
 | HUD | 0.05 ms |
 
-The final pass and the resolution scale are a third of it. The PC version probably does not pay for them, because in full
-screen the display hardware enlarges its picture. Without them the native renderer needs about 1.6 times the work.
+The final pass and the Resolution Scale are a third of it. The PC version probably does not pay for that: in full screen,
+the screen output of the PC enlarges its picture. Without these two parts the native renderer needs about 1.6 times the
+work.
 
-The processor is hard to compare. All threads of the native renderer together need 0.35 to 0.40 of a core, before 0.49. The
-PC version needs 0.98, but it seems to wait for the next frame in a loop, which fills a core without doing anything.
+The processor is hard to compare. The port with the native renderer needs 0.35 to 0.40 of one core, before 0.49. The PC
+version needs 0.98, but it seems to ask again and again whether it is time for the next frame. That fills a core without
+doing anything useful.
 
-**What the steps brought**
+### What the steps brought
 
 | Step | Effect |
 |---|---|
-| Do not wait for the chip that is not there; remember the state of the gamepad | +17.5 % |
-| Better limit for that waiting; remember lookups within a frame | +5 % |
-| Do not write commands for the old chip | most of the way from 709 to 859 FPS |
-| Vertices of the levels uploaded once, then only compared | not measured alone |
-| Without the diagnostic call, register helpers built in, simpler access to the stack | +13 % in the fork |
-| Registers as local variables in 3,361 drawing functions | +6 % |
-| Programs for AVX2 and AVX-512 | +0.8 % and +2.1 % |
-| Waiting threads sleep (Linux) | 99.9 % to 1.7 % of a core while waiting |
-| Two frames in work, three pictures in the swap chain | +19 % when the graphics card is the slowest part, and 16 % less latency |
+| Do not wait for the imitated graphics chip, and do not ask for the state of the gamepad more often than necessary | +17.5 % |
+| Wait even less, and remember the results of searches within a frame | +5 % |
+| Write no more orders for the old graphics chip | most of the way from 709 to 859 FPS |
+| Send the shapes of a level to the graphics card once, and later only check whether they have changed | not measured alone |
+| Remove the call for finding errors, and simplify small helper functions of the translated code | +13 % in the port |
+| Keep values inside the processor in 3,361 functions that draw (the idea from Unleashed Recompiled) | +6 % |
+| Special versions of the program for newer processors: AVX2 and AVX-512 | +0.8 % and +2.1 % |
+| Let waiting parts of the program sleep (Linux) | 99.9 % to 1.7 % of a core while waiting |
+| Prepare the next frame while the card still draws the last one | +19 % when the graphics card is the slowest part, and 16 % less delay |
 
-In the fork, in the high frame rate mode, this place went from about 1,310 to about 1,580-1,650 FPS. The Radeon RX 9070 XT with
-Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
+Together, in the high frame rate mode of the port, one place went from about 1,310 to about 1,580-1,650 FPS. A Radeon RX
+9070 XT with Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 
-**On an integrated graphics card.** Radeon 780M in the same laptop, on its own 1920x1200 screen, Intro_17, no limit:
+### On the integrated Radeon 780M
 
-| Rendering resolution | Ambient occlusion | FPS | GPU time |
+First test, on the 1920x1200 screen of the laptop, in the first level, without a limit for the frame rate:
+
+| Rendering resolution | Ambient occlusion | FPS | Time of the graphics card |
 |---|---|---|---|
 | 720p (1280x800) | off | 470 | 2.0 ms |
 | 720p | baked | 437 | 2.2 ms |
@@ -229,38 +328,44 @@ Linux draws another place at about 1,490-1,550 FPS in 2560x1440.
 | 1080p (1920x1200) | off | 254 | 3.8 ms |
 | 1440p (2560x1600) | off | 155 | 6.3 ms |
 
-These numbers are from before the renderer stopped copying pictures that nobody reads. Afterwards, in one place of Intro_17
-with 136 draws, ambient occlusion off:
+Here the graphics card is always the slowest part, so this is where the renderer was made cheaper. The largest waste were
+copies. The game copies the whole picture several times per frame, because the console had to: its graphics chip draws
+into a small separate memory. On a PC most of these copies are not needed. One place with 136 draws, ambient occlusion
+off, time of the graphics card per frame:
 
-| GPU time | 720p | 1440p |
+| State of the renderer | 720p | 1440p |
 |---|---|---|
-| before | 1.98 ms | 6.25 ms |
-| only the copies that something reads | 1.33 ms | 3.53 ms |
-| soft particles read the depth itself | 1.22 ms | 3.15 ms |
-| no copies, SMAA with a mask | 1.04 ms (880 FPS) | 2.63 ms (361 FPS) |
-| the same with Anti-aliasing off | 0.91 ms (990 FPS) | 2.10 ms (445 FPS) |
-| shadows only where they can fall, Anti-aliasing on | 1.04 ms (877 FPS) | 2.53 ms (374 FPS) |
+| First test | 1.98 ms | 6.25 ms |
+| Only copies that something really uses | 1.33 ms | 3.53 ms |
+| Smoke and other soft particles use the depth directly, without a copy | 1.22 ms | 3.15 ms |
+| No copies at all, and SMAA does its most expensive step only on edges | 1.04 ms (880 FPS) | 2.63 ms (361 FPS) |
+| The same with anti-aliasing turned off | 0.91 ms (990 FPS) | 2.10 ms (445 FPS) |
+| Character shadows only where they can fall, anti-aliasing on | 1.04 ms (877 FPS) | 2.53 ms (374 FPS) |
 
-Resolution Scale at 70 % brought little in 1440p, because the scaling itself took 0.64 ms: 2.26 ms and 415 FPS. Without the
-depth, which the HUD never uses, it takes 0.28 ms: 1.84 ms and 505 FPS.
+**Resolution Scale** draws the 3D picture smaller and enlarges it afterwards. At 70 % it saved little in 1440p, because
+the enlarging alone took 0.64 ms (2.26 ms per frame, 415 FPS). It also enlarged the depth, for the HUD, which never uses
+it. Without that it takes 0.28 ms (1.84 ms per frame, 505 FPS).
 
-Fewer calculations alone changed little in 1440p: one filtered read instead of four in the final pass brought nothing, and the
-smaller shadow pass only 0.04 ms. Less data to read and write helped every time. So the memory, which this card shares with
-the processor, is probably the limit there.
+**What limits this chip.** Fewer calculations alone changed little in 1440p. Reading one point of the picture instead of
+four in the final pass brought nothing, and the smaller area for the shadows only 0.04 ms. Reading and writing less data
+helped every time. So the limit is probably the memory, which this chip has to share with the processor.
 
-Two frames in work give 9 % there (232 to 254 FPS in 1080p). The baked occlusion costs 0.2 ms and the real-time one 1.3 ms:
-on such a card this is the difference it was made for.
+**Other effects.** To prepare the next frame while the last one is drawn gives 9 % on this chip (232 to 254 FPS in 1080p).
+Baked ambient occlusion costs 0.2 ms, the real-time one 1.3 ms. The baked one was made for exactly such hardware.
 
-**Where the time goes now.** Most of a frame is the game's own code. With effects like real-time ambient occlusion the
-graphics card is the slowest part, and it is busy for 99 % of the time. Before, with one frame in work, it was 85 %: the card
-waited while the next frame was recorded.
+### Where the time goes now
+
+On a fast card most of a frame is the game's own code on the processor. With expensive effects, like real-time ambient
+occlusion, the graphics card is the slowest part. It is then busy for 99 % of the time. Before it was 85 %, because it had
+to wait while the next frame was prepared.
 
 ## What is still missing
 
-- Nobody has played the whole game with it. Three rare shaders of the game have never been seen in use.
-- HD texture mods do not show. It is the only thing the emulated renderer can do and this one cannot.
-- It has run on three graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux) and the integrated Radeon 780M. None
-  of them is old.
+- Nobody has played the whole game with the native renderer. Three rare shaders of the game have never been seen in use,
+  so nobody knows whether they work.
+- Mods with HD textures do not show. It is the only thing the emulated renderer can do and this one cannot.
+- It has run on three graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux) and Radeon 780M. None of them is
+  old.
 
 ## Plans
 
@@ -273,28 +378,29 @@ In this order for now, and nothing here is a promise.
 
 **Speed**
 
-4. Let the display hardware enlarge the picture, as with the PC version, when the game runs below the resolution of the screen.
-   Only worth it if Windows really leaves that to the display hardware.
-5. Let the compiler optimize with a profile of the running game.
-6. Better upscaling below 100 % resolution scale.
+4. Let the screen output of the PC enlarge the picture, as with the PC version, when the game runs below the resolution of
+   the screen. This only helps if Windows really does it there and not on the graphics card.
+5. Record which parts of the program run most often, and let the compiler use that to make them faster.
+6. A better method than simple averaging for enlarging the picture when Resolution Scale is below 100 %.
 
 **The picture, always as an option**
 
-7. Sharper character shadows. The game uses 1024x1024.
-8. Stronger anti-aliasing. The present one finds the same edges as the console, so dark places keep their steps.
-9. Baked ambient occlusion calculated by the graphics card, behind the loading screen. Today the processor needs about 1 to
-    7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has almost
-    nothing to do, so the work would not cost frames, and the level would start with its shadows. It also makes a finer
-    grid possible, which keeps smaller details. The version for the processor stays as a fallback.
-10. Ultrawide screens. The hardest one, because the game skips everything outside a 16:9 picture.
+7. Sharper character shadows. The game draws them into a picture of 1024x1024 pixels.
+8. Stronger anti-aliasing. The present one finds the same edges as the console, so in dark places steps remain.
+9. Let the graphics card calculate the baked ambient occlusion, behind the loading screen. Today the processor needs about
+   1 to 7 seconds at the first visit of a level, and the shadows appear only after that. While a level loads, the card has
+   almost nothing to do. So the work would not cost frames, and the level would start with its shadows. It could also be
+   finer and keep smaller details. The version for the processor would stay for cards that cannot do it.
+10. Ultrawide screens. The hardest one, because the game leaves out everything outside a 16:9 picture.
 
 ## Given back
 
-Problems of the port that turned up here go back to its author as small, separate changes:
+Some problems that turned up here belong to the port and not to the renderer. Corrections for them go back to its author
+as small, separate changes:
 
-- stretched characters above 60 FPS and 16:10: part of port 1.8.0,
-- waiting threads on Linux: pull request #23,
-- start with Python 3.15 on Linux: pull request #24,
-- water above 60 FPS: to be confirmed with the emulated renderer first.
+- stretched characters above 60 FPS, and missing objects in 16:10: part of port 1.8.0,
+- waiting parts of the program that kept a processor core busy on Linux: pull request #23,
+- a start error with Python 3.15 on Linux: pull request #24,
+- jumping water above 60 FPS: first it has to be confirmed with the emulated renderer.
 
 The pictures show Rayman 3 HD, a game by Ubisoft. They are screenshots; no files of the game are part of this repository.
