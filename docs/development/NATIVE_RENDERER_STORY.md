@@ -193,8 +193,10 @@ These rules come from decisions made on the way:
 It smooths a part of that itself and leaves the rest to a method called TAA (temporal anti-aliasing), which Intel assumed a
 modern game would have. TAA mixes every frame with the ones before it, so the grain averages out over time.
 
-This renderer has no TAA, and that is a deliberate choice: we do not like the approach. Mixing in older frames can make a
-moving picture blurry and leave trails behind moving things. Every frame here is drawn on its own.
+This renderer has no TAA, and that is a deliberate choice. Mixing in older frames can make a moving picture blurry and
+leave trails behind moving things. There is also a second reason, which is not the fault of TAA itself: it is often used to
+hide weak decisions elsewhere. Effects are calculated too roughly, because TAA will cover it up, and without TAA the game
+then looks broken. Here every frame is drawn on its own and has to look right on its own.
 
 Without TAA the rest of the grain stayed visible and crawled over the walls: 30 % of the shaded pixels changed when the
 picture moved by a few pixels. So the smoothing of XeGTAO was replaced by a stronger one of our own, with four steps. It
