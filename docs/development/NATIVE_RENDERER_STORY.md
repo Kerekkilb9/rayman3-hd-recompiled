@@ -156,6 +156,7 @@ These rules come from decisions made on the way:
 | Rings on the water were missing | Where nothing had been drawn, the depth came out as 1.0000001 instead of 1. A shader of the game took that for "behind everything" and left the ring out |
 | Whole pieces of the ground and of rocks were missing, and the sky showed through the holes | It depended on luck. Before an object is drawn, we read a short description of how its points are stored. We always read 256 bytes, although the description is shorter. This one lay so close to the end of the game's memory that a part of the 256 bytes was already outside. So the reading failed and the object was left out. Now we read only the description itself. The log file had named the missing object, so the cause was found within minutes |
 | The baked shadows disappeared near a pond | The game draws the level twice there, first upside down for the reflection. We took the position of the camera from the first draw, so from the mirror image. The shadows were looked up in wrong places. And 70 objects did not seem to be where they belong, so they were taken for moving ones and got no shadows any more |
+| Planks of a bridge had large black spots | The planks give way a little when Rayman walks over them. For the renderer that meant "this object moves, so it gets no baked shadows of its own". But then the planks showed the shadows of the beams below them, where it is almost black. Now such small movements do not count. And an object that really moves, such as a door, keeps the values of its own surface |
 | The game was visible twice, once small in a corner | The game draws its glow effect into a separate, smaller picture. We drew it into the main one |
 | A room with a mirror was full of purple shapes | The game first draws the reflection, then deletes the depth and draws the room. We had missed the deletion, so parts of the room counted as hidden |
 | Boards in the levels where Rayman slides had black pieces | Two causes. Positions were not exact enough far away from the center of the level. And the textures of the boards are tiny, 16x16 pixels: the console stores such small textures in a special way, and we read from the wrong place |
@@ -370,6 +371,12 @@ off, time of the graphics card per frame:
 **Resolution Scale** draws the 3D picture smaller and enlarges it afterwards. At 70 % it saved little in 1440p, because
 the enlarging alone took 0.64 ms (2.26 ms per frame, 415 FPS). It also enlarged the depth, for the HUD, which never uses
 it. Without that it takes 0.28 ms (1.84 ms per frame, 505 FPS).
+
+**Textures stay compressed.** The textures of the game are stored in a compressed form that every graphics card can read. The
+renderer used to unpack them, which made them four to eight times as large. Now it hands them over as they are. In the first
+levels they take 40 MB instead of 113 MB. The 3D picture took about 40 % less time of the graphics card on two walks along the
+same way (0.35 instead of 0.6 ms, near the water 0.7 instead of 1.1 ms). For so small a change this was the greatest step on
+this chip.
 
 **What limits this chip.** Fewer calculations alone changed little in 1440p. Reading one point of the picture instead of
 four in the final pass brought nothing, and the smaller area for the shadows only 0.04 ms. Reading and writing less data

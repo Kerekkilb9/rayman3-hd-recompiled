@@ -288,8 +288,11 @@ change to the meshes or to the title's shaders.
   its element in the level file (`MeshKey`), so the renderer knows which object a draw is and where it stands.
   Near water and mirrors the title draws the level first as a reflection, with a mirrored camera, and then clears the depth.
   Only draws after the last clear are used for the camera and for the search for moving objects.
-- **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
-  object is noted and the level is baked again without it. The list is saved with the result, so this happens once.
+- **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is more than one unit away from its place
+  in the file (`kMoved`), the object is marked as moving, and the level is baked again in the background without its shadow. Its
+  own surfaces still get a value, as if it were in its place: otherwise it would show the values of what it covers there.
+  Smaller movements do not count. The planks of the bridge in Intro_15 give way under Rayman and come back. They used to be
+  marked, one after another, and took the almost black values of the beams below them (0.2 instead of 0.95).
 - **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);
   real-time High in the same place 1.32 ms (391 FPS). Baking the map menu took 0.72 s on the
   RTX 5070 and 5.9 s on the Radeon 780M, which was drawing about 1,000 frames per second at the same time. The processor alone
@@ -320,8 +323,9 @@ less to read for every pixel, which counts most on integrated graphics.
 - RGBA8 stays for movies, other formats, sides that are not whole blocks, another order of the channels, and DXT1 with
   transparent texels (none of these 393 textures has any).
 
-In Intro_10 87 textures took 113 MB before and take 40 MB now. The picture did not change visibly. The effect on the frame rate
-has not been measured yet.
+In Intro_10 87 textures took 113 MB before and take 40 MB now. The picture did not change visibly. On a Radeon 780M
+(1280x800, baked occlusion) a walk through Intro_15 took about 0.35 ms of the graphics card for the scene instead of 0.6 ms, and near
+the reflecting water 0.7 ms instead of 1.1 ms. These are two walks along the same way, not the same frames.
 
 ## Texture mods
 
