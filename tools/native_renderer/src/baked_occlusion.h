@@ -43,8 +43,8 @@ class BakedOcclusion {
   // Before the scene targets are recreated.
   void Release() { set_.reset(); }
 
-  // Rows of view * projection of this frame, from a draw whose place in the world is known. False: not found.
-  bool FindView(const Frame& frame, std::array<double, 16>& viewProjection);
+  // Rows of view * projection of this frame, from a draw before `end` whose place in the world is known. False: not found.
+  bool FindView(const Frame& frame, size_t end, std::array<double, 16>& viewProjection);
 
   struct View {
     float x = 0, y = 0, w = 0, h = 0;  // picture in the scene target (pixels)

@@ -421,7 +421,7 @@ bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const
   return darkest < kOpen;
 }
 
-constexpr uint32_t kMagic = 0x4F413352, kVersion = 2;  // "R3AO"; the version changes with the method or the format
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 3;  // "R3AO"; the version changes with the method or the format
 struct Header {
   uint32_t magic = kMagic, version = kVersion;
   uint64_t source = 0;

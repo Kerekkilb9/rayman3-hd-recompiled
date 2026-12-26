@@ -286,6 +286,8 @@ change to the meshes or to the title's shaders.
   255, and 0.003 % of the values differ by more than 8. These are points at edges and inside of other objects.
 - **Camera.** The pass needs view * projection in world coordinates. A static vertex buffer starts with the same bytes as
   its element in the level file (`MeshKey`), so the renderer knows which object a draw is and where it stands.
+  Near water and mirrors the title draws the level first as a reflection, with a mirrored camera, and then clears the depth.
+  Only draws after the last clear are used for the camera and for the search for moving objects.
 - **Moving objects.** Some objects of the level file move (doors, lifts). When a draw is not at the place in the file, the
   object is noted and the level is baked again without it. The list is saved with the result, so this happens once.
 - **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);

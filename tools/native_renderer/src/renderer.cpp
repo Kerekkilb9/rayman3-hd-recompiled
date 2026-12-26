@@ -2406,7 +2406,7 @@ struct Renderer final : FrameResources {
       size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
       if (aoMode == kAoBaked) {
         baked.Update(fr, list.get());
-        if (!baked.FindView(fr, aoWorldView)) aoAt = 0;
+        if (!baked.FindView(fr, aoAt, aoWorldView)) aoAt = 0;
       } else {
         baked.Stop();
       }

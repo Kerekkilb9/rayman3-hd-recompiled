@@ -239,21 +239,27 @@ void BakedOcclusion::MarkMoving(uint32_t object) {
   movingAt_ = Clock::now();
 }
 
-bool BakedOcclusion::FindView(const Frame& fr, std::array<double, 16>& viewProjection) {
+bool BakedOcclusion::FindView(const Frame& fr, size_t end, std::array<double, 16>& viewProjection) {
   if (!geometry_) return false;
   struct Known {
     Matrix mvp;
     const std::vector<uint32_t>* elements;
+    size_t batch;
   };
+  // Water and mirrors: the title draws the level twice, first as a reflection with a mirrored camera. Then it clears the
+  // depth, so the depth belongs to the draws after the last clear, and their camera is the right one.
+  size_t from = 0;
   static thread_local std::vector<Known> known;
   known.clear();
-  for (const Batch& b : fr.batches) {
+  for (size_t n = 0; n < fr.batches.size(); ++n) {
+    const Batch& b = fr.batches[n];
+    if (b.kind == 0 && !b.offscreen && b.clearDepth && n < end) from = n;
     if (!b.mesh || b.kind != 0 || b.offscreen || b.hud) continue;
     const auto it = meshes_.find(b.mesh);
     if (it == meshes_.end()) continue;
     float m[16];
     std::memcpy(m, fr.consts.data() + b.constOffset, sizeof m);
-    Known k{{}, &it->second};
+    Known k{{}, &it->second, n};
     for (int i = 0; i < 16; ++i) k.mvp[i] = m[i];
     known.push_back(k);
   }
@@ -262,24 +268,29 @@ bool BakedOcclusion::FindView(const Frame& fr, std::array<double, 16>& viewProje
 
   // An object without a matrix of its own gives view * projection directly. Without one, the place that most of the first
   // objects agree on: a single one could be a door that has just opened.
+  static thread_local std::vector<const Matrix*> cameras;  // of the whole frame, also those of reflections
+  cameras.clear();
   bool found = false;
   for (const Known& k : known) {
     if (!std::all_of(k.elements->begin(), k.elements->end(), [&](uint32_t e) { return object(e).identity; })) continue;
+    if (std::none_of(cameras.begin(), cameras.end(), [&](const Matrix* c) { return *c == k.mvp; })) cameras.push_back(&k.mvp);
+    if (found || k.batch < from || k.batch >= end) continue;
     viewProjection = k.mvp;
     found = true;
-    break;
   }
   if (!found) {
     int best = 1;  // at least two have to agree
-    const size_t n = std::min<size_t>(known.size(), 16);
-    for (size_t i = 0; i < n; ++i) {
+    size_t first = 0;
+    while (first < known.size() && known[first].batch < from) ++first;
+    const size_t n = std::min<size_t>(known.size(), first + 16);
+    for (size_t i = first; i < n; ++i) {
       if (known[i].elements->size() > 8) continue;
       for (const uint32_t own : *known[i].elements) {
         if (moving_[element(own).object]) continue;
         Matrix candidate;
         if (!WithoutWorld(known[i].mvp, object(own), candidate)) continue;
         int votes = 0;
-        for (size_t j = 0; j < n; ++j)
+        for (size_t j = first; j < n; ++j)
           votes += std::any_of(known[j].elements->begin(), known[j].elements->end(),
                                [&](uint32_t e) { return Offset(known[j].mvp, candidate, object(e), element(e)) < kSamePlace; });
         if (votes > best) {
@@ -292,8 +303,9 @@ bool BakedOcclusion::FindView(const Frame& fr, std::array<double, 16>& viewProje
   }
   if (!found) return false;
 
-  // Objects that are not where the level file has them.
+  // Objects that are not where the level file has them, for no camera of the frame.
   for (const Known& k : known) {
+    if (k.batch < from || k.batch >= end) continue;  // e.g. a reflection
     double nearest = 1e30;
     uint32_t which = 0;
     for (const uint32_t e : *k.elements) {
@@ -303,7 +315,11 @@ bool BakedOcclusion::FindView(const Frame& fr, std::array<double, 16>& viewProje
         which = element(e).object;
       }
     }
-    if (nearest > kSamePlace) MarkMoving(which);
+    if (nearest <= kSamePlace) continue;
+    const bool elsewhere = std::any_of(cameras.begin(), cameras.end(), [&](const Matrix* c) {
+      return std::any_of(k.elements->begin(), k.elements->end(), [&](uint32_t e) { return Offset(k.mvp, *c, object(e), element(e)) <= kSamePlace; });
+    });
+    if (!elsewhere) MarkMoving(which);
   }
   return true;
 }
