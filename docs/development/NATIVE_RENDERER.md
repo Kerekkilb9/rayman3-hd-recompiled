@@ -307,6 +307,37 @@ change to the meshes or to the title's shaders.
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
 
+## Texture mods
+
+Mods for Settings > Mods work without changes. Those that replace a texture in its original size change the bytes that the
+title reads from its files, so no renderer has to know about them. Those with larger pictures (`hires`) need the help of
+the renderer (`src/texture_replacement.*`).
+
+**Shared with the emulated renderer.** `r3hd_mods.py` writes the list of the pictures, and `play.ps1` / `r3hd_play.py` name it
+in `R3HD_TEXTURE_REPLACE`. The code that reads this list and the PNG and DDS files is `tools/g6p202_texture_replace.h`,
+the same for both renderers.
+
+**Recognizing a texture.** The list names a texture by format, size and a hash (XXH64) of its bytes. The hash is calculated
+only when a texture is new or has changed, and only if its format and size are in the list. It covers the whole block of
+level 0 as the files store it, with the padding to rows of 32 blocks and groups of 32 rows.
+
+**Loading.** Up to four threads read the pictures, make the mipmaps and compress PNG files to BC1 or BC3. A PNG gets its
+mipmaps the same way as the title's textures, so leaves and grates do not become thinner with distance. DDS files are used as
+they are. The renderer thread only records the copy, at most about 32 MB per frame. Until then the title's texture is drawn.
+
+**Memory.** The list has a budget (1024 MB). When it is full, pictures go that were not drawn for 15 s, the longest unused
+first. What still does not fit keeps its original texture, and so does a texture whose file is missing or was changed.
+`native_renderer.log` names every picture (`texture mods:`).
+
+**Checked** on Linux with Mesa's software driver: a test mod with 391 textures of the menu and Intro_10 in 4x size and a
+grid drawn on them. All 90 DXT textures that appeared were recognized, down to 64x64. Also checked: a budget of 64 MB, a
+missing file, a file of another size and a damaged list. A picture of 2048x2048 took about 0.16 s on one core of the test
+machine (Xeon, 2.3 GHz). Not yet checked with Direct3D 12.
+
+**A difference.** The emulated renderer hashes only the bytes in use, without the padding at the end, while
+`r3hd_mods.py` hashes the whole block. Below a width or height of 128 the two differ, so it never replaces such textures
+(seen with 64x64, 64x128 and 64x512). The native renderer does.
+
 ## Skipping scenes
 
 An addition, off in all presets: **PC Settings > Graphics > Skip Cutscenes** (`cutscene_skip`, `R3HD_CUTSCENE_SKIP`). It is for
@@ -427,6 +458,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `src/occlusion_tracer.*` | its rays on the graphics card |
+| `src/texture_replacement.*` | larger textures of mods, see [Texture mods](#texture-mods) |
 | `src/scene_skip.*` | skipping scenes, see [Skipping scenes](#skipping-scenes) |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
@@ -440,7 +472,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `P` larger textures of mods, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
@@ -460,7 +492,7 @@ renderer, choose the emulated one in PC Settings and compare.
 ## Known limits
 
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
-- HD texture mods do not show.
+- Larger textures of mods appear a moment after the level: until a picture is ready, the title's own texture is drawn.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and

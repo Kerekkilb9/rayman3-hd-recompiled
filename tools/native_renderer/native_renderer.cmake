@@ -12,7 +12,7 @@ endif ()
 enable_language(C)  # compiled shaders are embedded as .c files
 
 set(R3NR_SOURCES guest_hooks renderer texture_decode app_bridge baked_occlusion
-  level_geometry occlusion_bake occlusion_tracer scene_skip title_shaders gpu_vulkan)
+  level_geometry occlusion_bake occlusion_tracer scene_skip texture_replacement title_shaders gpu_vulkan)
 if (WIN32)
   list(APPEND R3NR_SOURCES gpu_d3d12 platform_windows)
 else ()
@@ -23,6 +23,8 @@ list(TRANSFORM R3NR_SOURCES APPEND ".cpp")
 target_sources(r3hd PRIVATE ${R3NR_SOURCES})
 target_include_directories(r3hd PRIVATE "${R3NR}/src" "${R3NR_EXTERNAL}" ${R3NR_GAME})
 target_compile_definitions(r3hd PRIVATE R3HD_NATIVE_RENDERER=1)
+set_source_files_properties("${R3NR}/src/texture_replacement.cpp" PROPERTIES  # stb_image of the SDK, for PNG files
+  INCLUDE_DIRECTORIES "${R3NR_EXTERNAL}/rexglue-sdk/thirdparty/stb")
 set_source_files_properties(${R3NR_SOURCES} PROPERTIES
   COMPILE_OPTIONS "-Wno-error;-Wno-unused-function" COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
 if (WIN32)

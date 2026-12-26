@@ -3,6 +3,8 @@
 
 #include <windows.h>
 
+#include <cstdlib>
+
 #include "app_bridge.h"
 
 namespace r3plume::platform {
@@ -20,6 +22,12 @@ std::filesystem::path CacheFolder() {
   const std::filesystem::path cache = dir.parent_path() / "cache";
   std::error_code ec;
   return dir.filename() == L"bin" && std::filesystem::is_directory(cache, ec) ? cache : dir;
+}
+
+std::filesystem::path PathFromEnvironment(const char* name) {
+  const std::wstring wide(name, name + std::char_traits<char>::length(name));
+  const wchar_t* value = _wgetenv(wide.c_str());
+  return value ? std::filesystem::path(value) : std::filesystem::path();
 }
 
 void SetThreadPriority(Priority priority) {

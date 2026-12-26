@@ -182,6 +182,10 @@ These rules come from decisions made on the way:
 - **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
   The high frame rate mode of the port separates the two, so the renderer uses that now.
 
+- **Mods with larger textures did not show.** For a long time this was the only thing that the emulated renderer could do and
+  this one could not. A mod describes a texture of the game by its size and a checksum. The native renderer now calculates
+  the same checksum and draws the picture of the mod instead. The code that reads the pictures already existed in the port,
+  so the same mods work with both.
 - **After a skipped scene the camera stood still.** Murfy waits for the end of each sentence before he says the next one. We
   ran the game through the scene 45 times faster, but the sound still played at its normal speed. So he got stuck at his
   second sentence, while the rest of the scene went on without him. Now the sound is calculated just as fast, only nobody
@@ -384,7 +388,6 @@ to wait while the next frame was prepared.
 
 - Nobody has played the whole game with the native renderer. Three rare shaders of the game have never been seen in use,
   so nobody knows whether they work.
-- Mods with HD textures do not show. It is the only thing the emulated renderer can do and this one cannot.
 - It has run on three graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux) and Radeon 780M. None of them is
   old.
 
@@ -395,22 +398,21 @@ In this order for now, and nothing here is a promise.
 **To lose the word "experimental"**
 1. Play the whole game, and look at everything that seems wrong.
 2. Older hardware, and heavier levels on the integrated Radeon 780M.
-3. HD texture mods.
 
 **Speed**
 
-4. Let the screen output of the PC enlarge the picture, as with the PC version, when the game runs below the resolution of
+3. Let the screen output of the PC enlarge the picture, as with the PC version, when the game runs below the resolution of
    the screen. This only helps if Windows really does it there and not on the graphics card.
-5. Record which parts of the program run most often, and let the compiler use that to make them faster.
-6. A better method than simple averaging for enlarging the picture when Resolution Scale is below 100 %.
+4. Record which parts of the program run most often, and let the compiler use that to make them faster.
+5. A better method than simple averaging for enlarging the picture when Resolution Scale is below 100 %.
 
 **The picture, always as an option**
 
-7. Sharper character shadows. The game draws them into a picture of 1024x1024 pixels.
-8. Stronger anti-aliasing. The present one finds the same edges as the console, so in dark places steps remain.
-9. Finer baked ambient occlusion, which keeps smaller details. The graphics card can probably calculate it in time, but the
+6. Sharper character shadows. The game draws them into a picture of 1024x1024 pixels.
+7. Stronger anti-aliasing. The present one finds the same edges as the console, so in dark places steps remain.
+8. Finer baked ambient occlusion, which keeps smaller details. The graphics card can probably calculate it in time, but the
    saved results would become much larger.
-10. Ultrawide screens. The hardest one, because the game leaves out everything outside a 16:9 picture.
+9. Ultrawide screens. The hardest one, because the game leaves out everything outside a 16:9 picture.
 
 ## Given back
 

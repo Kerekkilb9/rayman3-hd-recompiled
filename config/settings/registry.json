@@ -73,7 +73,7 @@
     },
     "renderer": {
       "label": "Renderer",
-      "help": "Native draws the game directly on your graphics card instead of emulating the Xbox 360 GPU: much faster, but still being tested, and HD texture mods do not show in it yet. Emulated is the tested renderer. Applies next launch.",
+      "help": "Native draws the game directly on your graphics card instead of emulating the Xbox 360 GPU: much faster, but still being tested. Emulated is the tested renderer. Applies next launch.",
       "group": "display",
       "category": "platform",
       "scope": "preference",

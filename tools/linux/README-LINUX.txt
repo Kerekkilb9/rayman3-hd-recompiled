@@ -81,7 +81,7 @@ renderer converts the shaders of your own game copy (some seconds) and keeps
 them in cache/native_renderer_shaders.bin. This file is made from your game: do
 not share it. The graphics driver then prepares its pipelines, so short stutters
 are possible in the first minutes. The driver must support VK_KHR_push_descriptor
-(Mesa and NVIDIA drivers do). High-resolution texture mods do not show in it yet.
+(Mesa and NVIDIA drivers do).
 If the shaders cannot be prepared, the game starts with the Emulated renderer and
 says so in the terminal and in session.json. It was tested with a software Vulkan
 driver only, not yet with a graphics card on Linux. Please report problems with

@@ -12,6 +12,8 @@ namespace r3plume::platform {
 std::FILE* Open(const std::filesystem::path& path, const char* mode);
 // The cache folder of the game home (next to bin/), or the folder of the program.
 std::filesystem::path CacheFolder();
+// A path in an environment variable, empty if it is not set.
+std::filesystem::path PathFromEnvironment(const char* name);
 
 enum class Priority { kBelowNormal, kLowest };
 void SetThreadPriority(Priority priority);

@@ -116,6 +116,13 @@ struct TextureUpload {
   std::vector<uint8_t> raw;  // from ReadTexture; empty: rgba is ready
 };
 
+// A texture of the title that this frame draws with a picture of a mod.
+struct PictureUse {
+  uint64_t key = 0;  // TextureUpload::key
+  uint32_t picture = 0;  // from FindPicture (texture_replacement.h)
+  uint32_t swizzle = 0;  // of the title's texture (XenosTextureInfo::swizzle)
+};
+
 struct Frame {
   FrameVec<uint32_t> verts;  // dynamic vertices (behind the arena), dwords already little-endian
   FrameVec<uint32_t> staticData;  // data of new or changed static buffers
@@ -124,6 +131,7 @@ struct Frame {
   FrameVec<uint8_t> consts;  // constant blocks b0 / b1
   std::vector<Batch> batches;
   std::vector<TextureUpload> uploads;
+  std::vector<PictureUse> pictures;  // textures of this frame that a mod replaces
   uint32_t dynamicBase = kStaticArenaBytes;  // where `verts` go: two places in turn, because the GPU may still read the last frame
   float aspectY = 1.0f;  // 1 = 16:9; 16:10: (window width / height) / (16/9), i.e. 0.9 (R3HDAspectProjectionYScale)
   std::chrono::steady_clock::time_point started{};  // when the game started this frame (return of the previous SubmitFrame)

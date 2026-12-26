@@ -6,6 +6,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cstdlib>
+
 #include <rex/logging.h>
 
 #include "app_bridge.h"
@@ -19,6 +21,11 @@ std::filesystem::path CacheFolder() {
   const std::filesystem::path dir = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
   const std::filesystem::path cache = dir.parent_path() / "cache";
   return dir.filename() == "bin" && std::filesystem::is_directory(cache, ec) ? cache : dir;
+}
+
+std::filesystem::path PathFromEnvironment(const char* name) {
+  const char* value = std::getenv(name);
+  return value ? std::filesystem::path(value) : std::filesystem::path();
 }
 
 void SetThreadPriority(Priority priority) {  // a nice value belongs to a thread on Linux

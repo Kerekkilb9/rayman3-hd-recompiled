@@ -36,6 +36,7 @@
 #include "renderer.h"
 #include "scene_skip.h"
 #include "texture_decode.h"
+#include "texture_replacement.h"
 #include "title_shaders.h"
 
 // --- Capture of one frame (R3HD_NATIVE_DEBUG=1, then F9) ---------------------------------------------
@@ -567,6 +568,7 @@ std::unordered_set<uint64_t> g_texChecked;
 // picture stayed.
 std::unordered_map<uint64_t, uint64_t> g_texPrint;
 int g_texChangedLogs = 0;
+std::unordered_map<uint64_t, uint32_t> g_texPicture;  // key -> picture of a mod (texture_replacement.h)
 
 uint64_t TexturePrint(const r3plume::XenosTextureInfo& ti) {
   const uint32_t bytes = r3plume::TextureBytes(ti);
@@ -658,9 +660,16 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
       }
       return key;  // keep the previous version
     }
-    if (!dynamic) g_texPrint[key] = print ? print : TexturePrint(ti);
+    if (!dynamic) {
+      g_texPrint[key] = print ? print : TexturePrint(ti);
+      const uint32_t picture = r3plume::FindPicture(ti, [](uint32_t a, size_t n) { return Ptr(a, unsigned(n)); });
+      if (picture) g_texPicture[key] = picture;
+      else g_texPicture.erase(key);
+    }
     g_frame.uploads.push_back(std::move(up));
   }
+  if (first && !g_texPicture.empty())
+    if (const auto it = g_texPicture.find(key); it != g_texPicture.end()) g_frame.pictures.push_back({key, it->second, ti.swizzle});
   if (!dynamic) {
     memo = {texObj, g_memoFrame, h + 0x1C, {}, key};
     std::memcpy(memo.raw, h + 0x1C, 24);

@@ -11,6 +11,7 @@
 #include "ambient_occlusion.h"
 #include "scene_skip.h"
 #include "shadow_area.h"
+#include "texture_replacement.h"
 #include "baked_occlusion.h"
 #include "frame_generation.h"
 #include "gpu_backend.h"
@@ -138,6 +139,7 @@ void RecycleLocked(Frame&& f) {
   f.consts.clear();
   f.batches.clear();
   f.uploads.clear();
+  f.pictures.clear();
   f.clearColor = 0;
   f.aspectY = 1.0f;
   f.submitted = {};
@@ -186,6 +188,7 @@ void ReleaseGame(uint64_t seq) {
 // it instead left the GPU without work during the recording. With V-Sync the screen sets the pace, and the renderer waits,
 // so that the queue stays short. Frame generation has a pace of its own.
 std::atomic<bool> g_twoFrames{true};
+std::atomic<bool> g_texturePictures{true};  // larger textures of mods; Ctrl+P compares with those of the title
 // Without V-Sync: this thread had to wait for the GPU (BeginFrame).
 std::atomic<bool> g_gpuBound{false};
 std::atomic<bool> g_resized{false};
@@ -266,6 +269,7 @@ void HandleKey(char key) {
     case 'O': SetOption("plume_ao", g_ao ? 0 : 2); break;
     case 'B': SetOption("plume_ao", g_ao == kAoBaked ? 2 : kAoBaked); break;
     case 'L': g_lowLatency = !g_lowLatency; break;
+    case 'P': g_texturePictures = !g_texturePictures; break;
     case 'T': g_twoFrames = !g_twoFrames; break;
     case 'K': g_frameGen = !g_frameGen; break;
     case 'R': {
@@ -284,7 +288,7 @@ void PollGameWindowKeys() {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
   const bool active = platform::KeyHeld(0x11);  // Ctrl
-  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L', 'T'}) {
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L', 'P', 'T'}) {
     const bool now = active && platform::KeyHeld(k);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
@@ -344,6 +348,8 @@ struct FrameResources {
   std::vector<std::unique_ptr<RenderDescriptorSet>> frameSets;
   std::vector<std::unique_ptr<RenderTexture>> frameTextures;
   std::vector<std::unique_ptr<RenderFramebuffer>> frameFbs;
+  std::vector<std::unique_ptr<RenderTextureView>> frameViews;
+  std::vector<std::unique_ptr<RenderBuffer>> frameBuffers;
 };
 
 struct Renderer final : FrameResources {
@@ -655,6 +661,57 @@ struct Renderer final : FrameResources {
     }
   }
 
+  // Larger pictures of mods in place of textures of the title (texture_replacement.h).
+  struct ShownPicture {
+    uint32_t picture = 0;
+    const RenderTexture* texture = nullptr;
+    std::unique_ptr<RenderTextureView> view;  // only if the title changes the order of the channels
+  };
+  PictureStore pictures;
+  std::unordered_map<uint64_t, ShownPicture> shown;  // by TextureUpload::key
+
+  void HidePicture(uint64_t texKey) {
+    const auto it = shown.find(texKey);
+    if (it == shown.end()) return;
+    DropSetsLater(texKey);
+    if (it->second.view) frameViews.push_back(std::move(it->second.view));
+    shown.erase(it);
+  }
+
+  void ShowPictures(const std::vector<PictureUse>& uses) {
+    pictures.Update(list.get(), frameBuffers, [this](uint32_t picture) {
+      std::vector<uint64_t> keys;
+      for (const auto& [key, s] : shown)
+        if (s.picture == picture) keys.push_back(key);
+      for (const uint64_t key : keys) HidePicture(key);
+    });
+    for (const PictureUse& use : uses) {
+      const RenderTexture* texture = g_texturePictures ? pictures.Use(use.picture) : nullptr;
+      const auto it = shown.find(use.key);
+      if (it != shown.end() ? it->second.texture == texture : !texture) continue;
+      HidePicture(use.key);
+      if (!texture) continue;
+      DropSetsLater(use.key);
+      ShownPicture s{use.picture, texture, nullptr};
+      if (use.swizzle != 0x688) {  // 3 bits per channel: 0-3 = component, 4 = 0, 5 = 1
+        auto channel = [&](int c) {
+          switch ((use.swizzle >> (3 * c)) & 7) {
+            case 0: return RenderSwizzle::R;
+            case 1: return RenderSwizzle::G;
+            case 2: return RenderSwizzle::B;
+            case 3: return RenderSwizzle::A;
+            case 4: return RenderSwizzle::ZERO;
+            default: return RenderSwizzle::ONE;
+          }
+        };
+        RenderTextureViewDesc desc = RenderTextureViewDesc::Texture2D(pictures.Format(use.picture));
+        desc.componentMapping = {channel(0), channel(1), channel(2), channel(3)};
+        s.view = texture->createTextureView(desc);
+      }
+      shown.emplace(use.key, std::move(s));
+    }
+  }
+
   // Off-screen target of the title's size gw x gh, scaled like the scene; created at first use.
   OffTarget* Off(uint32_t id, uint32_t gw, uint32_t gh) {
     const uint32_t w = std::max(1u, uint32_t(gw * float(sceneW) / 1280.0f + 0.5f));
@@ -758,6 +815,8 @@ struct Renderer final : FrameResources {
     auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
     for (uint32_t i = 0; i < 4; ++i) {
       if (key[i] == kSceneDepthTexKey) set->setTexture(i, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+      else if (auto s = shown.find(key[i]); s != shown.end())
+        set->setTexture(i, s->second.texture, RenderTextureLayout::SHADER_READ, s->second.view.get());
       else set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
       set->setSampler(4 + i, Sampler(samp[i], slotGame[i], hud));
     }
@@ -781,8 +840,8 @@ struct Renderer final : FrameResources {
     texMb /= 1048576.0;
     const GpuBackend::Memory m = gpu->MemoryUse();
     if (FILE* f = DebugLog()) {
-      std::fprintf(f, "memory: %zu textures (%.0f MB), %zu sets, VRAM %.0f / %.0f MB, system %.0f / %.0f MB\n",
-                   texSizes.size(), texMb, sets.size(), m.used, m.budget, m.systemUsed, m.systemBudget);
+      std::fprintf(f, "memory: %zu textures (%.0f MB), %zu of mods (%.0f MB), %zu sets, VRAM %.0f / %.0f MB, system %.0f / %.0f MB\n",
+                   texSizes.size(), texMb, pictures.Count(), pictures.UsedMb(), sets.size(), m.used, m.budget, m.systemUsed, m.systemBudget);
       std::fflush(f);
     }
   }
@@ -1709,6 +1768,7 @@ struct Renderer final : FrameResources {
     g_cost.largestH = largestH;
     for (size_t i = 0; i < ups.size(); ++i) {
       const auto& u = ups[i];
+      HidePicture(u.key);  // other contents: another picture, or none
       const uint32_t count = uint32_t(levels[i].size());
       // The same texture with the same size and number of levels (movie frames, changed contents): overwrite it, so
       // that descriptor sets still point to a living resource.
@@ -2012,6 +2072,7 @@ struct Renderer final : FrameResources {
     search.rgba.resize(size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT * 4, 0);
     for (size_t i = 0; i < size_t(SEARCHTEX_WIDTH) * SEARCHTEX_HEIGHT; ++i) search.rgba[4 * i] = searchTexBytes[i];
     Upload({white, area, search});
+    pictures.Start(device.get(), gpu.get(), DebugLog());
     // Touch the upload buffer now: the first level load would pay for the page faults otherwise.
     auto* bytes = static_cast<uint8_t*>(staging->map());
     constexpr size_t kPart = 1u << 20;
@@ -2271,6 +2332,8 @@ struct Renderer final : FrameResources {
     frameSets.clear();
     frameTextures.clear();
     frameFbs.clear();
+    frameViews.clear();
+    frameBuffers.clear();
     ++drawFrame;
     imStaging.clear();
     TrimSets();
@@ -2282,6 +2345,7 @@ struct Renderer final : FrameResources {
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
     Upload(fr.uploads);
+    ShowPictures(fr.pictures);
     g_cost.uploadMs = MsSince(tu);
     g_cost.uploads = int(fr.uploads.size());
     RenderTexture* tex = swap->getTexture(image);
