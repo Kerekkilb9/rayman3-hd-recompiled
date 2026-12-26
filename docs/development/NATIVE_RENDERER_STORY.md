@@ -120,6 +120,7 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Versions of the program for newer processors (AVX2 and AVX-512), faster translated code, and all changes of port 1.8.0 taken over |
 | 24 December | The 3D picture can be drawn at 50 to 200 % of the chosen resolution, and there are more choices for ambient occlusion. The next frame is prepared while the card still draws the last one. First tests on a graphics chip without its own memory (Radeon 780M) and against the PC version of 2003. After them the renderer stopped making copies of the picture that nobody uses |
 | 25 December | Cheaper anti-aliasing, shadows and scaling, and a switch for anti-aliasing in the settings. The goal for the graphics card is reached |
+| 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 

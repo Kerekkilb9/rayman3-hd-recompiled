@@ -403,6 +403,21 @@
       "decision": "D-438",
       "why": "Issue #18: lets players dim (50%) or hide Subtitle_dark_frame.tga (0x8287603C) behind gameplay, cutscene and Bink subtitles while keeping original behavior by default"
     },
+    "cutscene_skip": {
+      "label": "Skip Cutscenes",
+      "help": "Hold B (Backspace on the keyboard) during a scene to skip it. The game runs through the scene very fast with a dark picture, so nothing in the game is left out. A small sign shows when it is possible. Pre-rendered movies are not affected. Works only with the Native renderer.",
+      "group": "corrections",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["off", "on"],
+      "value_labels": {"off": "Off", "on": "On"},
+      "vanilla": "off",
+      "hdplus": "off",
+      "requires": {"renderer": "native"},
+      "launcher": "CutsceneSkip",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer/src/scene_skip.h: the title cannot skip the scenes that it plays with its own engine. It is not told that the scene is over, because every scene leaves its own state behind; it simulates the scene without waiting for the clock instead"
+    },
     "hud_toggle": {
       "label": "HUD Toggle (F5)",
       "help": "Press F5 to hide or show the score, Combo Meter, and player and boss health bars.",

@@ -34,6 +34,7 @@
 #include "level_geometry.h"
 #include "platform.h"
 #include "renderer.h"
+#include "scene_skip.h"
 #include "texture_decode.h"
 #include "title_shaders.h"
 
@@ -1802,6 +1803,11 @@ REX_HOOK_RAW(sub_822FF648) {  // XInputGetState(r3 user, r4 XINPUT_STATE: 16 byt
   std::lock_guard<std::mutex> l(g_padMu);
   PadCache& c = g_pads[user];
   c.readResult = ctx.r3.u32;
+  if (c.readResult == 0) {
+    const uint16_t buttons = r3plume::scene_skip::Buttons(user, uint16_t(out[4] << 8 | out[5]));
+    out[4] = uint8_t(buttons >> 8);
+    out[5] = uint8_t(buttons);
+  }
   if (c.readResult == 0) std::memcpy(c.state, out, 16);
   c.readAt = now;
   c.readValid = true;
@@ -1840,6 +1846,19 @@ void HookPresent(PPCContext&) {
   g_frameFence.store(0, std::memory_order_release);  // everything of this frame has been copied
   ++g_memoFrame;
   FixesOnPresent();
+  r3host::NextFrame();
+}
+// The title runs through a scene (scene_skip.h): this picture is not drawn. New textures stay for the next one. Without the
+// title's own Present it does not wait for the display either.
+void LeaveOutFrame() {
+  g_pending.clear();
+  g_frame.consts.clear();
+  g_lastPsOff = 0xFFFFFFFFu;
+  g_texChecked.clear();
+  g_clearSeen = false;
+  g_resolveSeq.clear();
+  g_frameFence.store(0, std::memory_order_release);
+  ++g_memoFrame;
   r3host::NextFrame();
 }
 void HookDrawIndexed(PPCContext& ctx) {
@@ -1894,9 +1913,23 @@ REX_HOOK_RAW(sub_82325150) {
     __imp__##sub(ctx, base);       \
   }
 REX_EXTERN(__imp__sub_82323978);
+REX_EXTERN(sub_82144920);  // stops the sound with the number r3
 REX_HOOK_RAW(sub_82323978) {
-  if (g_plumeOn) HookPresent(ctx);
-  else PerfOnEmulatedPresent();
+  if (g_plumeOn) {
+    const auto stopSound = [&](int32_t sound) {
+      PPCContext c = ctx;
+      c.r3.s64 = sound;
+      sub_82144920(c, base);
+    };
+    if (!r3plume::scene_skip::BeforePresent(stopSound)) {
+      LeaveOutFrame();
+      return;
+    }
+    if (r3plume::scene_skip::Skipping()) g_pending.clear();  // dark, only with the hint
+    HookPresent(ctx);
+  } else {
+    PerfOnEmulatedPresent();
+  }
   __imp__sub_82323978(ctx, base);
 }
 R3_HOOK_ENTRY(sub_82333010, HookGammaPwl)

@@ -289,6 +289,8 @@
       "en": "Also outside cutscenes. The game's Subtitles option still applies.",
       "tr": "Ara sahneler dışında da altyazı gösterir. Oyunun Altyazılar seçeneği yine geçerlidir."
     },
+    "Skip Cutscenes": {"en": "Skip Cutscenes", "tr": "Ara Sahneleri Atla"},
+    "Hold B (Backspace on the keyboard) during a scene to skip it. The game runs through the scene very fast with a dark picture, so nothing in the game is left out. A small sign shows when it is possible. Pre-rendered movies are not affected. Works only with the Native renderer.": {"en": "Hold B (Backspace on the keyboard) during a scene to skip it. The game runs through the scene very fast with a dark picture, so nothing in the game is left out. A small sign shows when it is possible. Pre-rendered movies are not affected. Works only with the Native renderer.", "tr": "Atlamak için bir ara sahne sırasında B düğmesini (klavyede Backspace) basılı tutun. Oyun sahneyi karanlık bir görüntüyle çok hızlı oynatır, böylece oyunda hiçbir şey eksik kalmaz. Küçük bir işaret bunun ne zaman mümkün olduğunu gösterir. Önceden hazırlanmış filmler etkilenmez. Yalnızca Yerel görüntü işleyici ile çalışır."},
     "HUD Toggle (F5)": {
       "en": "HUD Toggle (F5)",
       "tr": "HUD Aç/Kapat (F5)"

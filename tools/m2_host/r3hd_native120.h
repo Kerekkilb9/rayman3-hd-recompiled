@@ -56,6 +56,8 @@ inline bool IsDecoupledMode(Mode m) {
          m == Mode::kDecoupledCamOnly || m == Mode::kDecoupledActorOnly;
 }
 
+inline std::atomic<bool> g_fast_forward{false};  // Native120FastForward in m2_trace.cpp
+
 inline bool IsFrameGenConflict() {
   const r3hd_live::Value env = r3hd_live::Env("R3HD_EXP_FRAMEGEN");
   const char* fg = env.c_str();
@@ -1259,7 +1261,12 @@ class DecoupledController {
     RestoreSavedDt(base);  // Safety fallback if a prior render-only frame took an early exit
     RestoreRandAfterReplay(base);
     const double now_us = NowUs();
-    const bool render_only = sched_.BeginFrame(now_us);
+    bool render_only = sched_.BeginFrame(now_us);
+    if (render_only && g_fast_forward.load(std::memory_order_relaxed)) {
+      render_only = false;
+      sched_.run_sim = true;
+      sched_.alpha = 1.0f;
+    }
     if (IsWriteCensusEnabled() && !census_.Done()) {
       census_debt_us_ += census_.OnFrameStart(base, render_only, last_level_);
     }

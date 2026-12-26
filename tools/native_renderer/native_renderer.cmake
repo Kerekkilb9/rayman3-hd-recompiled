@@ -12,7 +12,7 @@ endif ()
 enable_language(C)  # compiled shaders are embedded as .c files
 
 set(R3NR_SOURCES guest_hooks renderer texture_decode app_bridge baked_occlusion
-  level_geometry occlusion_bake occlusion_tracer title_shaders gpu_vulkan)
+  level_geometry occlusion_bake occlusion_tracer scene_skip title_shaders gpu_vulkan)
 if (WIN32)
   list(APPEND R3NR_SOURCES gpu_d3d12 platform_windows)
 else ()

@@ -193,6 +193,8 @@ param(
     # Issue #6 (D-301): 'f5' lets F5 hide / show the score and Combo Meter during ordinary gameplay (consumed by the
     # game window, never passed to a gameplay binding); 'off' registers nothing and leaves the HUD as the title draws it.
     [ValidateSet('off', 'f5')][string]$HudToggle = 'off',
+    # Native renderer only: 'on' lets the player hold B to run through a scene of the engine (tools/native_renderer/src/scene_skip.h).
+    [ValidateSet('off', 'on')][string]$CutsceneSkip = 'off',
     # M27 (D-060): a preset from config/settings/registry.json (vanilla, hdplus, custom) and / or a settings file
     # written by tools\r3hd_settings.py write. Without either, the defaults above are the vanilla preset. A
     # parameter named on the command line always wins over the preset.
@@ -768,7 +770,7 @@ $controller = $null
 if ($true) {
     $settingParams = [ordered]@{ Revisit = 'revisit'; Pacing = 'pacing'; Display = 'display'; Cursor = 'cursor'; SaveClock = 'save_clock'; GameLanguage = 'game_language';
         Renderer = 'renderer'; AntiAliasing = 'antialiasing'; AmbientOcclusion = 'ambient_occlusion'; OcclusionStrength = 'occlusion_strength'; OcclusionCharacters = 'occlusion_characters'; RenderScale = 'render_scale'; ResolutionPercent = 'resolution_percent'; LayerCoords = 'layer_coords'; TextureOrient = 'texture_orient'; RedCorrection = 'red_correction'; SkyClear = 'sky_clear'; LitUvScroll = 'lit_uv_scroll'; PowerSwirl = 'power_swirl'; BeamColor = 'beam_color'; LockonColor = 'lockon_far_color'; CrownCutout = 'crown_cutout'; SeamlessLoops = 'seamless_loops'; VSync = 'display_vsync'; FrameGen = 'frame_gen'; FrameRateLimit = 'frame_rate_limit'; WindowSize = 'window_size'; ComboClose = 'combo_close';
-        Diagnostics = 'diagnostics'; GameplaySubtitles = 'gameplay_subtitles'; SubtitleBackground = 'subtitle_background'; HudToggle = 'hud_toggle'; DiscordPresence = 'discord_presence'; DualSenseLight = 'dualsense_light'; DualSenseTrigger = 'dualsense_trigger';
+        Diagnostics = 'diagnostics'; GameplaySubtitles = 'gameplay_subtitles'; SubtitleBackground = 'subtitle_background'; HudToggle = 'hud_toggle'; CutsceneSkip = 'cutscene_skip'; DiscordPresence = 'discord_presence'; DualSenseLight = 'dualsense_light'; DualSenseTrigger = 'dualsense_trigger';
         DualSenseTriggerStrength = 'dualsense_trigger_strength'; DualSenseSpeaker = 'dualsense_speaker'; DualSenseSpeakerVolume = 'dualsense_speaker_volume'; MouseCamera = 'mouse_camera'; MouseSensitivity = 'mouse_sensitivity'; MouseButtons = 'mouse_buttons'; ButtonPrompts = 'controller_prompts';
         ControllerCameraSensitivity = 'controller_camera_sensitivity'; ControllerLeftDeadzone = 'controller_left_deadzone'; ControllerRightDeadzone = 'controller_right_deadzone' }
     $resolverArgs = @((Join-Path $PSScriptRoot 'r3hd_settings.py'), 'resolve')
@@ -1157,6 +1159,8 @@ $savedSubtitleBg = $env:R3HD_SUBTITLE_BACKGROUND
 $env:R3HD_SUBTITLE_BACKGROUND = $SubtitleBackground
 $savedHudToggle = $env:R3HD_HUD_TOGGLE
 $env:R3HD_HUD_TOGGLE = $HudToggle
+$savedCutsceneSkip = $env:R3HD_CUTSCENE_SKIP
+$env:R3HD_CUTSCENE_SKIP = $CutsceneSkip
 $savedRenderScale32 = $env:R3HD_RENDER_SCALE_3_2
 $env:R3HD_RENDER_SCALE_3_2 = $(if ($scale32) { '1' } else { $null })
 # M33: the verified mod plan, or none (a value from the caller's environment never reaches a playtest).
@@ -1276,6 +1280,7 @@ try {
     $env:R3HD_GAMEPLAY_SUBTITLES = $savedGameplaySubs
     $env:R3HD_SUBTITLE_BACKGROUND = $savedSubtitleBg
     $env:R3HD_HUD_TOGGLE = $savedHudToggle
+    $env:R3HD_CUTSCENE_SKIP = $savedCutsceneSkip
     $env:R3HD_RENDER_SCALE_3_2 = $savedRenderScale32
     $env:R3HD_MODS_PLAN = $savedModsPlan
     foreach ($name in $savedNativeEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedNativeEnv[$name]) }
@@ -1380,6 +1385,7 @@ if ($startError) {
         gameplay_subtitles = $GameplaySubtitles
         subtitle_background = $SubtitleBackground
         hud_toggle = $HudToggle
+        cutscene_skip = $CutsceneSkip
         mods = $modsText
         dev_overlay = $devText
         started = $started.ToString('o')

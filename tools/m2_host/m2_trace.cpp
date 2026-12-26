@@ -548,6 +548,8 @@ bool Native120SimGate() {
   if (!r3hd_native120::IsDecoupledMode(r3hd_native120::GetMode())) return false;
   return r3hd_native120::Controller().OnSimGate(M18Base());
 }
+// The native renderer (scene_skip.cpp): the title runs through a scene, so every pass of the main loop simulates one step.
+void Native120FastForward(bool on) { r3hd_native120::g_fast_forward.store(on, std::memory_order_relaxed); }
 bool Native120TimerGate() {
   if (!r3hd_native120::IsDecoupledMode(r3hd_native120::GetMode())) return false;
   return r3hd_native120::Controller().OnTimerGate(M18Base());

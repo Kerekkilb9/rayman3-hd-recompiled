@@ -305,6 +305,36 @@ change to the meshes or to the title's shaders.
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
 
+## Skipping scenes
+
+An addition, off in all presets: **PC Settings > Graphics > Skip Cutscenes** (`cutscene_skip`, `R3HD_CUTSCENE_SKIP`). It is for
+the scenes that the title plays with its own engine. Pre-rendered movies are not affected.
+
+**What the player sees.** One second after a scene begins, a small sign appears for three seconds: the controller button,
+the Backspace key and two arrows. It comes back when any button is pressed. Holding B (circle) for 0.8 s fills a ring
+around the button. Then the picture is dark, with only the arrows, until the scene is over. The sign is drawn in the final
+pass (`r3_present.hlsl`), without a texture and without a text that would need a translation.
+
+**How it works** (`src/scene_skip.*`). The scene is not cut out. Every scene leaves something behind: a door that is open, a
+character in another place, a variable of a script. So the title runs through all of it, without waiting:
+
+- Every pass of its main loop simulates one step (`Native120FastForward`), and its clock is moved on by 1/60 s, however
+  little time the step took (`BeforePresent`).
+- Only one picture in 33 ms goes to the renderer, without draws. For the others the title's own Present is left out, because
+  it would wait for the display.
+- The sound is off. Voices are not started at all (hook on `sub_821443D8`): they would still be heard after the scene, and a
+  scene that waits for the end of a voice goes on.
+- B is hidden from the title during a scene, because it is held for something else.
+
+The word at `0x82876194` tells when a scene is on (1). Black bars that are closing (-1) belong to the game again.
+
+**Limits.** If a scene does not end within 30 s, the picture comes back and it goes on normally. The hint also appears in
+scenes that are only a little longer than a second. Works only with the native renderer.
+
+**Checked:** first scene of the game (Intro_10, 70 s), with a limit of 60 FPS and without a limit, on Linux without a graphics
+card. It ended at the same time of the title's clock as when it was watched, and the rest of it took 4 s and 9 s. Other scenes
+have not been compared yet.
+
 ## Decisions
 
 | Decision | Reason |
@@ -392,6 +422,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `src/occlusion_tracer.*` | its rays on the graphics card |
+| `src/scene_skip.*` | skipping scenes, see [Skipping scenes](#skipping-scenes) |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | Windows build without the private inputs |

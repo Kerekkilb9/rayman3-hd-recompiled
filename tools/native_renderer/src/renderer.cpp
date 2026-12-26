@@ -9,6 +9,7 @@
 // be reused without further bookkeeping.
 
 #include "ambient_occlusion.h"
+#include "scene_skip.h"
 #include "shadow_area.h"
 #include "baked_occlusion.h"
 #include "frame_generation.h"
@@ -2631,6 +2632,11 @@ struct Renderer final : FrameResources {
       lut[1033] = woy;
       lut[1034] = wox + wvw;
       lut[1035] = woy + wvh;
+      const scene_skip::Look skip = scene_skip::Current();
+      lut[1036] = skip.hint;
+      lut[1037] = skip.progress;
+      lut[1038] = skip.dark;
+      lut[1039] = skip.playstation ? 1.0f : 0.0f;
       lutBuf->unmap();
     }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
