@@ -27,7 +27,7 @@ constexpr uint32_t kAoBrickBytes = kAoBrick * kAoBrick * kAoBrick * 2 * 4;  // R
 struct BakedAo {
   std::vector<uint32_t> keys;  // per brick: AoBrickKey of its position
   std::vector<uint8_t> texels;  // per brick: kAoBrickBytes, x fastest, then y, z
-  std::vector<uint8_t> moving;  // per object of the level: 1 = it moves in the game and was left out
+  std::vector<uint8_t> moving;  // per object of the level: 1 = it moves in the game and casts nothing
 };
 
 // Position of a brick (in bricks) in 10 bits per axis. 0xFFFFFFFF = outside of the range that can be stored.
@@ -58,7 +58,7 @@ class OcclusionTracer {
                      const std::atomic<bool>& cancel, std::vector<float>& open) = 0;
 };
 
-// `moving`: objects to leave out, by index. `prepare` runs first on every thread. `tracer` may be null. False if `cancel`
+// `moving`: objects that cast nothing, by index. `prepare` runs first on every thread. `tracer` may be null. False if `cancel`
 // was set. *traced: the tracer has done the rays.
 bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& moving, unsigned threads,
                    const std::function<void()>& prepare, const std::atomic<bool>& cancel, BakedAo& out,

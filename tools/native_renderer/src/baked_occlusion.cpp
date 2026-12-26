@@ -78,6 +78,7 @@ double Offset(const Matrix& mvp, const Matrix& viewProjection, const LevelObject
   return worst;
 }
 constexpr double kSamePlace = 0.15;
+constexpr double kMoved = 1.0;  // planks of a bridge give way under Rayman and come back: they do not count as moving
 
 }  // namespace
 
@@ -315,9 +316,9 @@ bool BakedOcclusion::FindView(const Frame& fr, size_t end, std::array<double, 16
         which = element(e).object;
       }
     }
-    if (nearest <= kSamePlace) continue;
+    if (nearest <= kMoved) continue;
     const bool elsewhere = std::any_of(cameras.begin(), cameras.end(), [&](const Matrix* c) {
-      return std::any_of(k.elements->begin(), k.elements->end(), [&](uint32_t e) { return Offset(k.mvp, *c, object(e), element(e)) <= kSamePlace; });
+      return std::any_of(k.elements->begin(), k.elements->end(), [&](uint32_t e) { return Offset(k.mvp, *c, object(e), element(e)) <= kMoved; });
     });
     if (!elsewhere) MarkMoving(which);
   }

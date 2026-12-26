@@ -421,7 +421,7 @@ bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const
   return darkest < kOpen;
 }
 
-constexpr uint32_t kMagic = 0x4F413352, kVersion = 3;  // "R3AO"; the version changes with the method or the format
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 4;  // "R3AO"; the version changes with the method or the format
 struct Header {
   uint32_t magic = kMagic, version = kVersion;
   uint64_t source = 0;
@@ -446,9 +446,10 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
   out = {};
   out.moving = moving;
   out.moving.resize(level.objects.size());
-  std::vector<Triangle> surfaces;
+  // Objects that move cast nothing, but their own surfaces get a value, as they are in the level file. Otherwise they would
+  // show the values of what they cover there: beams under the planks of a bridge are almost black.
+  std::vector<Triangle> surfaces, movers;
   for (const auto& e : level.elements) {
-    if (out.moving[e.object]) continue;
     for (uint32_t i = e.firstTriangle; i < e.firstTriangle + e.triangles; ++i) {
       const auto& t = level.triangles[i];
       Triangle r;
@@ -460,55 +461,65 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
       if (!(l > 1e-8f)) continue;
       r.n = n * (1.0f / l);
       r.scenery = std::max({Length(r.e1), Length(r.e2), Length(r.e2 - r.e1)}) > kScenery;
-      if (level.occluder[i]) surfaces.push_back(r);
+      if (level.occluder[i]) (out.moving[e.object] ? movers : surfaces).push_back(r);
     }
   }
-  const Bvh bvh(surfaces);
   const std::vector<Vec> directions = Directions();
 
   // 1. Points on the surfaces, and how open each of them is.
-  std::vector<std::vector<Sample>> parts(threads);
-  std::atomic<size_t> next{0};
-  Parallel(threads, prepare, [&](unsigned id) {
-    Sampler sampler(bvh, cancel, parts[id]);
-    for (size_t i; (i = next.fetch_add(16)) < surfaces.size() && !cancel;)
-      for (size_t j = i; j < std::min(i + 16, surfaces.size()); ++j)
-        sampler.Surface(surfaces[j].a, surfaces[j].a + surfaces[j].e1, surfaces[j].a + surfaces[j].e2, surfaces[j].n,
-                        surfaces[j].scenery);
-  });
-  if (cancel) return false;
   std::vector<Sample> samples;
-  for (auto& p : parts) {
-    samples.insert(samples.end(), p.begin(), p.end());
-    p = {};
-  }
-  bool done = samples.empty();
-  if (tracer && !done) {
-    OcclusionScene scene;
-    bvh.Flatten(scene);
-    for (const Vec& d : directions) scene.directions.insert(scene.directions.end(), {d.x, d.y, d.z, 0.0f});
-    scene.rays = kRays;
-    scene.firstRays = kFirstRays;
-    scene.reach = kReach;
-    scene.lift = kLift;
-    std::vector<OcclusionPoint> points(samples.size());
-    for (size_t i = 0; i < samples.size(); ++i)
-      points[i] = {{samples[i].p.x, samples[i].p.y, samples[i].p.z}, {samples[i].n.x, samples[i].n.y, samples[i].n.z}};
-    std::vector<float> open;
-    done = tracer->Trace(scene, points, gentle, cancel, open) && open.size() == samples.size();
+  bool onCard = tracer != nullptr;
+  const auto measure = [&](const std::vector<Triangle>& from, const std::vector<Triangle>& around) {
+    const Bvh bvh(around);
+    std::vector<std::vector<Sample>> parts(threads);
+    std::atomic<size_t> next{0};
+    Parallel(threads, prepare, [&](unsigned id) {
+      Sampler sampler(bvh, cancel, parts[id]);
+      for (size_t i; (i = next.fetch_add(16)) < from.size() && !cancel;)
+        for (size_t j = i; j < std::min(i + 16, from.size()); ++j)
+          sampler.Surface(from[j].a, from[j].a + from[j].e1, from[j].a + from[j].e2, from[j].n, from[j].scenery);
+    });
     if (cancel) return false;
-    if (done) {
-      for (size_t i = 0; i < samples.size(); ++i) samples[i].open = open[i];
-      if (traced) *traced = true;
+    const size_t first = samples.size();
+    for (auto& p : parts) {
+      samples.insert(samples.end(), p.begin(), p.end());
+      p = {};
     }
-  }
-  if (!done) {
-    next = 0;
+    const size_t count = samples.size() - first;
+    if (!count) return true;
+    if (onCard) {
+      OcclusionScene scene;
+      bvh.Flatten(scene);
+      for (const Vec& d : directions) scene.directions.insert(scene.directions.end(), {d.x, d.y, d.z, 0.0f});
+      scene.rays = kRays;
+      scene.firstRays = kFirstRays;
+      scene.reach = kReach;
+      scene.lift = kLift;
+      std::vector<OcclusionPoint> points(count);
+      for (size_t i = 0; i < count; ++i) {
+        const Sample& s = samples[first + i];
+        points[i] = {{s.p.x, s.p.y, s.p.z}, {s.n.x, s.n.y, s.n.z}};
+      }
+      std::vector<float> open;
+      onCard = tracer->Trace(scene, points, gentle, cancel, open) && open.size() == count;
+      if (cancel) return false;
+      if (onCard) {
+        for (size_t i = 0; i < count; ++i) samples[first + i].open = open[i];
+        if (traced) *traced = true;
+        return true;
+      }
+    }
+    next = first;
     Parallel(threads, prepare, [&](unsigned) {
       for (size_t i; (i = next.fetch_add(256)) < samples.size() && !cancel;)
         for (size_t j = i; j < std::min(i + 256, samples.size()); ++j) samples[j].open = Openness(bvh, directions, samples[j].p, samples[j].n);
     });
-    if (cancel) return false;
+    return !cancel;
+  };
+  if (!measure(surfaces, surfaces)) return false;
+  if (!movers.empty()) {
+    surfaces.insert(surfaces.end(), movers.begin(), movers.end());
+    if (!measure(movers, surfaces)) return false;
   }
   std::erase_if(samples, [](const Sample& s) { return s.open < 0.0f; });
 
@@ -558,7 +569,7 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
 
   // 3. The bricks.
   std::vector<uint8_t> all(bricks.size() * kAoBrickBytes, 0), keep(bricks.size(), 0);
-  next = 0;
+  std::atomic<size_t> next{0};
   Parallel(threads, prepare, [&](unsigned) {
     for (size_t i; (i = next.fetch_add(1)) < bricks.size() && !cancel;) {
       const uint32_t key = bricks[i].key, *const first = touch.data() + bricks[i].first;
