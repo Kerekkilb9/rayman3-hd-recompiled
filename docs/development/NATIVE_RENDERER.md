@@ -322,8 +322,9 @@ character in another place, a variable of a script. So the title runs through al
   little time the step took (`BeforePresent`).
 - Only one picture in 33 ms goes to the renderer, without draws. For the others the title's own Present is left out, because
   it would wait for the display.
-- The sound is off. Voices are not started at all (hook on `sub_821443D8`): they would still be heard after the scene, and a
-  scene that waits for the end of a voice goes on.
+- The sound runs with it, because scenes wait for the end of a voice. For every step the mixer of the title makes the 1/60 s
+  of sound that belongs to it (hook on `sub_824C2A70`, `Sound`), and the title goes on when it is done. The output is muted,
+  and these samples never reach it. The voice of the last seconds is heard to its end after the scene.
 - B is hidden from the title during a scene, because it is held for something else.
 
 The word at `0x82876194` tells when a scene is on (1). Black bars that are closing (-1) belong to the game again.
@@ -331,9 +332,11 @@ The word at `0x82876194` tells when a scene is on (1). Black bars that are closi
 **Limits.** If a scene does not end within 30 s, the picture comes back and it goes on normally. The hint also appears in
 scenes that are only a little longer than a second. Works only with the native renderer.
 
-**Checked:** first scene of the game (Intro_10, 70 s), with a limit of 60 FPS and without a limit, on Linux without a graphics
-card. It ended at the same time of the title's clock as when it was watched, and the rest of it took 4 s and 9 s. Other scenes
-have not been compared yet.
+**Checked** on Linux without a graphics card, with a limit of 60 FPS and without a limit: the first scenes of the game
+(Intro_10 and Intro_15, 70 s each). The rest of a scene (about 64 s) took 4 to 7 s, and 15 s with a processor that was busy
+with other work. In Intro_15 all 17 voices came in the same order as when the scene was watched, at most 0.7 s away from
+their time. Without the sound the second voice never ended there: the scene hung, with its camera, when the player could
+already move. Other scenes have not been compared yet.
 
 ## Decisions
 

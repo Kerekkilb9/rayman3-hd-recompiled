@@ -181,6 +181,11 @@ These rules come from decisions made on the way:
 - **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
   The high frame rate mode of the port separates the two, so the renderer uses that now.
 
+- **After a skipped scene the camera stood still.** Murfy waits for the end of each sentence before he says the next one. We
+  ran the game through the scene 45 times faster, but the sound still played at its normal speed. So he got stuck at his
+  second sentence, while the rest of the scene went on without him. Now the sound is calculated just as fast, only nobody
+  hears it.
+
 ### Stutter
 
 - The graphics driver has to prepare every combination of shaders and settings before its first use. When this happened in

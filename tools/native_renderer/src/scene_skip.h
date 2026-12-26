@@ -5,7 +5,6 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 
 namespace r3plume::scene_skip {
 
@@ -14,8 +13,7 @@ namespace r3plume::scene_skip {
 uint16_t Buttons(uint32_t user, uint16_t buttons);
 
 // The title's thread, once per picture of the title and before it goes to the renderer. False: do not show this one.
-// stopSound ends the sound with this number.
-bool BeforePresent(const std::function<void(int32_t)>& stopSound);
+bool BeforePresent();
 
 // While this is true the picture is dark, so the draws of the title are not needed.
 bool Skipping();

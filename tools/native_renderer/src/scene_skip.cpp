@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstring>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 
@@ -23,7 +23,7 @@ constexpr uint32_t kScene = 0x82876194;  // 1 = scene, -1 = its black bars are c
 constexpr uint32_t kPause = 0x82875F2C;
 constexpr uint32_t kLevel = 0x82C06221;
 constexpr uint32_t kClockMs = 0x82C06220 + 0x6C, kStepMs = 0x82C06220 + 0x70;  // clock of the title and its last step
-constexpr uint32_t kVoicePrefix = 0x82009864;  // names of voice events begin with it (sub_8212F378 compares 7 characters)
+constexpr uint32_t kNoOutput = 0x41550007;  // XAudioSubmitRenderDriverFrame: client 7 of 8, which the title does not have
 constexpr uint16_t kButtonB = 0x2000;
 
 constexpr double kHintAfter = 1.0, kHintFor = 3.0, kFade = 0.25, kHold = 0.8, kLetGo = 0.3;
@@ -41,7 +41,55 @@ Pad g_pads[4];
 Look g_look;
 std::atomic<bool> g_hideB{false};
 std::atomic<bool> g_skipping{false};
-int32_t g_voice = -2;  // number of the last voice (title's thread)
+
+// Keeps the mixer of the title level with its steps.
+class Sound {
+ public:
+  void Begin() {
+    std::lock_guard<std::mutex> l(mu_);
+    wanted_ = 0;
+    mixed_ = 0;
+    longest_ = 0;
+    silent_ = false;
+  }
+  // The title's thread, after a step of 1/60 s: goes on when its sound is mixed. Never ahead of a mixer that is only slow,
+  // because then a scene can lose a voice that it waits for.
+  void Step() {
+    std::unique_lock<std::mutex> l(mu_);
+    wanted_ += 48000.0 / 256.0 / 60.0;
+    more_.notify_one();
+    if (silent_) return;
+    const auto t0 = Clock::now();
+    const bool level = level_.wait_for(l, std::chrono::seconds(2), [&] { return wanted_ < 1; });
+    longest_ = std::max(longest_, std::chrono::duration<double>(Clock::now() - t0).count());
+    if (!level && !mixed_) silent_ = true;  // no sound device
+  }
+  // The audio worker: false = back to the normal way.
+  bool Wanted() {
+    std::unique_lock<std::mutex> l(mu_);
+    more_.wait_for(l, std::chrono::milliseconds(500), [&] { return wanted_ >= 1 || !g_skipping; });
+    return wanted_ >= 1 && g_skipping;
+  }
+  void Done() {
+    std::lock_guard<std::mutex> l(mu_);
+    ++mixed_;
+    wanted_ -= 1;
+    if (wanted_ < 1) level_.notify_one();
+  }
+  void End() { more_.notify_one(); }
+  std::string Report() {
+    std::lock_guard<std::mutex> l(mu_);
+    return std::to_string(mixed_) + " blocks of sound, longest wait " + std::to_string(int(longest_ * 1000)) + " ms";
+  }
+
+ private:
+  std::mutex mu_;
+  std::condition_variable more_, level_;
+  double wanted_ = 0;  // blocks of 256 samples at 48 kHz
+  uint64_t mixed_ = 0;
+  double longest_ = 0;
+  bool silent_ = false;
+} g_sound;
 
 uint32_t Word(uint32_t addr) {
   const unsigned char* p = r3host::Translate(addr);
@@ -123,7 +171,7 @@ Look Current() {
   return g_look;
 }
 
-bool BeforePresent(const std::function<void(int32_t)>& stopSound) {
+bool BeforePresent() {
   static Rules rules;
   static uint16_t before = 0;
   static bool was = false;
@@ -160,15 +208,15 @@ bool BeforePresent(const std::function<void(int32_t)>& stopSound) {
     Native120FastForward(skip);
     if (skip) {
       Mute(true);
-      if (g_voice >= 0) stopSound(g_voice);
-      g_voice = -2;
+      g_sound.Begin();
       began = now;
       clockAt = Word(kClockMs);
       REXLOG_INFO("R3PLUME scene skip: begins in {}", level);
     } else {
+      g_sound.End();
       ended = now;
-      REXLOG_INFO("R3PLUME scene skip: {:.1f} s of the scene in {:.1f} s", double(Word(kClockMs) - clockAt) / 1000.0,
-                  std::chrono::duration<double>(now - began).count());
+      REXLOG_INFO("R3PLUME scene skip: {:.1f} s of the scene in {:.1f} s, {}", double(Word(kClockMs) - clockAt) / 1000.0,
+                  std::chrono::duration<double>(now - began).count(), g_sound.Report());
     }
   } else if (skip) {
     // Every step counts for 1/60 s, however little time it took: the title adds the time that really passed.
@@ -177,6 +225,7 @@ bool BeforePresent(const std::function<void(int32_t)>& stopSound) {
       SetWord(kClockMs, Word(kClockMs) + want - step);
       SetWord(kStepMs, want);
     }
+    g_sound.Step();
   } else if (now - ended > std::chrono::milliseconds(400)) {
     Mute(false);
   }
@@ -194,19 +243,26 @@ bool BeforePresent(const std::function<void(int32_t)>& stopSound) {
 
 }  // namespace r3plume::scene_skip
 
-// Plays a sound event (r6 = event, its name at +20) and returns a number for it, -2 = none. Voices are left out while the
-// title runs through a scene: they would still be heard after it, and a scene that waits for the end of one goes on.
-REX_EXTERN(__imp__sub_821443D8);
-REX_HOOK_RAW(sub_821443D8) {
+// The audio worker of the runtime calls this function of the title when the output wants 256 more samples (5.3 ms). It takes
+// them from the mixer of the title and hands them to the output, which asks again when it has played them.
+//
+// While the title runs through a scene the mixer has to keep up with it, because scenes wait for the end of a voice. So the
+// function is called as often as the steps of the title need, and what it gets is thrown away: the output does not know the
+// number kNoOutput.
+REX_EXTERN(__imp__sub_824C2A70);
+REX_HOOK_RAW(sub_824C2A70) {
   using namespace r3plume::scene_skip;
-  const uint32_t event = ctx.r6.u32;
-  const auto* name = event > 0x10000 && event < 0xFFFF0000 ? r3host::Translate(Word(event + 20)) : nullptr;
-  const auto* prefix = name ? r3host::Translate(kVoicePrefix) : nullptr;
-  const bool voice = prefix && std::strncmp(reinterpret_cast<const char*>(name), reinterpret_cast<const char*>(prefix), 7) == 0;
-  if (voice && Skipping()) {
-    ctx.r3.s64 = -2;
-    return;
+  const uint64_t argument = ctx.r3.u64;
+  __imp__sub_824C2A70(ctx, base);
+  if (!Skipping()) return;
+  const uint32_t output = Word(uint32_t(argument)) + 32;
+  const uint32_t number = Word(output);
+  if ((number & 0xFFFF0000) != 0x41550000) return;
+  SetWord(output, kNoOutput);
+  while (g_sound.Wanted()) {
+    ctx.r3.u64 = argument;
+    __imp__sub_824C2A70(ctx, base);
+    g_sound.Done();
   }
-  __imp__sub_821443D8(ctx, base);
-  if (voice) g_voice = ctx.r3.s32;
+  SetWord(output, number);
 }

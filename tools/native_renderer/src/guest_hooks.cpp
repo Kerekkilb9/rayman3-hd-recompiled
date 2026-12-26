@@ -1913,15 +1913,9 @@ REX_HOOK_RAW(sub_82325150) {
     __imp__##sub(ctx, base);       \
   }
 REX_EXTERN(__imp__sub_82323978);
-REX_EXTERN(sub_82144920);  // stops the sound with the number r3
 REX_HOOK_RAW(sub_82323978) {
   if (g_plumeOn) {
-    const auto stopSound = [&](int32_t sound) {
-      PPCContext c = ctx;
-      c.r3.s64 = sound;
-      sub_82144920(c, base);
-    };
-    if (!r3plume::scene_skip::BeforePresent(stopSound)) {
+    if (!r3plume::scene_skip::BeforePresent()) {
       LeaveOutFrame();
       return;
     }
