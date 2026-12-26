@@ -352,7 +352,11 @@ first. What still does not fit keeps its original texture, and so does a texture
 **Checked** on Linux with Mesa's software driver: a test mod with 391 textures of the menu and Intro_10 in 4x size and a
 grid drawn on them. All 90 DXT textures that appeared were recognized, down to 64x64. Also checked: a budget of 64 MB, a
 missing file, a file of another size and a damaged list. A picture of 2048x2048 took about 0.16 s on one core of the test
-machine (Xeon, 2.3 GHz). Not yet checked with Direct3D 12.
+machine (Xeon, 2.3 GHz). On Windows (Direct3D 12, RTX 5070, whole game, together with a translation mod) 90 pictures were loaded
+in the first level, about 0.09 s each, without a failure.
+
+**Fonts.** A larger picture of a font replaces the whole font, also the letters that a translation mod has drawn into it. An HD
+pack for a translated game needs a font picture with these letters, or none.
 
 **A difference.** The emulated renderer hashes only the bytes in use, without the padding at the end, while
 `r3hd_mods.py` hashes the whole block. Below a width or height of 128 the two differ, so it never replaces such textures
