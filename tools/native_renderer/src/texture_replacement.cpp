@@ -90,12 +90,12 @@ uint32_t FindPicture(const XenosTextureInfo& t, const std::function<const uint8_
   key.width = t.width;
   key.height = t.height;
   if (!list.shapes.count(r3hd_texrepl::ShapeOf(key.format, key.width, key.height))) return 0;
-  // The hash covers the whole block of level 0 as the files of the title store it: rows of 32 blocks and 256 bytes, and
-  // whole groups of 32 rows (layout() in r3hd_mods.py).
+  // The hash covers level 0 up to the last block of the last row, with rows of 32 blocks and 256 bytes (read_part() in
+  // r3hd_mods.py).
   const uint32_t blockBytes = t.format == 18 ? 8 : 16;
   const uint32_t pitch = Align(Align((t.width + 3) / 4, 32) * blockBytes, 256);
   if (t.pitch && t.pitch / 4 * blockBytes != pitch) return 0;
-  const size_t size = size_t(pitch) * Align((t.height + 3) / 4, 32);
+  const size_t size = size_t(pitch) * ((t.height + 3) / 4 - 1) + (t.width + 3) / 4 * blockBytes;
   const uint8_t* p = bytes(t.base, size);
   if (!p) return 0;
   key.hash = r3hd_texrepl::HashGuestBase(p, size);

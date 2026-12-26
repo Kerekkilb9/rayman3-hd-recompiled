@@ -429,6 +429,7 @@ as small, separate changes:
 - stretched characters above 60 FPS, and missing objects in 16:10: part of port 1.8.0,
 - waiting parts of the program that kept a processor core busy on Linux: pull request #23,
 - a start error with Python 3.15 on Linux: pull request #24,
+- small textures that no HD mod could replace, and a list of mods that took very long: a pull request is prepared,
 - jumping water above 60 FPS: first it has to be confirmed with the emulated renderer.
 
 The pictures show Rayman 3 HD, a game by Ubisoft. They are screenshots; no files of the game are part of this repository.

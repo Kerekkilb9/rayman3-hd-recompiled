@@ -338,8 +338,9 @@ in `R3HD_TEXTURE_REPLACE`. The code that reads this list and the PNG and DDS fil
 the same for both renderers.
 
 **Recognizing a texture.** The list names a texture by format, size and a hash (XXH64) of its bytes. The hash is calculated
-only when a texture is new or has changed, and only if its format and size are in the list. It covers the whole block of
-level 0 as the files store it, with the padding to rows of 32 blocks and groups of 32 rows.
+only when a texture is new or has changed, and only if its format and size are in the list. It covers
+level 0 up to the last block of the last row, as the Xenos texture cache does. The mod tool used to hash the padding behind it as
+well, so textures with a side below 128 were never replaced in the emulated renderer.
 
 **Loading.** Up to four threads read the pictures, make the mipmaps and compress PNG files to BC1 or BC3. A PNG gets its
 mipmaps the same way as the title's textures, so leaves and grates do not become thinner with distance. DDS files are used as
@@ -357,10 +358,6 @@ in the first level, about 0.09 s each, without a failure.
 
 **Fonts.** A larger picture of a font replaces the whole font, also the letters that a translation mod has drawn into it. An HD
 pack for a translated game needs a font picture with these letters, or none.
-
-**A difference.** The emulated renderer hashes only the bytes in use, without the padding at the end, while
-`r3hd_mods.py` hashes the whole block. Below a width or height of 128 the two differ, so it never replaces such textures
-(seen with 64x64, 64x128 and 64x512). The native renderer does.
 
 ## Skipping scenes
 
