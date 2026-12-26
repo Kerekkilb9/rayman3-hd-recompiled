@@ -526,6 +526,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
+| `R3HD_NATIVE_BENCH=30` | without V-Sync: shows only 30 frames per second, but draws as many as the graphics card can. For drivers that let the screen limit the frame rate |
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
@@ -542,8 +543,8 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - Larger textures of mods appear a moment after the level: until a picture is ready, the title's own texture is drawn.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
-- The program for Windows on ARM64 has not run on a real ARM64 PC yet. The same code, built for Linux on ARM64, runs in an
-  emulator (QEMU) from the title screen into the first level.
+- On Windows on ARM64 tested with one laptop (Snapdragon X1-26-100, Adreno X1-45) and only in the first level: 120 to 180 FPS
+  in 2560x1600. The driver ties the frame rate to the 60 Hz of the screen, also without V-Sync.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,

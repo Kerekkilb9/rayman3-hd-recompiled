@@ -246,6 +246,17 @@ uint32_t BufferCount() {
   return !g_vsync && g_twoFrames ? 3 : 2;
 }
 
+// R3HD_NATIVE_BENCH=30, to measure: only 30 frames per second go to the window, the others end in a texture. Some drivers let
+// the screen limit the frame rate even without V-Sync (Adreno: 60 Hz times the number of pictures), and then neither the
+// frame rate nor the time of the final pass says what the graphics card can do. 0 = off.
+int Bench() {
+  static const int shown = [] {
+    const char* v = std::getenv("R3HD_NATIVE_BENCH");
+    return v ? std::clamp(std::atoi(v), 0, 1000) : 0;
+  }();
+  return g_vsync || g_frameGen ? 0 : shown;
+}
+
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
 void SetOption(const char* setting, int v) {
   if (!r3port::SetSetting(setting, v)) SetHostOption(setting, v);
@@ -362,6 +373,9 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderSwapChain> swap;
   std::vector<std::unique_ptr<RenderCommandSemaphore>> release;
   std::vector<std::unique_ptr<RenderFramebuffer>> framebuffers;
+  std::unique_ptr<RenderTexture> benchTarget;  // Bench(): in place of a picture of the window
+  std::unique_ptr<RenderFramebuffer> benchFb;
+  std::chrono::steady_clock::time_point benchShown{};
   std::unique_ptr<RenderTexture> depth;
   // The depth buffers are typeless (R32), because shaders read them too: a D32 view to draw, an R32_FLOAT view to read.
   // A D32_FLOAT resource with an R32_FLOAT view is an error in D3D12 and lost the device.
@@ -1696,6 +1710,16 @@ struct Renderer final : FrameResources {
       desc.colorAttachmentsCount = 1;
       framebuffers.push_back(device->createFramebuffer(desc));
     }
+    benchFb.reset();
+    benchTarget.reset();
+    if (Bench()) {
+      benchTarget = device->createTexture(RenderTextureDesc::ColorTarget(swap->getWidth(), swap->getHeight(), kSwapFormat));
+      const RenderTexture* color = benchTarget.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      benchFb = device->createFramebuffer(desc);
+    }
   }
 
   // Decodes the textures of the list on the worker threads, creates them and records their upload at the start of the
@@ -2226,9 +2250,9 @@ struct Renderer final : FrameResources {
 
   // A picture (the scene or a kept frame) through the gamma curve into the window, with the overlays on top. Table and
   // scaling: lutBuf.
-  void PresentPass(RenderTexture* tex, uint32_t image, uint32_t w, uint32_t h, RenderDescriptorSet* set) {
+  void PresentPass(RenderTexture* tex, const RenderFramebuffer* fb, uint32_t w, uint32_t h, RenderDescriptorSet* set) {
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::COLOR_WRITE));
-    list->setFramebuffer(framebuffers[image].get());
+    list->setFramebuffer(fb);
     list->setViewports(RenderViewport(0.0f, 0.0f, float(w), float(h)));
     list->setScissors(RenderRect(0, 0, w, h));
     list->setPipeline(presentPipe.get());
@@ -2253,7 +2277,7 @@ struct Renderer final : FrameResources {
     list->begin();
     BeginStamps(kFinal);
     RenderTexture* tex = swap->getTexture(image);
-    PresentPass(tex, image, swap->getWidth(), swap->getHeight(), realSet.get());
+    PresentPass(tex, framebuffers[image].get(), swap->getWidth(), swap->getHeight(), realSet.get());
     list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
     EndStamps();
     list->end();
@@ -2354,8 +2378,15 @@ struct Renderer final : FrameResources {
       fill(cbuf, cbufSize, fr.consts.data(), fr.consts.size(), RenderBufferDesc::UploadBuffer(0, RenderBufferFlag::CONSTANT));
     }
 
+    bool hidden = false;
+    if (const int shown = Bench(); shown && benchTarget && !capture && !generate) {
+      const auto now = std::chrono::steady_clock::now();
+      std::lock_guard<std::mutex> l(g_mu);
+      hidden = g_shotPath.empty() && now - benchShown < std::chrono::microseconds(1000000 / shown);
+      if (!hidden) benchShown = now;
+    }
     uint32_t image = 0;
-    if (!swap->acquireTexture(acquire.get(), &image)) {
+    if (!hidden && !swap->acquireTexture(acquire.get(), &image)) {
       if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
       return false;
     }
@@ -2378,7 +2409,7 @@ struct Renderer final : FrameResources {
     ShowPictures(fr.pictures);
     g_cost.uploadMs = MsSince(tu);
     g_cost.uploads = int(fr.uploads.size());
-    RenderTexture* tex = swap->getTexture(image);
+    RenderTexture* tex = hidden ? benchTarget.get() : swap->getTexture(image);
     const uint32_t w = swap->getWidth(), h = swap->getHeight();
     // The title renders 16:9 (16:10 in a 16:10 window, except for movies); other shapes get black bars instead of a
     // stretched picture.
@@ -2767,12 +2798,12 @@ struct Renderer final : FrameResources {
       list->begin();
     }
     Mark(kFinal);
-    PresentPass(tex, image, w, h, sceneSet.get());
+    PresentPass(tex, hidden ? benchFb.get() : framebuffers[image].get(), w, h, sceneSet.get());
 
     std::filesystem::path shot;
     {
       std::lock_guard<std::mutex> l(g_mu);
-      shot.swap(g_shotPath);
+      if (!hidden) shot.swap(g_shotPath);
     }
     const uint32_t rowPixels = (w + 63) & ~63u;  // rows are aligned to 256 bytes (Direct3D 12)
     if (!shot.empty()) {
@@ -2781,7 +2812,8 @@ struct Renderer final : FrameResources {
       list->copyTextureRegion(RenderTextureCopyLocation::PlacedFootprint(readback.get(), kSwapFormat, w, h, 1, rowPixels),
                               RenderTextureCopyLocation::Subresource(tex));
     }
-    list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
+    if (hidden) list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
+    else list->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(tex, RenderTextureLayout::PRESENT));
     EndStamps();
     list->end();
 
@@ -2804,10 +2836,11 @@ struct Renderer final : FrameResources {
     RenderCommandSemaphore* signal = release[image].get();
     DrainDebug("recording");
     const auto t1 = std::chrono::steady_clock::now();
-    queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
+    if (hidden) queue->executeCommandLists(cmd, fence.get());
+    else queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
     busy = true;
     submitted = t1;
-    swap->present(image, &signal, 1);
+    if (!hidden) swap->present(image, &signal, 1);
     if (!g_twoFrames || vsyncNow || capture || generate || !shot.empty()) {
       WaitFor(*this);
       g_gpuBound = false;
@@ -3021,6 +3054,8 @@ void ThreadMain(void* window) {
       r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());
       if (r.Draw(frame, fgOn && fresh, generate) && fresh) frame.uploads.clear();  // textures are uploaded only once
       if (fresh) ReleaseGame(frame.seq);
+      // Minimized: nothing is drawn, so nothing holds the game back, and it ran at 1,800 frames per second for nobody.
+      if (r.swap->isEmpty()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
       if (fresh && !r.realPending) {
         if (r.busy) r.gameFrame = frame.started;
         else pacer.Latency(frame.started);
