@@ -39,6 +39,16 @@ VCVARS = [Path(base) / "Microsoft Visual Studio" / year / edition / "VC/Auxiliar
           for edition in ("BuildTools", "Community", "Professional", "Enterprise")]
 
 
+def toolset(vcvars: Path) -> str:
+    """The argument of vcvars64.bat for the newest MSVC version with x64 libraries. Without it Visual Studio takes its default
+    version, which can be one that was installed for ARM64 only (build_arm64.py)."""
+    found = [p.parents[2].name for p in vcvars.parents[2].glob("Tools/MSVC/*/lib/x64/msvcrt.lib")]
+    if not found:
+        fail(f"no x64 libraries of Visual C++ in {vcvars.parents[2]}")
+    newest = max(found, key=lambda name: [int(n) for n in name.split(".") if n.isdigit()])
+    return "-vcvars_ver=" + ".".join(newest.split(".")[:2])
+
+
 def replacement(name: str):
     """Runs one SDK patch whose inputs are not public. Each gives the same source changes; only prebuilt shaders differ.
 
@@ -211,6 +221,8 @@ def main():
         line = re.sub(r'^((?:if "%R3HD_NATIVE_RENDERER%"=="1" )?)python ', lambda m: m[1] + python, line)
         for name in REPLACED:
             line = line.replace(f"tools\\{name}", f"tools\\native_renderer\\build.py --replacement {name}")
+        if line.startswith('call "%R3HD_VCVARS%"'):
+            line = line.replace('"%R3HD_VCVARS%"', f'"%R3HD_VCVARS%" {toolset(Path(vcvars))}')
         lines.append(line)
     script = ROOT / "private/native_renderer_build.bat"
     script.parent.mkdir(exist_ok=True)
