@@ -243,6 +243,37 @@ static void DecodeRows(const XenosTextureInfo& t, const std::vector<uint8_t>& ra
   }
 }
 
+bool KeepsBlocks(const XenosTextureInfo& t, const std::vector<uint8_t>& raw) {
+  if ((t.format != kFmtDXT1 && t.format != kFmtDXT5) || t.swizzle != 0x688 || t.width % 4 || t.height % 4) return false;
+  if (t.format == kFmtDXT5) return true;
+  const Layout l = LayoutOf(t);
+  std::vector<uint8_t> row(size_t(t.width / 4) * l.blockBytes);
+  for (uint32_t y = 0; y < l.rows; ++y) {
+    std::memcpy(row.data(), raw.data() + size_t(y) * l.rowBytes, row.size());
+    Swap(row.data(), row.size(), t.endian);
+    for (size_t i = 0; i < row.size(); i += 8) {
+      uint16_t c0, c1;
+      uint32_t steps;
+      std::memcpy(&c0, &row[i], 2);
+      std::memcpy(&c1, &row[i + 2], 2);
+      std::memcpy(&steps, &row[i + 4], 4);
+      if (c0 <= c1 && (steps & (steps >> 1) & 0x55555555u)) return false;  // step 3 of three colors is transparent
+    }
+  }
+  return true;
+}
+
+void CopyBlocks(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, uint8_t* out, size_t pitch, uint32_t first,
+                uint32_t last) {
+  const Layout l = LayoutOf(t);
+  std::vector<uint8_t> row(size_t(t.width / 4) * l.blockBytes);  // `out` is slow to read, so not swapped in place
+  for (uint32_t y = first; y < last; ++y) {
+    std::memcpy(row.data(), raw.data() + size_t(y) * l.rowBytes, row.size());
+    Swap(row.data(), row.size(), t.endian);
+    std::memcpy(out + y * pitch, row.data(), row.size());
+  }
+}
+
 void DecodeTexture(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, std::vector<uint8_t>& rgba,
                    const RowLoop& loop) {
   rgba.resize(size_t(t.width) * t.height * 4);

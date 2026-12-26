@@ -13,6 +13,7 @@
 #include "shadow_area.h"
 #include "texture_replacement.h"
 #include "baked_occlusion.h"
+#include "block_compression.h"
 #include "frame_generation.h"
 #include "gpu_backend.h"
 #include "own_shaders.h"
@@ -393,6 +394,11 @@ struct Renderer final : FrameResources {
                                           {RenderDescriptorRangeType::TEXTURE, 2, 1}};
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> texSizes;
   std::unordered_map<uint64_t, uint32_t> texLevels;  // number of mip levels
+  std::unordered_map<uint64_t, RenderFormat> texFormats;  // of the uploaded ones
+  RenderFormat FormatOf(uint64_t key) const {
+    const auto it = texFormats.find(key);
+    return it == texFormats.end() ? RenderFormat::R8G8B8A8_UNORM : it->second;
+  }
   // Final pass: texture t0, and s4 as a fixed part of the layout, so that the sets need no place in the sampler heap.
   std::unique_ptr<RenderSampler> sceneLinear;
   const RenderSampler* sceneSampler = nullptr;
@@ -835,7 +841,9 @@ struct Renderer final : FrameResources {
     double texMb = 0;
     for (const auto& [key, sz] : texSizes) {
       const auto lv = texLevels.find(key);
-      texMb += double(sz.first) * sz.second * 4.0 * ((lv != texLevels.end() && lv->second > 1) ? 4.0 / 3.0 : 1.0);
+      const RenderFormat format = FormatOf(key);
+      const double texel = double(RenderFormatSize(format)) / (RenderFormatBlockWidth(format) * RenderFormatBlockWidth(format));
+      texMb += double(sz.first) * sz.second * texel * ((lv != texLevels.end() && lv->second > 1) ? 4.0 / 3.0 : 1.0);
     }
     texMb /= 1048576.0;
     const GpuBackend::Memory m = gpu->MemoryUse();
@@ -1698,16 +1706,32 @@ struct Renderer final : FrameResources {
     const auto start = std::chrono::steady_clock::now();
     struct Level {
       uint32_t w, h;
+      uint32_t rows, rowTexels, rowBytes;  // rows of texels or of blocks
       uint64_t offset;
     };
     std::vector<std::vector<Level>> levels(ups.size());
+    // Most textures of the title are DXT1 or DXT5. They stay compressed (BC1, BC3), which is 1/8 or 1/4 of RGBA8 in memory
+    // and for every read: level 0 as it is, the mipmaps are compressed here.
+    std::vector<RenderFormat> formats(ups.size(), RenderFormat::R8G8B8A8_UNORM);
+    static const bool keep = [] {
+      const char* v = std::getenv("R3HD_NATIVE_TEXTURES");
+      return !v || std::strcmp(v, "rgba") != 0;
+    }();
+    if (keep)
+      workers.For(ups.size(), [&](size_t i) {
+        const TextureUpload& u = ups[i];
+        if (!u.raw.empty() && u.mips && KeepsBlocks(u.guest, u.raw))
+          formats[i] = IsDXT5(u.guest) ? RenderFormat::BC3_UNORM : RenderFormat::BC1_UNORM;
+      });
     uint64_t total = 0;
     for (size_t i = 0; i < ups.size(); ++i) {
       uint32_t w = ups[i].width, h = ups[i].height;
+      const uint32_t block = RenderFormatBlockWidth(formats[i]), bytes = RenderFormatSize(formats[i]);
       for (;;) {
         total = (total + 511) & ~uint64_t(511);  // offsets are aligned to 512 bytes (Direct3D 12)
-        levels[i].push_back({w, h, total});
-        total += uint64_t((w + 63) & ~63u) * 4 * h;  // rows are aligned to 256 bytes
+        const uint32_t rowBytes = ((w + block - 1) / block * bytes + 255) & ~255u;  // and rows to 256
+        levels[i].push_back({w, h, (h + block - 1) / block, rowBytes / bytes * block, rowBytes, total});
+        total += uint64_t(rowBytes) * levels[i].back().rows;
         if (!ups[i].mips || (w == 1 && h == 1)) break;
         w = std::max(w / 2, 1u);
         h = std::max(h / 2, 1u);
@@ -1730,10 +1754,14 @@ struct Renderer final : FrameResources {
       for (size_t m = 0; m < levels[i].size(); ++m) {
         const Level& l = levels[i][m];
         const uint8_t* px = m ? mips[m - 1].data() : rgba.data();
-        const size_t rowBytes = size_t((l.w + 63) & ~63u) * 4;
-        loop(l.h, [&](uint32_t first, uint32_t last) {
+        loop(l.rows, [&](uint32_t first, uint32_t last) {
+          if (formats[i] != RenderFormat::R8G8B8A8_UNORM) {
+            if (m) CompressBlocks(px, l.w, l.h, IsDXT5(u.guest), dst + l.offset, l.rowBytes, first, last);
+            else CopyBlocks(u.guest, u.raw, dst + l.offset, l.rowBytes, first, last);
+            return;
+          }
           for (uint32_t y = first; y < last; ++y)
-            std::memcpy(dst + l.offset + y * rowBytes, px + size_t(y) * l.w * 4, size_t(l.w) * 4);
+            std::memcpy(dst + l.offset + size_t(y) * l.rowBytes, px + size_t(y) * l.w * 4, size_t(l.w) * 4);
         });
       }
     };
@@ -1777,7 +1805,8 @@ struct Renderer final : FrameResources {
       auto oldSize = texSizes.find(u.key);
       auto oldLevels = texLevels.find(u.key);
       if (old != textures.end() && oldSize != texSizes.end() && oldSize->second.first == u.width &&
-          oldSize->second.second == u.height && oldLevels != texLevels.end() && oldLevels->second == count) {
+          oldSize->second.second == u.height && oldLevels != texLevels.end() && oldLevels->second == count &&
+          FormatOf(u.key) == formats[i]) {
         tex = old->second.get();
       } else {
         if (old != textures.end()) {
@@ -1785,7 +1814,7 @@ struct Renderer final : FrameResources {
           frameTextures.push_back(std::move(old->second));
         }
         auto created =
-            device->createTexture(RenderTextureDesc::Texture2D(u.width, u.height, count, RenderFormat::R8G8B8A8_UNORM));
+            device->createTexture(RenderTextureDesc::Texture2D(u.width, u.height, count, formats[i]));
         tex = created.get();
         if (!gpu->Valid(tex)) {  // e.g. out of memory
           if (FILE* f = DebugLog()) {
@@ -1797,13 +1826,14 @@ struct Renderer final : FrameResources {
         textures[u.key] = std::move(created);
         texSizes[u.key] = {u.width, u.height};
         texLevels[u.key] = count;
+        texFormats[u.key] = formats[i];
       }
       list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(tex, RenderTextureLayout::COPY_DEST));
       for (uint32_t m = 0; m < count; ++m) {
         const Level& l = levels[i][m];
         list->copyTextureRegion(RenderTextureCopyLocation::Subresource(tex, m),
-                                RenderTextureCopyLocation::PlacedFootprint(staging.get(), RenderFormat::R8G8B8A8_UNORM,
-                                                                           l.w, l.h, 1, (l.w + 63) & ~63u, l.offset));
+                                RenderTextureCopyLocation::PlacedFootprint(staging.get(), formats[i], l.w, l.h, 1,
+                                                                           l.rowTexels, l.offset));
       }
       list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
     }

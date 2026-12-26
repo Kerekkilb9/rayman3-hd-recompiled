@@ -307,6 +307,22 @@ change to the meshes or to the title's shaders.
 The light in the levels is baked into vertex colors and textures, and dark corners are often painted in already. The
 occlusion comes on top of that.
 
+## Textures
+
+The title's textures are DXT1 or DXT5 with few exceptions. The renderer keeps them compressed on the graphics card (BC1, BC3):
+level 0 goes there as the title stores it, with the bytes in PC order. That is 1/8 or 1/4 of the memory of RGBA8, and as much
+less to read for every pixel, which counts most on integrated graphics.
+
+- The mipmaps are still made here from level 0 (`BuildMips`) and not taken from the title: this keeps the area of leaves and
+  grates in the distance. `src/block_compression.*` compresses them, with an error of 5.0 of 255 (root mean square over the
+  mipmaps of 393 textures of the menus and first levels; the encoder for PNG files of mods has 6.0). It takes 0.6 ms per texture on average on one
+  core of the test machine (Xeon, 2.3 GHz); decoding and making the mipmaps takes 0.9 ms.
+- RGBA8 stays for movies, other formats, sides that are not whole blocks, another order of the channels, and DXT1 with
+  transparent texels (none of these 393 textures has any).
+
+In Intro_10 87 textures took 113 MB before and take 40 MB now. The picture did not change visibly. The effect on the frame rate
+has not been measured yet.
+
 ## Texture mods
 
 Mods for Settings > Mods work without changes. Those that replace a texture in its original size change the bytes that the
@@ -458,6 +474,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
 | `src/level_geometry.*`, `src/occlusion_bake.*` | baked ambient occlusion: no Direct3D or runtime headers, so they can be tested alone |
 | `src/occlusion_tracer.*` | its rays on the graphics card |
+| `src/block_compression.*` | compresses mipmaps to BC1 and BC3 |
 | `src/texture_replacement.*` | larger textures of mods, see [Texture mods](#texture-mods) |
 | `src/scene_skip.*` | skipping scenes, see [Skipping scenes](#skipping-scenes) |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
@@ -479,6 +496,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
+| `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
 The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`,
