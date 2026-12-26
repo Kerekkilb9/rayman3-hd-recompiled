@@ -791,8 +791,12 @@ struct WriteWatch {
 
   static LONG CALLBACK Handler(EXCEPTION_POINTERS* ep) {
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+#if defined(_M_X64) || defined(__x86_64__)
     if (!(ep->ContextRecord->Dr6 & 1u)) return EXCEPTION_CONTINUE_SEARCH;
     ep->ContextRecord->Dr6 = 0;
+#else
+    return EXCEPTION_CONTINUE_SEARCH;
+#endif
     const int n = Hits().fetch_add(1);
     if (n < 96) {
       const uintptr_t rip = uintptr_t(ep->ExceptionRecord->ExceptionAddress);
@@ -818,6 +822,7 @@ struct WriteWatch {
       if (SuspendThread(self) == DWORD(-1)) return;
       CONTEXT c{};
       c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+#if defined(_M_X64) || defined(__x86_64__)
       if (GetThreadContext(self, &c)) {
         c.Dr0 = on ? host : 0;
         c.Dr6 = 0;
@@ -825,6 +830,7 @@ struct WriteWatch {
         c.Dr7 = on ? ((c.Dr7 & ~0xF0003ull) | 0x1ull | (0x1ull << 16) | (0x3ull << 18)) : (c.Dr7 & ~0xF0003ull);
         SetThreadContext(self, &c);
       }
+#endif  // the debug registers of other processors are different; Arm says so below
       ResumeThread(self);
     });
     t.join();

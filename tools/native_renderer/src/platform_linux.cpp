@@ -52,7 +52,11 @@ void WaitUntil(std::chrono::steady_clock::time_point due) {
       const timespec t{time_t(ns / 1000000000), long(ns % 1000000000)};
       nanosleep(&t, nullptr);
     } else {
+#ifdef __aarch64__
+      __asm__ volatile("yield");
+#else
       __builtin_ia32_pause();
+#endif
     }
   }
 }

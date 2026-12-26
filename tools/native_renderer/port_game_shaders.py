@@ -126,7 +126,7 @@ def port_vs(path):
          '// The body of vsmain is the title\'s: private data, never share this file.',
          '#include "shaders/r3_common.hlsli"', '']
     L += cbuffer('R3Draw', 'b0', consts, True)
-    # Position (mul(..., matMVP)) in double precision, see R3MulMVP in r3_common.hlsli.
+    # Exact position instead of mul(..., matMVP), see R3MulMVP in r3_common.hlsli.
     src = re.sub(r'\bmul\s*\(\s*([^,()]+(?:\([^()]*\))?)\s*,\s*matMVP\s*\)', r'R3MulMVP(\1, matMVP)', src)
     L += ['', '#include "shaders/r3_fetch.hlsli"', '', body(src), '',
           'R3V2P R3VSMain(uint r3vid : SV_VertexID) {', '    VS_Input i;']

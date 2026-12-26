@@ -31,25 +31,11 @@
 #define R3_SLOT_TANGENT0 14
 #define R3_SLOT_BINORMAL0 15
 
-// Clip space position in double precision. The board stage is far from the origin of the world (x about 2358, camera
-// -2299). In float32 the rounding of mul(pos, MVP) moved overlays by some 10 LSB (24-bit) against the geometry in the
-// same plane, the LEQUAL test dropped them and the planks flickered. The products float -> double are exact, the sum
-// has 53 bits, and the result is rounded once.
-#ifndef __spirv__
-float4 R3MulMVP(float4 p, float4x4 m) {
-    float4 r;
-    [unroll] for (int j = 0; j < 4; ++j) {
-        double s = (double)p.x * (double)m[0][j];
-        s += (double)p.y * (double)m[1][j];
-        s += (double)p.z * (double)m[2][j];
-        s += (double)p.w * (double)m[3][j];
-        r[j] = (float)s;
-    }
-    return r;
-}
-#else
-// The same with pairs of floats (value and rounding error, about 48 bits): many graphics cards with a Vulkan driver, e.g.
-// the integrated ones by Intel, have no doubles. TwoProd is Dekker's product, TwoSum is Knuth's sum.
+// Exact clip space position. The board stage is far from the origin of the world (x about 2358, camera -2299). In float32
+// the rounding of mul(pos, MVP) moved overlays by some 10 LSB (24-bit) against the geometry in the same plane, the LEQUAL
+// test dropped them and the planks flickered. So the sum is made with pairs of floats (value and rounding error, about
+// 48 bits). `double` would be shorter, but some graphics cards have none (Adreno, Intel), and others calculate with it at
+// 1/16 to 1/64 of the speed. TwoProd is Dekker's product, TwoSum is Knuth's sum.
 float2 R3TwoSum(float a, float b) {
     precise const float s = a + b;
     precise const float t = s - a;
@@ -84,7 +70,6 @@ float4 R3MulMVP(float4 p, float4x4 m) {
                   R3DotExact(p, float4(m[0][2], m[1][2], m[2][2], m[3][2])),
                   R3DotExact(p, float4(m[0][3], m[1][3], m[2][3], m[3][3])));
 }
-#endif
 
 // Texture of the title: hard pixels close up, anisotropic filter in the distance. The title asks for point sampling
 // (mag = min = POINT). Along an axis where a texel is larger than a screen pixel, the coordinate snaps to the texel

@@ -148,7 +148,7 @@ pipeline cache, and debugging. `gpu_d3d12.cpp` and `gpu_vulkan.cpp` implement it
 - **Root descriptors** (a buffer address per draw) are push descriptors, so the driver needs `VK_KHR_push_descriptor`. In
   the shaders their registers are in `space1`, which becomes their own descriptor set (`shaders/r3_gpu.hlsli`).
 - **Exact positions.** The title's passes over the same triangles only meet when the vertex positions are identical. The
-  Direct3D shaders multiply with `double`; SPIR-V uses pairs of `float`, because many Vulkan drivers have no doubles.
+  shaders calculate them with pairs of `float`, because many graphics cards have no doubles (Direct3D used `double` at first).
 - **Window.** The runtime creates it with SDL. `app_bridge.cpp` takes the X11 or Wayland handles from SDL, because the
   swap chain needs them.
 - Windows can run Vulkan too, for tests: `R3HD_NATIVE_API=vulkan`. It needs a shader pack, for example
@@ -401,7 +401,7 @@ already move. Other scenes have not been compared yet.
 | Static arena for vertex buffers | level geometry is uploaded once and then only compared by hash |
 | Plume as the graphics layer | one renderer for Direct3D 12 and Vulkan, open source; Eternal Sonata: Reprise already used it with ReXGlue |
 | SMAA instead of the title's MLAA | better successor by the same author, made for newer GPUs, open source |
-| Positions in double precision (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
+| Exact positions from pairs of floats (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
 | Textures decoded on worker threads | the game thread only copies the bytes; a level load decodes many at once |
 | Textures compared by a fingerprint | the title loads new textures over old ones at the same address |
 | XeGTAO for ambient occlusion | works from depth alone, open source, and its compute passes fit Plume; the older ASSAO by Intel is its predecessor |
@@ -440,6 +440,30 @@ same three programs.
 - `R3HD_CPU_BUILDS=none` before `build.py` builds only the normal one, which saves time during development.
 - A per-application graphics setting of Windows belongs to one path, so it has to be made for the program that is used.
 - The tools for the installer and the portable ZIP do not pack the two folders yet.
+
+### Windows on ARM64
+
+For PCs with a Snapdragon X or another ARM64 processor, built on an x64 PC after a complete `build.py`:
+
+```bat
+python tools\native_renderer\build_arm64.py
+```
+
+It needs the component "MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest)" of the Visual Studio Installer. The
+result is `private/work/rex/out/build/win-arm64-release/package`. `build_arm64.py quick` compiles only `r3hd.exe`. An
+ARM64 PC can run the x64 programs too, because Windows translates them, but that costs speed.
+
+What is different on ARM64 (`tools/native_renderer/arm64`):
+
+- **Memory barriers.** The title has barrier instructions wherever one thread hands data to another. rexglue leaves them
+  out, because x64 processors keep the order of memory writes by themselves. ARM64 processors do not, so
+  `guest_barriers.py` puts the 335 barriers back, in copies of the generated files.
+- **Crash handler.** The SDK reads the registers of x64 in its handler of access violations, which it needs for the
+  title's hardware registers. `exception_handler_win.patch` adds those of ARM64.
+- **Same results.** The compiler may not make fused multiply-adds of its own, as in the programs for newer processors.
+- **Shaders without `double`.** The graphics unit of the Snapdragon X has no double precision. The exact positions
+  (`R3MulMVP`) use pairs of `float` on all graphics cards.
+- Programs that run during the build (`plume_file_to_c`, `rexglue`) are taken from the x64 build.
 
 ### Linux
 
@@ -486,8 +510,9 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |
 | `build.py` | Windows build without the private inputs |
 | `build_linux.py` | Linux build and package |
+| `build_arm64.py`, `arm64/` | build for Windows on ARM64 |
 
-**Never share** `private/work/rex/generated/native_renderer`, `private/work/rex/generated/drawing`, `private/work/rex_abi`, `cache/native_renderer_ao`, `cache/native_renderer_shaders.bin`,
+**Never share** `private/work/rex/generated/native_renderer`, `private/work/rex/generated/drawing`, `private/work/rex/generated/arm64`, `private/work/rex_abi`, `cache/native_renderer_ao`, `cache/native_renderer_shaders.bin`,
 captures or an `r3hd.exe` with the native renderer: they contain data or shaders of the game.
 
 ## Debugging
@@ -517,6 +542,8 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - Larger textures of mods appear a moment after the level: until a picture is ready, the title's own texture is drawn.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
+- The program for Windows on ARM64 has not run on a real ARM64 PC yet. The same code, built for Linux on ARM64, starts in an
+  emulator (QEMU) and draws the title screen.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
