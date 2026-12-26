@@ -119,7 +119,12 @@ def runtime(vc: Path, package: Path):
     folders = sorted(vc.glob("Redist/MSVC/*/arm64/Microsoft.VC*.CRT"))
     if folders:
         for path in folders[-1].glob("*.dll"):
-            shutil.copy2(path, package)
+            data = path.read_bytes()
+            header = int.from_bytes(data[0x3C:0x40], "little")
+            if data[header + 4:header + 6] == b"\x64\xaa":  # the folder also has two for x64 programs (ARM64EC)
+                (package / path.name).write_bytes(data)
+            else:
+                (package / path.name).unlink(missing_ok=True)
         return f"with the C++ runtime {folders[-1].parents[1].name}"
     return "WITHOUT the C++ runtime: the ARM64 PC needs vc_redist.arm64.exe (aka.ms/vs/17/release/vc_redist.arm64.exe)"
 
