@@ -542,8 +542,8 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - Larger textures of mods appear a moment after the level: until a picture is ready, the title's own texture is drawn.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
-- The program for Windows on ARM64 has not run on a real ARM64 PC yet. The same code, built for Linux on ARM64, starts in an
-  emulator (QEMU) and draws the title screen.
+- The program for Windows on ARM64 has not run on a real ARM64 PC yet. The same code, built for Linux on ARM64, runs in an
+  emulator (QEMU) from the title screen into the first level.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
