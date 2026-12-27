@@ -62,10 +62,11 @@ include("${R3NR_TREE}/generated/drawing/drawing_code.cmake" OPTIONAL)
 if (R3HD_DRAWING_FILES)
   r3nr_replace_guest_files(drawing ${R3HD_DRAWING_FILES})
 endif ()
-# ARM64 needs the memory barriers of the title (arm64/guest_barriers.py, build_arm64.py).
+# ARM64 needs the memory barriers of the title and gets shorter instructions (arm64/guest_arm64.py, build_arm64.py).
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-  include("${R3NR_TREE}/generated/arm64/barriers.cmake")
-  r3nr_replace_guest_files(arm64 ${R3HD_BARRIER_FILES})
+  include("${R3NR_TREE}/generated/arm64/guest_arm64.cmake")
+  r3nr_replace_guest_files(arm64 ${R3HD_ARM64_FILES})
+  target_include_directories(r3hd_recomp PRIVATE "${R3NR}/arm64")
 endif ()
 
 add_subdirectory("${R3NR_EXTERNAL}/plume" plume EXCLUDE_FROM_ALL)

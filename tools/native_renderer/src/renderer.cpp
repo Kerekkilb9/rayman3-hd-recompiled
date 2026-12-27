@@ -3055,7 +3055,8 @@ void ThreadMain(void* window) {
       if (r.Draw(frame, fgOn && fresh, generate) && fresh) frame.uploads.clear();  // textures are uploaded only once
       if (fresh) ReleaseGame(frame.seq);
       // Minimized: nothing is drawn, so nothing holds the game back, and it ran at 1,800 frames per second for nobody.
-      if (r.swap->isEmpty()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      // Not with Bench(): that is the speed of the title alone, without any drawing.
+      if (r.swap->isEmpty() && !Bench()) std::this_thread::sleep_for(std::chrono::milliseconds(16));
       if (fresh && !r.realPending) {
         if (r.busy) r.gameFrame = frame.started;
         else pacer.Latency(frame.started);

@@ -457,7 +457,11 @@ What is different on ARM64 (`tools/native_renderer/arm64`):
 
 - **Memory barriers.** The title has barrier instructions wherever one thread hands data to another. rexglue leaves them
   out, because x64 processors keep the order of memory writes by themselves. ARM64 processors do not, so
-  `guest_barriers.py` puts the 335 barriers back, in copies of the generated files.
+  `guest_arm64.py` puts the 335 barriers back, in copies of the generated files.
+- **Shorter instructions.** rexglue writes vector code for x64, and the library SIMDe imitates it on ARM64. For byte
+  swaps, `vperm` and conversions to integers ARM64 has shorter ways (`guest_arm64.h`), which are used in 10,733 places.
+  The idea comes from the ARM64 recompiler of RPCS3, the code does not. The results are the same, bit for bit:
+  `guest_arm64.py test` compares them. Functions with many vectors get up to 15% shorter, the whole code hardly at all.
 - **Crash handler.** The SDK reads the registers of x64 in its handler of access violations, which it needs for the
   title's hardware registers. `exception_handler_win.patch` adds those of ARM64.
 - **Same results.** The compiler may not make fused multiply-adds of its own, as in the programs for newer processors.
@@ -526,7 +530,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
-| `R3HD_NATIVE_BENCH=30` | without V-Sync: shows only 30 frames per second, but draws as many as the graphics card can. For drivers that let the screen limit the frame rate |
+| `R3HD_NATIVE_BENCH=30` | without V-Sync: shows only 30 frames per second, but draws as many as the graphics card can. For drivers that let the screen limit the frame rate. Minimized, it shows how fast the title runs without any drawing |
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 

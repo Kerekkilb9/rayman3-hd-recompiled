@@ -5,7 +5,8 @@ It uses the generated project of a finished x64 build (tools/native_renderer/bui
 for ARM64 is in tools/native_renderer/arm64:
   * windows.cmake, host_tool.py       toolchain; programs that run during the build are taken from the x64 build
   * exception_handler_win.patch       the SDK's handler of access violations reads the registers of ARM64
-  * guest_barriers.py                 the memory barriers of the title, which rexglue leaves out for x64
+  * guest_arm64.py, guest_arm64.h     the memory barriers of the title, which rexglue leaves out for x64, and shorter
+                                      instructions where ARM64 has them
 
 Besides the tools of the x64 build it needs the libraries "MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest)"
 (Visual Studio Installer > Modify > Individual components).
@@ -31,8 +32,8 @@ SDK = ROOT / "external/rexglue-sdk"
 PROJECT = ROOT / "private/work/rex"
 OUT = PROJECT / "out/build/win-arm64-release"
 # 8.1 is what Windows 11 24H2 asks for: with atomic instructions instead of loops. No FMAs of the compiler's own, so that
-# the title calculates the same as on x64.
-FLAGS = "-march=armv8.1-a -ffp-contract=off"
+# the title calculates the same as on x64. The order of the instructions suits the Snapdragon X; they run on all others too.
+FLAGS = "-march=armv8.1-a -mtune=oryon-1 -ffp-contract=off"
 
 
 def fail(text: str):
@@ -153,7 +154,7 @@ def main():
     patch_sdk()
     # The generated project is the one of the x64 build; only what comes from the repository may be newer.
     for step in (["build.py", "--copy-host"], ["fetch.py"], ["prepare.py"], ["guest_code/drawing_code.py"],
-                 ["arm64/guest_barriers.py", str(PROJECT)]):
+                 ["arm64/guest_arm64.py", str(PROJECT)]):
         if subprocess.run([sys.executable, "-B", str(HERE / step[0]), *step[1:]], cwd=ROOT).returncode:
             fail(step[0])
     llvm = env.get("R3HD_LLVM_BIN") or r"C:\Program Files\LLVM\bin"
