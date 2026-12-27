@@ -883,6 +883,7 @@ bool FixOn(const char* name, const char* on) { return r3hd_live::Env(name).text(
 bool g_fixRed = false;     // no full-screen red correction
 bool g_fixLitUv = false;   // texture scroll of the charge trail
 bool g_fixLayers = false;  // own coordinates for the second layer (haze, clouds)
+bool g_hudEdges = false;   // setting hud_position: see HudElement
 void FixesOnPresent() {  // the title's thread, between two frames
   static uint32_t seen = 0;
   const uint32_t generation = r3hd_live::Generation();
@@ -891,6 +892,7 @@ void FixesOnPresent() {  // the title's thread, between two frames
   g_fixRed = FixOn("R3HD_RED_CORRECTION", "bypass");
   g_fixLitUv = FixOn("R3HD_LIT_UV_SCROLL", "applied");
   g_fixLayers = FixOn("R3HD_LAYER_COORDS", "separate");
+  g_hudEdges = FixOn("R3HD_HUD_POSITION", "edges");
 }
 constexpr int kFixLitUv = 4, kFixLayers = 8;  // bits in r3Misc.y (FIXES in port_game_shaders.py)
 
@@ -913,6 +915,33 @@ void AspectOnPresent() {
 bool IsUi2d(int vs, int ps) {
   return r3plume::SameName(r3plume::ShaderName(false, vs), "2T_2D.vsh") && r3plume::SameName(r3plume::ShaderName(true, ps), "C_NOOV.psh");
 }
+
+// Setting hud_position (off by default): elements of the HUD go to the edges of a picture that is higher than 16:9. The
+// scale around the center has moved them inwards by (1 - g_aspectY) of the half height; this way they go back. Only the
+// three functions of the title that draw the score with the Combo Meter and the two health bars, so menus, subtitles and
+// the lock-on indicator stay in their place.
+class HudElement {
+ public:
+  static constexpr int kTop = 1, kBottom = -1, kByPlace = 2;  // kByPlace: the half in which its first vertex is
+  explicit HudElement(int edge) : before_(s_edge) { s_edge = edge; }
+  ~HudElement() { s_edge = before_; }
+  HudElement(const HudElement&) = delete;
+  HudElement& operator=(const HudElement&) = delete;
+  // y: address of the y coordinate (0 = top, 1 = bottom) of the first vertex of the draw.
+  static float Shift(unsigned y) {
+    if (!g_hudEdges || !s_edge) return 0.0f;
+    if (s_edge == kByPlace) {
+      const unsigned char* p = Ptr(y, 4);
+      if (!p) return 0.0f;
+      s_edge = AsFloat(Be32(p)) < 0.5f ? kTop : kBottom;
+    }
+    return float(s_edge) * (1.0f - g_aspectY);
+  }
+
+ private:
+  static inline int s_edge = 0;  // 0 = no element of the HUD
+  const int before_;
+};
 
 const char* LevelName() {  // level name (0x82C06221)
   const auto* p = reinterpret_cast<const char*>(Ptr(0x82C06221, 32));
@@ -1412,7 +1441,10 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
   batch.depthCtl = Be32(d + 10548);
   hd.misc[1] = 2.0f;  // substitute pixel shader: color x 2
   if (kind == 0 && r3plume::ShaderPorted(true, psId.index)) hd.misc[1] += float(ShaderFixes(vsId.index, psId.index));
-  hd.misc[2] = g_aspectY != 1.0f && IsUi2d(vsId.index, psId.index) ? g_aspectY : 0.0f;
+  if (g_aspectY != 1.0f && IsUi2d(vsId.index, psId.index)) {
+    hd.misc[2] = g_aspectY;
+    hd.misc[1] = HudElement::Shift(pd.streams[0].addr + base * pd.streams[0].stride + 4);
+  }
   // Slots for which the title asks for point sampling when magnifying (R3Tex in the shaders). Soft particles have their
   // own point sampler in slot 1, so it does not matter there.
   uint32_t pointMask = 0;
@@ -1957,6 +1989,17 @@ REX_HOOK_RAW(sub_82325150) {
   if (g_plumeOn) OnClear(ctx);
   __imp__sub_82325150(ctx, base);
 }
+
+// Elements of the HUD, see HudElement.
+#define R3_HUD_ELEMENT(sub, edge)    \
+  REX_EXTERN(__imp__##sub);          \
+  REX_HOOK_RAW(sub) {                \
+    const HudElement element(edge);  \
+    __imp__##sub(ctx, base);         \
+  }
+R3_HUD_ELEMENT(sub_821A0128, HudElement::kTop)      // score and Combo Meter
+R3_HUD_ELEMENT(sub_821E4F10, HudElement::kBottom)   // Rayman's health
+R3_HUD_ELEMENT(sub_821E5C20, HudElement::kByPlace)  // health of a boss
 
 // The other hooks read their arguments and then call the original function.
 #define R3_HOOK_ENTRY(sub, hook)   \

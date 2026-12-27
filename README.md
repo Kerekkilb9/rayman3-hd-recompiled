@@ -28,6 +28,7 @@ Rayman 3 was one of my favorite games growing up, and I wanted my wife to experi
 - **In-game PC Settings:** Open PC Settings from Help & Options or press F4 to configure most settings without restarting the game.
 - **Seamless music and sound loops:** Corrected audio decoding and loop timing, with seamless loops enabled by default in both Vanilla and HD+.
 - **Skip Cutscenes:** Hold B (Backspace on the keyboard) to run through a scene of the game engine, when the option is enabled. Needs the Native renderer.
+- **HUD Position:** Moves the score and the health bars to the edges of a 16:10 display, when the option is enabled. Needs the Native renderer.
 - **HUD Toggle:** Press F5 to hide or show supported HUD elements when the option is enabled.
 - **Controller support:** Customizable controller button mapping on Windows, independent stick deadzones, camera sensitivity, and Xbox or PlayStation button prompts.
 - **DualSense enhancements:** Dynamic lightbar colors, adjustable adaptive trigger resistance, and optional controller-speaker effects.
@@ -189,7 +190,7 @@ Open **PC Settings** from **Help & Options** in the main menu or pause menu, or 
 
 | When a change applies | Settings |
 |---|---|
-| Immediately | Display mode, window size, V-Sync, frame rate limit, Frame Generation, most HD+ corrections, subtitles, HUD Toggle, Skip Cutscenes, anti-aliasing, ambient occlusion and resolution scale (native renderer), compatible button-prompt changes, keyboard and controller bindings, mouse and DualSense options, Discord Rich Presence (Windows) |
+| Immediately | Display mode, window size, V-Sync, frame rate limit, Frame Generation, most HD+ corrections, subtitles, HUD Toggle, HUD Position, Skip Cutscenes, anti-aliasing, ambient occlusion and resolution scale (native renderer), compatible button-prompt changes, keyboard and controller bindings, mouse and DualSense options, Discord Rich Presence (Windows) |
 | At the next level load | Correct Grand Minimus's Crown, Seamless Music and Sound Loops |
 | The next time the game starts | Renderer, rendering resolution (immediately with the native renderer), game language, Settings interface language, diagnostics, and mods |
 

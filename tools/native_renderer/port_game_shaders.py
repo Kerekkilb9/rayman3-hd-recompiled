@@ -219,8 +219,9 @@ FIXES = {
                          ('dot(depthColor.arg, float3( 65536.0/16777215.0, 256.0/16777215.0, 1.0/16777215.0) * 255.f)',
                           'depthColor.r'),
                          ('    i.uv = r.t0.xyz;', '    r3Pixel = r.pos.xy;\n    i.uv = r.t0.xyz;')],
-    # 16:10: HUD, menus and subtitles keep their proportions. r3Misc.z = 0 (16:9) or the y scale around the center.
-    'r3vs_2t_2d': [('    r.pos = o.pos;', '    r.pos = o.pos;\n    if (r3Misc.z > 0.0) r.pos.y *= r3Misc.z;')],
+    # 16:10: HUD, menus and subtitles keep their proportions. r3Misc.z = 0 (16:9) or the y scale around the center,
+    # r3Misc.y = the way of a HUD element to the edge of the picture (setting hud_position).
+    'r3vs_2t_2d': [('    r.pos = o.pos;', '    r.pos = o.pos;\n    if (r3Misc.z > 0.0) r.pos.y = r.pos.y * r3Misc.z + r3Misc.y;')],
 }
 
 def apply_fixes(sym, text):

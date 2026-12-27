@@ -68,6 +68,7 @@ inline constexpr Row kRows[] = {
     {"gameplay_subtitles", "R3HD_GAMEPLAY_SUBTITLES", When::kNow},
     {"subtitle_background", "R3HD_SUBTITLE_BACKGROUND", When::kNow},
     {"cutscene_skip", "R3HD_CUTSCENE_SKIP", When::kNow},
+    {"hud_position", "R3HD_HUD_POSITION", When::kNow},
     {"hud_toggle", "R3HD_HUD_TOGGLE", When::kNow},
     {"controller_prompts", "R3HD_BUTTON_PROMPTS", When::kNow},
     {"controller_camera_sensitivity", "R3HD_PAD_CAMERA", When::kNow},

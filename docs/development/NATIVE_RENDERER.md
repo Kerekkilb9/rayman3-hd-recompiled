@@ -363,6 +363,20 @@ in the first level, about 0.09 s each, without a failure.
 **Fonts.** A larger picture of a font replaces the whole font, also the letters that a translation mod has drawn into it. An HD
 pack for a translated game needs a font picture with these letters, or none.
 
+## HUD on displays that are not 16:9
+
+An addition, off in all presets: **PC Settings > Graphics > HUD Position** (`hud_position`, `R3HD_HUD_POSITION`): *16:9 Area*
+or *Screen Edges*. The port supports 16:9 and 16:10, so today it matters for 16:10.
+
+With 16:10 the 2D elements are scaled around the center by 0.9 in height (`r3Misc.z`), which keeps their proportions. Together
+they fill a centered 16:9 area, so the score and the health bars are 5 % of the height away from their usual distance to the
+edge. With *Screen Edges* they get this part back (`r3Misc.y`), at the top or at the bottom.
+
+Which draws belong to the HUD is known from the functions of the title that make them (`HudElement` in `guest_hooks.cpp`):
+0x821A0128 for the score and the Combo Meter, 0x821E4F10 for the health of Rayman, and 0x821E5C20 for that of a boss. The HUD
+Toggle of the port uses the same functions. The bar of a boss goes to the half in which its first vertex
+is. Menus, subtitles, the lock-on indicator and points that appear in the scene keep their place. The setting applies at once.
+
 ## Skipping scenes
 
 An addition, off in all presets: **PC Settings > Graphics > Skip Cutscenes** (`cutscene_skip`, `R3HD_CUTSCENE_SKIP`). It is for

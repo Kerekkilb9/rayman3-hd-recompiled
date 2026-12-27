@@ -418,6 +418,21 @@
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "tools/native_renderer/src/scene_skip.h: the title cannot skip the scenes that it plays with its own engine. It is not told that the scene is over, because every scene leaves its own state behind; it simulates the scene without waiting for the clock instead"
     },
+    "hud_position": {
+      "label": "HUD Position",
+      "help": "For displays that are not 16:9, such as 16:10. 16:9 Area keeps the score and the health bars where a 16:9 picture would end. Screen Edges moves them to the top and bottom of the display. Menus and subtitles stay where they are. Nothing changes on a 16:9 display. Works only with the Native renderer.",
+      "group": "corrections",
+      "category": "enhancement",
+      "scope": "preference",
+      "values": ["area", "edges"],
+      "value_labels": {"area": "16:9 Area", "edges": "Screen Edges"},
+      "vanilla": "area",
+      "hdplus": "area",
+      "requires": {"renderer": "native"},
+      "launcher": "HudPosition",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer/src/guest_hooks.cpp (HudElement): with 16:10 the 2D elements keep their proportions inside of a centered 16:9 area, so the HUD is 5 % of the height away from its place"
+    },
     "hud_toggle": {
       "label": "HUD Toggle (F5)",
       "help": "Press F5 to hide or show the score, Combo Meter, and player and boss health bars.",

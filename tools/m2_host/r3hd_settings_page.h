@@ -81,6 +81,7 @@ inline constexpr Placed kPlaces[] = {
     {"occlusion_characters", Category::kGraphics},
     {"frame_gen", Category::kGraphics},
     {"cutscene_skip", Category::kGraphics},
+    {"hud_position", Category::kGraphics},
     {"hud_toggle", Category::kGraphics},
     {"game_language", Category::kAudio},
     {"ui_language", Category::kAudio},
