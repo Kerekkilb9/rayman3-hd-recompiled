@@ -178,6 +178,7 @@ These rules come from decisions made on the way:
 | Boards in the levels where Rayman slides had black pieces | Two causes. Positions were not exact enough far away from the center of the level. And the textures of the boards are tiny, 16x16 pixels: the console stores such small textures in a special way, and we read from the wrong place |
 | Makuku's head was stretched above 60 FPS | A mistake of the port, not of the renderer: when it calculated a pose between two others, a part of the position was lost. Corrected in the port too |
 | The ring around the target and the $ sign above enemies flickered above 60 FPS | Also a mistake of the port. The game thinks 60 times per second, and in the frames between it should only draw. But over a reflecting floor it draws these signs twice, first for the reflection, and there it also removed the old ones. A sign lives for one step only, so it was gone until the next step: in a test it was visible in 14 of 60 pictures, now in all 60 |
+| Rayman jumped up for a moment when he stopped playing around while waiting | A mistake of the port, only above 60 FPS. For the frames in between it takes the middle of two poses of the skeleton. But when such an animation begins or ends, the game rebuilds the skeleton: 21 of 26 bones hang on another bone than before. The middle of two different skeletons is no pose at all, and for a sixtieth of a second Rayman stood almost his own height too high. At such a change the port now shows the new pose at once |
 | Objects at the top and bottom disappeared in 16:10 | Also a mistake of the port: the game leaves out objects that are not visible, and that code did not know that the picture had become higher. Corrected in the port too |
 
 ![Before and after: boards of a slide level, Makuku above 60 FPS, ambient occlusion on Rayman](native_renderer/problems.jpg)
@@ -454,6 +455,7 @@ as small, separate changes:
 - waiting parts of the program that kept a processor core busy on Linux: pull request #23,
 - a start error with Python 3.15 on Linux: pull request #24,
 - small textures that no HD mod could replace, and a list of mods that took very long: pull request #27,
+- wrong poses for a moment above 60 FPS when an animation changes the skeleton: ready to be sent,
 - jumping water above 60 FPS: first it has to be confirmed with the emulated renderer.
 
 The pictures show Rayman 3 HD, a game by Ubisoft. They are screenshots; no files of the game are part of this repository.
