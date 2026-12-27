@@ -53,6 +53,7 @@ class AmbientOcclusion {
     SceneCamera camera;
     float x = 0, y = 0, w = 0, h = 0;  // picture in the scene target (pixels)
     float fog[3] = {};  // fogParam of the title: on, start, end
+    float glass[3] = {};  // Batch::glass
   };
 
   void Setup(plume::RenderDevice* dev, const Shaders& shaders, plume::RenderFormat colorFormat,
@@ -185,6 +186,11 @@ class AmbientOcclusion {
     c.mipOffset = 3.3f;
     for (int i = 0; i < 3; ++i) c.fog[i] = v.fog[i];
     c.apply[0] = kExponent * strength;
+    // Batch::glass for the number of a pixel (its center is half a pixel further) instead of clip space.
+    const double gx = v.glass[0], gy = v.glass[1];
+    c.apply[1] = float(gx * 2.0 / v.w);
+    c.apply[2] = float(-gy * 2.0 / v.h);
+    c.apply[3] = float(v.glass[2] + gx * (2.0 * (0.5 - v.x) / v.w - 1.0) + gy * (1.0 - 2.0 * (0.5 - v.y) / v.h));
     return c;
   }
 

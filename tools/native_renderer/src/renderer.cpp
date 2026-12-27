@@ -2147,8 +2147,10 @@ struct Renderer final : FrameResources {
   // constants of the title (b1) from the draw; the result is multiplied with the scene color.
   // Ambient occlusion belongs between the opaque world with its characters and everything blended on top (glow, particles,
   // fog layers, HUD). Returns the index of the first draw behind the last opaque one, 0 = no 3D scene in this frame. The
-  // camera is the one that most of these draws share (majority vote), `lens` one of them, for viewport and fog.
-  static size_t FindOcclusionPlace(const Frame& fr, SceneCamera& camera, const Batch*& lens, float (&fog)[3]) {
+  // camera is the one that most of these draws share (majority vote), `lens` one of them, for viewport and fog. `glass` is the
+  // reflecting floor, if there is one (Batch::glass).
+  static size_t FindOcclusionPlace(const Frame& fr, SceneCamera& camera, const Batch*& lens, float (&fog)[3],
+                                   float (&glass)[3]) {
     size_t place = 0;
     int votes = 0;
     lens = nullptr;
@@ -2178,6 +2180,9 @@ struct Renderer final : FrameResources {
     scan([&](size_t, const Batch&, const SceneCamera& c, bool ok, const float* f) {
       if (ok && fog[0] <= 0.0f && f[0] > 0.0f && camera.Matches(c)) std::memcpy(fog, f, sizeof(fog));
     });
+    for (size_t i = 0; i < place; ++i)
+      if (const Batch& b = fr.batches[i]; b.kind == 0 && !b.offscreen && b.glass[2] != 0.0f)
+        std::memcpy(glass, b.glass, sizeof(glass));
     return place;
   }
 
@@ -2528,7 +2533,7 @@ struct Renderer final : FrameResources {
       const int aoMode = g_ao;
       baked.NextFrame();
       std::array<double, 16> aoWorldView{};
-      size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog) : 0;
+      size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog, aoView.glass) : 0;
       if (aoMode == kAoBaked) {
         baked.Update(fr, list.get());
         if (!baked.FindView(fr, aoAt, aoWorldView)) aoAt = 0;

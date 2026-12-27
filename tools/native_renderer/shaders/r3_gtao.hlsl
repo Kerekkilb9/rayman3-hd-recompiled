@@ -18,7 +18,7 @@
 struct R3GtaoConsts {  // AmbientOcclusion::Consts
     GTAOConstants gtao;
     float4 fog;  // fogParam of the title: x > 0 = on, y = start, z = end (view depth)
-    float4 apply;  // x = exponent of the factor
+    float4 apply;  // x = exponent of the factor; yzw: depth of a reflecting floor = y * pixel x + z * pixel y + w, 0 = none
 };
 R3_PUSH_CONSTANTS(R3GtaoConsts, r3c);
 #define r3Gtao r3c.gtao
@@ -46,9 +46,46 @@ float2 R3Noise(uint2 p) {
     return frac(0.5 + index * float2(0.75487766624669276005, 0.5698402909980532659114));
 }
 
+// View depth of four pixels (p = the first one, in the order of GatherRed). A reflecting floor counts as empty: the title draws
+// it as a transparent plane that writes depth. Taken for a solid one, it darkened the edges that touch it, also where they glow.
+float4 R3ViewDepth(uint2 p, float4 depth) {
+    const float4 x = p.x + float4(0, 1, 1, 0), y = p.y + float4(1, 1, 0, 0);
+    const float4 glass = r3Apply.y * x + r3Apply.z * y + r3Apply.w;
+    // The rasterizer moves corners by up to 1/256 of a pixel.
+    const float same = 2e-6 + 0.02 * (abs(r3Apply.y) + abs(r3Apply.z));
+    depth = lerp(depth, 1.0, float4(abs(depth - glass) < same));
+    return float4(XeGTAO_ClampDepth(XeGTAO_ScreenSpaceToViewSpaceDepth(depth.x, r3Gtao)),
+                  XeGTAO_ClampDepth(XeGTAO_ScreenSpaceToViewSpaceDepth(depth.y, r3Gtao)),
+                  XeGTAO_ClampDepth(XeGTAO_ScreenSpaceToViewSpaceDepth(depth.z, r3Gtao)),
+                  XeGTAO_ClampDepth(XeGTAO_ScreenSpaceToViewSpaceDepth(depth.w, r3Gtao)));
+}
+
+// One value of the next smaller level from four of the last one, which lie `step` apart.
+float R3NextDepth(uint2 g, uint step) {
+    const float d = XeGTAO_DepthMIPFilter(g_scratchDepths[g.x][g.y], g_scratchDepths[g.x + step][g.y],
+                                          g_scratchDepths[g.x][g.y + step], g_scratchDepths[g.x + step][g.y + step], r3Gtao);
+    g_scratchDepths[g.x][g.y] = d;
+    return d;
+}
+
+// XeGTAO_PrefilterDepths16x16 with R3ViewDepth.
 [numthreads(8, 8, 1)]
 void DepthCS(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupThreadID) {
-    XeGTAO_PrefilterDepths16x16(id, group, r3Gtao, r3DepthT0, r3Point, r3Depth0, r3Depth1, r3Depth2, r3Depth3, r3Depth4);
+    const uint2 p = id * 2;
+    const float4 d = R3ViewDepth(p, r3DepthT0.GatherRed(r3Point, float2(p) * r3Gtao.ViewportPixelSize, int2(1, 1)));
+    r3Depth0[p] = d.w;
+    r3Depth0[p + uint2(1, 0)] = d.z;
+    r3Depth0[p + uint2(0, 1)] = d.x;
+    r3Depth0[p + uint2(1, 1)] = d.y;
+    const float next = XeGTAO_DepthMIPFilter(d.w, d.z, d.x, d.y, r3Gtao);
+    r3Depth1[id] = next;
+    g_scratchDepths[group.x][group.y] = next;
+    GroupMemoryBarrierWithGroupSync();
+    if (all(group % 2 == 0)) r3Depth2[id / 2] = R3NextDepth(group, 1);
+    GroupMemoryBarrierWithGroupSync();
+    if (all(group % 4 == 0)) r3Depth3[id / 4] = R3NextDepth(group, 2);
+    GroupMemoryBarrierWithGroupSync();
+    if (all(group % 8 == 0)) r3Depth4[id / 8] = R3NextDepth(group, 4);
 }
 
 void R3Main(uint2 p, float slices, float steps) {

@@ -258,6 +258,9 @@ It uses XeGTAO by Intel (`third_party/xegtao`).
 - **Normals** are made from the depth, because the title does not write any.
 - **Place.** It is multiplied onto the scene after the last opaque draw. Glow, particles, soft fog layers and the HUD come
   later and stay as they are. Distance fog is part of the opaque draws, so the occlusion fades out with it.
+- **Reflecting floors** do not count (`Batch::glass`, `R3ViewDepth`), as in the baked method. The title draws them as a
+  transparent rectangle that writes depth. Taken for solid ground, it darkened every edge that touches it, also a glowing one.
+  The depth of a flat surface is linear on the screen, so three numbers are enough to find its pixels. They count as empty.
 - **No history.** XeGTAO is made for a renderer with temporal anti-aliasing (TAA), which averages its noise over several frames.
   This renderer has none on purpose ([why](NATIVE_RENDERER_STORY.md#ambient-occlusion)).
   Here the noise is the same in every frame, and its own denoiser left visible grain that crawled over the walls when the

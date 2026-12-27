@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <map>
 #include <tuple>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -1512,6 +1513,39 @@ void ToList(unsigned prim, const uint32_t* in, size_t n, std::vector<uint32_t>& 
   }
 }
 
+// Batch::glass of a rectangle that is blended but writes depth: a reflecting floor. `consts` begins with matMVP.
+void FindGlass(const PendingDraw& pd, const std::vector<unsigned short>& indices, const unsigned char* consts, float (&glass)[3]) {
+  const PendingStream& st = pd.streams[0];
+  if (!(pd.mask & 1u) || st.stride < 12) return;
+  float m[16];
+  std::memcpy(m, consts, sizeof(m));
+  double clip[6][4];
+  for (int i = 0; i < 6; ++i) {
+    const unsigned addr = st.addr + (pd.base + indices[i]) * st.stride;
+    const unsigned char* v = pd.Frozen(addr, 12);
+    if (!v && !(v = Ptr(addr, 12))) return;
+    double p[4] = {0, 0, 0, 1};
+    for (int c = 0; c < 3; ++c) p[c] = std::bit_cast<float>(Be32(v + 4 * c));
+    for (int r = 0; r < 4; ++r) clip[i][r] = m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3];
+  }
+  // The plane n through the first triangle, n * (x, y, z, w) = 0. All of it is made in clip space, so corners behind the
+  // camera are no problem.
+  const auto minor = [&](int a, int b, int c) {
+    const auto &p = clip[0], &q = clip[1], &r = clip[2];
+    return p[a] * (q[b] * r[c] - q[c] * r[b]) - p[b] * (q[a] * r[c] - q[c] * r[a]) + p[c] * (q[a] * r[b] - q[b] * r[a]);
+  };
+  const double n[4] = {minor(1, 2, 3), -minor(0, 2, 3), minor(0, 1, 3), -minor(0, 1, 2)};
+  if (std::abs(n[2]) < 1e-9 * (std::abs(n[0]) + std::abs(n[1]) + std::abs(n[3]))) return;  // seen from the side
+  for (int i = 3; i < 6; ++i) {  // the second triangle has to lie in it
+    double sum = 0, size = 0;
+    for (int c = 0; c < 4; ++c) sum += n[c] * clip[i][c], size += std::abs(n[c] * clip[i][c]);
+    if (std::abs(sum) > 1e-5 * size) return;
+  }
+  glass[0] = float(-n[0] / n[2]);
+  glass[1] = float(-n[1] / n[2]);
+  glass[2] = float(-n[3] / n[2]);
+}
+
 void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   if (pd.batch.kind >= 2) {  // shadow pass, place of the anti-aliasing, Resolve: no geometry
     rc.frame.batches.push_back(pd.batch);
@@ -1685,6 +1719,8 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
     }
   }
   r3plume::Batch batch = pd.batch;
+  if (ind.size() == 6 && batch.kind == 0 && !batch.hud && batch.blend != 0x00010001u && (batch.depthCtl & 6) == 6)
+    FindGlass(pd, ind, cb, batch.glass);
   batch.firstIndex = uint32_t(rc.frame.indices.size());
   batch.indexCount = uint32_t(ind.size());
   batch.mesh = pd.base == 0 ? meshKey : 0;

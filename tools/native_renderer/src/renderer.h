@@ -102,6 +102,9 @@ struct Batch {
   uint32_t offscreen = 0;  // draw to an off-screen target (EDRAM outside the scene, e.g. the 640x360 glow)
   uint16_t offW = 0, offH = 0;  // size of that target in the title's pixels (at 1280x720)
   bool softDepth = false;  // soft particles: they read the scene depth
+  // A flat surface that is blended but writes depth, as the reflecting floors of the title. Its depth is
+  // glass[0] * x + glass[1] * y + glass[2], x and y in clip space (-1..1). All 0 = none.
+  float glass[3] = {};
   uint64_t mesh = 0;  // static vertex buffer: MeshKey of its first triangle (level_geometry.h), 0 = none
   float viewport[4] = {0, 0, 1280, 720};  // viewport of the title (x, y, width, height), device + 13024-13036
 };
