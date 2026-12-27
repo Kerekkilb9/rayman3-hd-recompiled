@@ -38,17 +38,17 @@ version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 | Graphics card | GeForce GTX 650, Radeon HD 7750 | GeForce GTX 950, Radeon RX 460, Iris Xe (96 EU) |
 | Its interface on Windows | Direct3D 12 with feature level 11_0 and Shader Model 6.0 | the same |
 | Its interface on Linux | Vulkan 1.2 with `VK_KHR_push_descriptor` | the same |
-| Memory of the card | 1 GB | 2 GB |
-| Memory, card with its own | 6 GB | 8 GB |
-| Memory, integrated card | 8 GB | 16 GB |
+| Memory of the graphics card (VRAM) | 1 GB | 2 GB |
+| RAM, with a dedicated graphics card | 6 GB | 8 GB |
+| RAM, with an integrated graphics card | 8 GB | 16 GB |
 
 **What the code asks for:** the interfaces (feature level 12_0 is not needed), the instructions of the processor and the
 version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
 
-**Memory.** Windows takes about 3.5 GB after its start. The game took up to about 650 MB with a card of its own, and up to
-about 1,050 MB with an integrated one, because the pictures lie there too. The memory of the card was 370 to 550 MB, with a
-texture mod up to 710 MB. This was measured in few levels, at 1920x1200 to 2560x1600. Baked ambient occlusion adds up to about
-60 MB per level on the disk.
+**Memory.** Windows takes about 3.5 GB after its start. The game took up to about 650 MB of RAM with a dedicated graphics
+card, and up to about 1,050 MB with an integrated graphics card, which keeps its pictures there too. The use of VRAM was 370
+to 550 MB, with a texture mod up to 710 MB. This was measured in few levels, at 1920x1200 to 2560x1600. Baked ambient
+occlusion adds up to about 60 MB per level on the disk.
 
 **Graphics cards.** A Radeon 780M was measured in `intro_20` with baked ambient occlusion. The slowest five seconds took
 0.76 ms per million pixels, both at 1920x1200 and at 2560x1440. The other cards follow from the specifications in the
