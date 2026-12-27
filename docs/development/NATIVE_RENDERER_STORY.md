@@ -139,10 +139,10 @@ The direction, the decisions and the tests in the game are made by people.
 
 These rules come from decisions made on the way:
 
-- **Mistakes of the game stay.** In one level the steam is black, and the ring around the timer of a power-up has a gap.
+- **Mistakes in the rendering of the game stay, small things may be corrected.** The first are hard to correct. In one level the steam is black, and the ring around the timer of a power-up has a gap.
   The original does the same, so it is not corrected. To check this, the picture is compared with the emulated renderer
-  and with recordings of the game on an Xbox Series S. There are two exceptions, because they disturbed the picture too much:
-  the dark streaks in falling snow, and the uneven frame of the health bars.
+  and with recordings of the game on an Xbox Series S. Small things with a clear cause
+  are corrected: the dark streaks in falling snow, and the uneven frame of the health bars.
 - **Improvements are options and off by default.** Whoever wants the game as it was gets it without changing anything.
 - **No risky tricks in the game logic.** Physics, collisions and enemies run in the safe, slower form of the translated
   code. Only functions that draw got the faster one.

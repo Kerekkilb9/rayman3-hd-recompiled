@@ -365,8 +365,8 @@ pack for a translated game needs a font picture with these letters, or none.
 
 ## Corrections of the title
 
-The renderer draws what the title asks for, also where that is a mistake. These are the exceptions. They are always on, also
-in the Vanilla profile, and the emulated renderer does not have them.
+The renderer draws what the title asks for, also where that is a mistake that would be hard to correct. Small things with a
+clear cause are corrected. This is always on, also in the Vanilla profile, and the emulated renderer does not have it.
 
 - **Falling snow** (`ParticleShader` in `guest_hooks.cpp`). Four functions of the title for particles (0x821D3DB8, 0x821D4098,
   0x821D4808, 0x821D4AA8) set no vertex shader and no vertex declaration, so they use those of the draw before. After a
