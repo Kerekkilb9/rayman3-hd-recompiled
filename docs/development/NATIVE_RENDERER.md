@@ -365,7 +365,7 @@ pack for a translated game needs a font picture with these letters, or none.
 
 ## HUD on displays that are not 16:9
 
-An addition, off in all presets: **PC Settings > Graphics > HUD Position** (`hud_position`, `R3HD_HUD_POSITION`): *16:9 Area*
+An addition, off in all presets: **PC Settings > Graphics > HUD Position** (`hud_position`, `R3HD_HUD_POSITION`): *Original*
 or *Screen Edges*. The port supports 16:9 and 16:10, so today it matters for 16:10.
 
 With 16:10 the 2D elements are scaled around the center by 0.9 in height (`r3Misc.z`), which keeps their proportions. Together
