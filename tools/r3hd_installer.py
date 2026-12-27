@@ -674,6 +674,8 @@ def settings_from_args(preset, base, pairs, allow_exp, home: Path = None, fresh=
         keep["ui_language"] = ui_language
     if fresh and (base if preset == "custom" else preset) == "hdplus":
         keep["gameplay_subtitles"] = "all"  # D-090: a fresh HD+ (or Custom on HD+) starts with them; Vanilla does not
+    elif fresh:
+        keep.update(presets.ORIGINAL_PICTURE)
     keep_keys = keep_pad = None
     carry = {}
     if not fresh and home is not None and (home / "settings.json").is_file():

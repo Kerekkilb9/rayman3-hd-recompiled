@@ -158,8 +158,9 @@ param(
     [ValidateSet('off', 'on')][string]$AntiAliasing = 'on',
     # Native renderer only: the title's own texture filters, or trilinear with 16x anisotropic.
     [ValidateSet('original', 'anisotropic')][string]$TextureFiltering = 'anisotropic',
-    # Native renderer only: baked from the level geometry, or in real time (XeGTAO). Not part of the title, so off everywhere.
-    [ValidateSet('off', 'baked', 'medium', 'high')][string]$AmbientOcclusion = 'off',
+    # Native renderer only: baked from the level geometry, or in real time (XeGTAO). Not part of the title; baked is part of
+    # the graphics preset Enhanced, which the native renderer starts with.
+    [ValidateSet('off', 'baked', 'medium', 'high')][string]$AmbientOcclusion = 'baked',
     # Native renderer only: the size of its picture in percent of RenderScale.
     [ValidateRange(50, 200)][int]$ResolutionPercent = 100,
     # Real-time ambient occlusion only.

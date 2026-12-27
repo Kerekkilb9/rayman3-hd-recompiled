@@ -143,7 +143,9 @@ These rules come from decisions made on the way:
   The original does the same, so it is not corrected. To check this, the picture is compared with the emulated renderer
   and with recordings of the game on an Xbox Series S. Small things with a clear cause
   are corrected: the dark streaks in falling snow, and the uneven frame of the health bars.
-- **Improvements are options and off by default.** Whoever wants the game as it was gets it without changing anything.
+- **Improvements are options.** The renderer starts with the preset *Enhanced*: sharper textures in the distance, soft shadows
+  in the corners, and the corrections of the port. The preset *Original* gives the picture of the game as it was. Everything
+  else is off until the player wants it.
 - **No risky tricks in the game logic.** Physics, collisions and enemies run in the safe, slower form of the translated
   code. Only functions that draw got the faster one.
 - **Small gains count.** Not everybody has a fast PC, and a few percent several times add up.

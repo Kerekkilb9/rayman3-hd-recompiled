@@ -288,13 +288,15 @@ Filtering** (`texture_filtering`, `plume_game_filtering`) set to *Original* brin
 | Ambient Occlusion | Off | Baked, strength Normal |
 | Anti-aliasing (SMAA) | On | On |
 
-It is not stored. The row compares the others with this table and shows *Custom* when neither fits, as after a first start: HD+
-with 16x filtering, but without ambient occlusion. Resolution, frame rate, HUD Position and Skip Cutscenes are up to the player and
+*Enhanced* is the default of the native renderer. A new installation with the Vanilla profile starts with *Original*
+(`ORIGINAL_PICTURE` in `tools/r3hd_settings.py`).
+
+The preset is not stored. The row compares the others with this table and shows *Custom* when neither fits. Resolution, frame rate, HUD Position and Skip Cutscenes are up to the player and
 stay as they are. The Settings app does not have this row, only the ones it sets.
 
 ## Ambient occlusion
 
-An addition, not part of the title, so it is off in all presets: **PC Settings > Graphics > Ambient Occlusion**. The player chooses
+An addition, not part of the title. *Baked* is on by default as a part of the preset *Enhanced*: **PC Settings > Graphics > Ambient Occlusion**. The player chooses
 between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1 and 2 = real-time medium and high,
 3 = baked), `plume_ao_strength` (percent) and `plume_ao_characters` of the runtime are in its own overlay
 (`play.ps1 -DevOverlay`). The music levels (`sk8_00`, `sk8_10`, `sk8_20`) get none: they are glowing tunnels in the dark.

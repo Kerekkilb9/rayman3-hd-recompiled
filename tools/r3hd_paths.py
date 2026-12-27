@@ -102,8 +102,10 @@ def init_home(home: Path, preset=None, log=print):
                                             "private: never share or upload them"}, indent=1) + "\n", encoding="utf-8")
     settings = home / "settings.json"
     if preset and not settings.exists():
+        from r3hd_settings import ORIGINAL_PICTURE
+        picture = ["--set", *(f"{k}={v}" for k, v in ORIGINAL_PICTURE.items())] if preset == "vanilla" else []
         r = subprocess.run([sys.executable, str(ROOT / "tools" / "r3hd_settings.py"), "write", str(settings),
-                            "--preset", preset], capture_output=True, text=True)
+                            "--preset", preset] + picture, capture_output=True, text=True)
         if r.returncode != 0:
             raise Refusal("SETTINGS_REFUSED", (r.stdout + r.stderr).strip()[-300:])
     log(f"home ready: {home} (game data goes to {home / HOME_REL['game_dir']} via tools/r3hd_intake.py extract "

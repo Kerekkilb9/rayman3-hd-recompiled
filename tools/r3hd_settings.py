@@ -102,6 +102,8 @@ FIXED_PRESETS = ("vanilla", "hdplus")
 # settings.json, an installation record or an explicit choice always wins. A launch without any settings file still
 # resolves to the vanilla column below (the launcher parameter defaults), which this does not change.
 FRESH_PRESET = "hdplus"
+# A new Vanilla installation: the native renderer starts with its graphics preset Original in place of Enhanced.
+ORIGINAL_PICTURE = {"texture_filtering": "original", "ambient_occlusion": "off"}
 CATEGORIES = ("mandatory", "platform", "hd_correction", "enhancement", "experimental")
 
 
