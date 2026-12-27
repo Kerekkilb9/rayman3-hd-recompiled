@@ -127,7 +127,8 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 23 December | First test on a real Linux PC (Fedora, Radeon RX 9070 XT). Versions of the program for newer processors (AVX2 and AVX-512), faster translated code, and all changes of port 1.8.0 taken over |
 | 24 December | The 3D picture can be drawn at 50 to 200 % of the chosen resolution, and there are more choices for ambient occlusion. The next frame is prepared while the card still draws the last one. First tests on a graphics chip without its own memory (Radeon 780M) and against the PC version of 2003. After them the renderer stopped making copies of the picture that nobody uses |
 | 25 December | Cheaper anti-aliasing, shadows and scaling, and a switch for anti-aliasing in the settings. The goal for the graphics card is reached |
-| 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture |
+| 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture. First version for Windows on ARM64, tested on a laptop with a Snapdragon processor |
+| 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -140,7 +141,8 @@ These rules come from decisions made on the way:
 
 - **Mistakes of the game stay.** In one level the steam is black, and the ring around the timer of a power-up has a gap.
   The original does the same, so it is not corrected. To check this, the picture is compared with the emulated renderer
-  and with recordings of the game on an Xbox Series S.
+  and with recordings of the game on an Xbox Series S. There are two exceptions, because they disturbed the picture too much:
+  the dark streaks in falling snow, and the uneven frame of the health bars.
 - **Improvements are options and off by default.** Whoever wants the game as it was gets it without changing anything.
 - **No risky tricks in the game logic.** Physics, collisions and enemies run in the safe, slower form of the translated
   code. Only functions that draw got the faster one.

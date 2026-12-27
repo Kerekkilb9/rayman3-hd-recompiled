@@ -363,6 +363,27 @@ in the first level, about 0.09 s each, without a failure.
 **Fonts.** A larger picture of a font replaces the whole font, also the letters that a translation mod has drawn into it. An HD
 pack for a translated game needs a font picture with these letters, or none.
 
+## Corrections of the title
+
+The renderer draws what the title asks for, also where that is a mistake. These are the exceptions. They are always on, also
+in the Vanilla profile, and the emulated renderer does not have them.
+
+- **Falling snow** (`ParticleShader` in `guest_hooks.cpp`). Four functions of the title for particles (0x821D3DB8, 0x821D4098,
+  0x821D4808, 0x821D4AA8) set no vertex shader and no vertex declaration, so they use those of the draw before. After a
+  character this is `skinning.hlsl`, which takes the coordinates of the next flakes for bone numbers and weights. The result
+  in mount_50 were dark streaks and triangles across the picture. A draw with 24 bytes per vertex and a declaration that needs
+  more now gets `1t_d.vsh` and the declaration that the sibling function 0x821D3A50 sets.
+- **Frames of the health bars** (`health_bar.h`). The title builds a frame from pieces of one 512x512 texture. The rails of the
+  piece with the wooden board are 1.4 texels too high (boss: 0.55 too low), which made a step in both rails. The quads are
+  changed so that this piece ends behind its rivets, at the height of the others, and the filling reaches the round end.
+  The bright line of the rails is only 2.6 texels thick, and the filling covers a part of the upper one. So the rails
+  are made 1.5 times as thick in the texture before it goes to the graphics card. Pictures of mods stay as they are.
+- **Numbers of bones** are kept within the 32 that exist (`port_game_shaders.py`). No wrong number has been seen, but a wrong one
+  would read beyond the constants.
+
+Not a mistake: the health of Rayman can be above the length of its bar, for example 78 of 70. The bar then stays full until the
+part above is used up.
+
 ## HUD on displays that are not 16:9
 
 An addition, off in all presets: **PC Settings > Graphics > HUD Position** (`hud_position`, `R3HD_HUD_POSITION`): *Original*
@@ -527,6 +548,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `src/occlusion_tracer.*` | its rays on the graphics card |
 | `src/block_compression.*` | compresses mipmaps to BC1 and BC3 |
 | `src/texture_replacement.*` | larger textures of mods, see [Texture mods](#texture-mods) |
+| `src/health_bar.h` | the frames of the health bars, see [Corrections of the title](#corrections-of-the-title) |
 | `src/scene_skip.*` | skipping scenes, see [Skipping scenes](#skipping-scenes) |
 | `guest_code/` | header for the translated code, see [Faster translated code](#faster-translated-code) |
 | `prepare.py`, `native_renderer.cmake` | add the renderer to the generated project, or remove it |

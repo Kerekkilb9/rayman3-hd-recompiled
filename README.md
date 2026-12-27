@@ -28,6 +28,7 @@ Rayman 3 was one of my favorite games growing up, and I wanted my wife to experi
 - **In-game PC Settings:** Open PC Settings from Help & Options or press F4 to configure most settings without restarting the game.
 - **Seamless music and sound loops:** Corrected audio decoding and loop timing, with seamless loops enabled by default in both Vanilla and HD+.
 - **Skip Cutscenes:** Hold B (Backspace on the keyboard) to run through a scene of the game engine, when the option is enabled. Needs the Native renderer.
+- **Corrected graphics of the original game:** Falling snow without dark streaks across the picture, and health bars with even, thicker frames. Needs the Native renderer.
 - **HUD Position:** Moves the score and the health bars to the edges of a 16:10 display, when the option is enabled. Needs the Native renderer.
 - **HUD Toggle:** Press F5 to hide or show supported HUD elements when the option is enabled.
 - **Controller support:** Customizable controller button mapping on Windows, independent stick deadzones, camera sensitivity, and Xbox or PlayStation button prompts.
