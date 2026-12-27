@@ -421,7 +421,7 @@ bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const
   return darkest < kOpen;
 }
 
-constexpr uint32_t kMagic = 0x4F413352, kVersion = 4;  // "R3AO"; the version changes with the method or the format
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 5;  // "R3AO"; the version changes with the method or the format
 struct Header {
   uint32_t magic = kMagic, version = kVersion;
   uint64_t source = 0;
@@ -448,7 +448,9 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
   out.moving.resize(level.objects.size());
   // Objects that move cast nothing, but their own surfaces get a value, as they are in the level file. Otherwise they would
   // show the values of what they cover there: beams under the planks of a bridge are almost black.
-  std::vector<Triangle> surfaces, movers;
+  // Things that can be broken take no part at all, and their surfaces stay bright. All their states are in the same place: a
+  // snowman stood inside of its own remains and was almost black, and it left a black spot on the ground.
+  std::vector<Triangle> surfaces, movers, breakable;
   for (const auto& e : level.elements) {
     for (uint32_t i = e.firstTriangle; i < e.firstTriangle + e.triangles; ++i) {
       const auto& t = level.triangles[i];
@@ -461,7 +463,13 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
       if (!(l > 1e-8f)) continue;
       r.n = n * (1.0f / l);
       r.scenery = std::max({Length(r.e1), Length(r.e2), Length(r.e2 - r.e1)}) > kScenery;
-      if (level.occluder[i]) (out.moving[e.object] ? movers : surfaces).push_back(r);
+      if (!level.occluder[i]) continue;
+      if (level.objects[e.object].breakable) {
+        out.moving[e.object] = 1;
+        breakable.push_back(r);
+      } else {
+        (out.moving[e.object] ? movers : surfaces).push_back(r);
+      }
     }
   }
   const std::vector<Vec> directions = Directions();
@@ -469,7 +477,7 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
   // 1. Points on the surfaces, and how open each of them is.
   std::vector<Sample> samples;
   bool onCard = tracer != nullptr;
-  const auto measure = [&](const std::vector<Triangle>& from, const std::vector<Triangle>& around) {
+  const auto measure = [&](const std::vector<Triangle>& from, const std::vector<Triangle>& around, bool bright = false) {
     const Bvh bvh(around);
     std::vector<std::vector<Sample>> parts(threads);
     std::atomic<size_t> next{0};
@@ -487,6 +495,10 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
     }
     const size_t count = samples.size() - first;
     if (!count) return true;
+    if (bright) {
+      for (size_t i = first; i < samples.size(); ++i) samples[i].open = 1.0f;
+      return true;
+    }
     if (onCard) {
       OcclusionScene scene;
       bvh.Flatten(scene);
@@ -521,6 +533,7 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
     surfaces.insert(surfaces.end(), movers.begin(), movers.end());
     if (!measure(movers, surfaces)) return false;
   }
+  if (!breakable.empty() && !measure(breakable, breakable, true)) return false;
   std::erase_if(samples, [](const Sample& s) { return s.open < 0.0f; });
 
   // 2. Which bricks each point touches. A point counts for its 8 voxels, and a brick shares its last layer with the next.

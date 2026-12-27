@@ -22,6 +22,9 @@ inline uint64_t MeshKey(const uint8_t* v0, const uint8_t* v1, const uint8_t* v2)
 struct LevelObject {
   std::array<float, 12> world{};  // three rows: rotation / scale and translation
   bool identity = false;  // its vertices are world coordinates, so the title draws it with matMVP = view * projection
+  // Things that Rayman can break are in the level file once per state (whole, damaged, remains), all in the same place, and
+  // the title shows one of them.
+  bool breakable = false;
 };
 
 struct LevelGeometry {

@@ -106,6 +106,53 @@ std::filesystem::path FindLevel(const std::filesystem::path& game, const std::st
   return {};
 }
 
+// Finds breakable things by their states: the same place and rotation, boxes that overlap, and small. Large pieces with a
+// common origin are parts of a building or a cave (tower_40, lept_15), and all of them are visible.
+void FindBreakable(LevelGeometry& g) {
+  constexpr float kLargest = 16.0f;  // units of the title, per axis
+  constexpr double kOverlap = 0.5;  // of the smaller box
+  struct Box {
+    std::array<float, 3> lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    bool small = false;
+  };
+  const auto volume = [](const Box& b) {
+    double v = 1;
+    for (int k = 0; k < 3; ++k) v *= std::max(b.hi[k] - b.lo[k], 0.0f);
+    return v;
+  };
+  std::vector<Box> boxes(g.objects.size());
+  for (const auto& e : g.elements) {
+    for (uint32_t i = e.firstTriangle; i < e.firstTriangle + e.triangles; ++i) {
+      if (!g.occluder[i]) continue;
+      Box& b = boxes[e.object];
+      for (int c = 0; c < 9; ++c) {
+        b.lo[c % 3] = std::min(b.lo[c % 3], g.triangles[i][c]);
+        b.hi[c % 3] = std::max(b.hi[c % 3], g.triangles[i][c]);
+      }
+    }
+  }
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    Box& b = boxes[i];
+    b.small = !g.objects[i].identity && volume(b) > 0;
+    for (int k = 0; k < 3; ++k) b.small = b.small && b.hi[k] - b.lo[k] <= kLargest;
+  }
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    if (!boxes[i].small) continue;
+    for (size_t j = i + 1; j < boxes.size(); ++j) {
+      if (!boxes[j].small) continue;
+      LevelObject &a = g.objects[i], &b = g.objects[j];
+      if (!std::equal(a.world.begin(), a.world.end(), b.world.begin(), [](float x, float y) { return std::abs(x - y) < 0.01f; })) continue;
+      Box common;
+      for (int k = 0; k < 3; ++k) {
+        common.lo[k] = std::max(boxes[i].lo[k], boxes[j].lo[k]);
+        common.hi[k] = std::min(boxes[i].hi[k], boxes[j].hi[k]);
+      }
+      if (volume(common) < kOverlap * std::min(volume(boxes[i]), volume(boxes[j]))) continue;
+      a.breakable = b.breakable = true;
+    }
+  }
+}
+
 }  // namespace
 
 bool ReadLevelGeometry(const std::filesystem::path& game, const std::string& level, LevelGeometry& out) {
@@ -199,6 +246,7 @@ bool ReadLevelGeometry(const std::filesystem::path& game, const std::string& lev
     o.identity = w == kIdentity;
     out.objects.push_back(o);
   }
+  FindBreakable(out);
   return !out.elements.empty();
 }
 

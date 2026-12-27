@@ -1870,8 +1870,46 @@ void LeaveOutFrame() {
   ++g_memoFrame;
   r3host::NextFrame();
 }
+// Four functions of the title for particles (821D3DB8, 821D4098, 821D4808, 821D4AA8: e.g. the falling snow of mount_50)
+// set no vertex shader and no declaration, unlike their sibling 821D3A50. They draw with what the draw before has left
+// behind. After a character this is skinning.hlsl, which takes the coordinates of the next flakes for bone numbers and
+// weights: dark streaks across the whole picture. Here they get what 821D3A50 sets, for the time of the draw.
+class ParticleShader {
+ public:
+  explicit ParticleShader(uint32_t dev) {
+    constexpr uint32_t kVs = 0x829A3ED4, kDecl = 0x829A42D4;  // the title's 1t_d.vsh and position, color, uv (24 bytes)
+    auto* d = const_cast<unsigned char*>(DevPtr(dev));
+    if (!d || d[12904] * 4 != 24) return;
+    const DeclInfo& now = DeclLookup(Be32(d + kOffDecl));
+    if (std::none_of(now.els.begin(), now.els.end(), [](const DeclEl& e) { return e.stream == 0 && e.offset >= 24; })) return;
+    const unsigned char *vs = Ptr(kVs, 4), *decl = Ptr(kDecl, 4);
+    if (!vs || !decl || !Be32(vs) || !DeclLookup(Be32(decl)).ok) return;
+    d_ = d;
+    std::memcpy(vs_, d + kOffVS, 4);
+    std::memcpy(decl_, d + kOffDecl, 4);
+    std::memcpy(uv_, d + kUvOffset, 16);
+    std::memcpy(d + kOffVS, vs, 4);
+    std::memcpy(d + kOffDecl, decl, 4);
+    std::memset(d + kUvOffset, 0, 16);
+  }
+  ~ParticleShader() {
+    if (!d_) return;
+    std::memcpy(d_ + kOffVS, vs_, 4);
+    std::memcpy(d_ + kOffDecl, decl_, 4);
+    std::memcpy(d_ + kUvOffset, uv_, 16);
+  }
+  ParticleShader(const ParticleShader&) = delete;
+  ParticleShader& operator=(const ParticleShader&) = delete;
+
+ private:
+  static constexpr unsigned kUvOffset = 1920 + 10 * 16;  // c10 of the vertex shader: added to the coordinates
+  unsigned char* d_ = nullptr;
+  unsigned char vs_[4], decl_[4], uv_[16];
+};
+
 void HookDrawIndexed(PPCContext& ctx) {
   NoteDrawFence(ctx.r3.u32);
+  const ParticleShader particles(ctx.r3.u32);
   CaptureDraw(ctx, "DrawIndexed");
   LiveDraw(ctx);
 }

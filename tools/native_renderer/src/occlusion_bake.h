@@ -27,7 +27,7 @@ constexpr uint32_t kAoBrickBytes = kAoBrick * kAoBrick * kAoBrick * 2 * 4;  // R
 struct BakedAo {
   std::vector<uint32_t> keys;  // per brick: AoBrickKey of its position
   std::vector<uint8_t> texels;  // per brick: kAoBrickBytes, x fastest, then y, z
-  std::vector<uint8_t> moving;  // per object of the level: 1 = it moves in the game and casts nothing
+  std::vector<uint8_t> moving;  // per object of the level: 1 = it moves or breaks in the game and casts nothing
 };
 
 // Position of a brick (in bricks) in 10 bits per axis. 0xFFFFFFFF = outside of the range that can be stored.

@@ -293,6 +293,10 @@ change to the meshes or to the title's shaders.
   own surfaces still get a value, as if it were in its place: otherwise it would show the values of what it covers there.
   Smaller movements do not count. The planks of the bridge in Intro_15 give way under Rayman and come back. They used to be
   marked, one after another, and took the almost black values of the beams below them (0.2 instead of 0.95).
+- **Breakable objects.** The level file holds every state of a breakable object (whole, damaged, remains) as an object of its
+  own in the same place, and the title shows one. `FindBreakable` finds them: the same matrix, boxes that overlap by at least
+  half, and not larger than 16 units. The limit matters: in tower_40 or lept_15 large parts of a building share one origin,
+  and all of them are visible. Breakable objects cast nothing and their own surfaces stay bright.
 - **Cost.** 0.18 ms per frame at 2560x1440 on the test PC (GPU 0.90 -> 1.08 ms, 870 -> 749 FPS without a limit, 189 draws);
   real-time High in the same place 1.32 ms (391 FPS). Baking the map menu took 0.72 s on the
   RTX 5070 and 5.9 s on the Radeon 780M, which was drawing about 1,000 frames per second at the same time. The processor alone
