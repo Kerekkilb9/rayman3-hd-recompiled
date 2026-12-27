@@ -125,7 +125,10 @@ bool Rules::Step(const Input& in) {
     sceneAt_ = hintUntil_ = -1;
     skipping_ = gaveUp_ = false;
     look_.progress = 0;
-    wasHeld_ = in.held;  // held since before the scene: has to be let go first
+    // Held since before the scene: counts a little later, because it may have been pressed for the game. Not after a scene
+    // that was skipped: whoever still holds the button then wants to skip the next one too.
+    if (!in.held) heldFromSkip_ = false;
+    wasHeld_ = in.held && !heldFromSkip_;
   } else {
     if (sceneAt_ < 0) {
       sceneAt_ = in.now;
@@ -135,13 +138,13 @@ bool Rules::Step(const Input& in) {
       skipping_ = false;
       gaveUp_ = !in.paused;
     }
-    if (!in.held) wasHeld_ = false;
-    const bool holds = in.held && !wasHeld_ && !in.paused && !gaveUp_;
+    if (!in.held) wasHeld_ = heldFromSkip_ = false;
+    const bool holds = in.held && (!wasHeld_ || in.now - sceneAt_ > kHintAfter) && !in.paused && !gaveUp_;
     if ((in.pressed && in.now - sceneAt_ > 0.1) || holds) hintUntil_ = in.now + kHintFor;
     if (!skipping_) {
       look_.progress = float(std::clamp(look_.progress + (holds ? dt / kHold : -dt / kLetGo), 0.0, 1.0));
       if (look_.progress >= 1) {
-        skipping_ = true;
+        skipping_ = heldFromSkip_ = true;
         skipAt_ = in.now;
       }
     }

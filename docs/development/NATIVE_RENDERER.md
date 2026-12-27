@@ -405,7 +405,9 @@ the scenes that the title plays with its own engine. Pre-rendered movies are not
 
 **What the player sees.** One second after a scene begins, a small sign appears for three seconds: the controller button,
 the Backspace key and two arrows. It comes back when any button is pressed. Holding B (circle) for 0.8 s fills a ring
-around the button. Then the picture is dark, with only the arrows, until the scene is over. The sign is drawn in the final
+around the button. Then the picture is dark, with only the arrows, until the scene is over. Scenes often follow each other:
+whoever still holds the button after a skipped scene skips the next one too. A button that was pressed in the game before
+the scene counts one second after its start. The sign is drawn in the final
 pass (`r3_present.hlsl`), without a texture and without a text that would need a translation.
 
 **How it works** (`src/scene_skip.*`). The scene is not cut out. Every scene leaves something behind: a door that is open, a

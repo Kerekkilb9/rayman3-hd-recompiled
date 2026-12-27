@@ -42,7 +42,7 @@ class Rules {
 
  private:
   double last_ = 0, sceneAt_ = -1, hintUntil_ = -1, skipAt_ = 0;
-  bool skipping_ = false, gaveUp_ = false, wasHeld_ = false;
+  bool skipping_ = false, gaveUp_ = false, wasHeld_ = false, heldFromSkip_ = false;
   Look look_;
 };
 
