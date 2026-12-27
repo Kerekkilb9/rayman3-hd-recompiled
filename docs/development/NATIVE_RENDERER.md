@@ -26,6 +26,24 @@ One PC (GeForce RTX 5070 Laptop), one scene, measured on 22 December 2026: take 
 result. The renderer has become faster since then. Newer measurements, also on an integrated Radeon 780M and against the PC
 version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 
+## System requirements
+
+A first estimate. "From the code" is what the program asks for; nobody has tried hardware this old yet.
+
+| | Minimum | Recommended | Where it comes from |
+|---|---|---|---|
+| Windows | Windows 10 version 2004, 64-bit | Windows 11 | From the code: Plume asks for `ID3D12Device8` |
+| Graphics card, Windows | Direct3D 12 with feature level 11_0 and Shader Model 6.0 | GeForce GTX 900, Radeon RX 400 or newer | From the code. Feature level 12_0 is not needed |
+| Graphics card, Linux | Vulkan 1.2 with `VK_KHR_push_descriptor` | as above | From the code |
+| Processor | x86-64-v2 (SSE4.2); on Windows also ARM64 | with AVX2 | The flags of the build |
+| Memory, card with its own memory | 6 GB | 8 GB | Estimate: the game itself takes up to about 650 MB |
+| Memory, integrated card | 8 GB | 16 GB | Estimate: up to about 1,050 MB, because the pictures lie there too |
+| Memory of the graphics card | 1 GB | 2 GB, with texture mods | Measured: 370 to 550 MB, with a texture mod up to 710 MB |
+
+The memory was measured in few levels, at 1920x1200 and 2560x1440. `R3HD_NATIVE_DEBUG=1` writes the use of graphics memory
+to `native_renderer.log`. Disk space is as in the [README](../../README.md#requirements), plus up to about 60 MB per level
+for baked ambient occlusion.
+
 ## How a frame is drawn
 
 1. **Hooks** (`src/guest_hooks.cpp`). The title fills its D3D device structure and calls one of a few draw functions.
