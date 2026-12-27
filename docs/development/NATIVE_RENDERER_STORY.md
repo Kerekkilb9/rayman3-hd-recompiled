@@ -177,6 +177,8 @@ These rules come from decisions made on the way:
 
 ![Before and after: boards of a slide level, Makuku above 60 FPS, ambient occlusion on Rayman](native_renderer/problems.jpg)
 
+![Before and after: falling snow, a snowman with baked shadows, the frame of the health bar](native_renderer/corrections.jpg)
+
 ### Behaviour
 
 - **The game stood still for half a second when a cage broke.** Our own mistake. At this moment the game waits for a sign
