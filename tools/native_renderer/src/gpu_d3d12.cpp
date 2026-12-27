@@ -45,6 +45,7 @@ class D3D12Backend final : public GpuBackend {
 
   std::string Attach(RenderDevice* device, FILE* log) override {
     device_ = static_cast<D3D12Device*>(device);
+    if (log) std::fprintf(log, "pictures without waiting for the screen (tearing): %s\n", device_->renderInterface->allowTearing ? "yes" : "no");
     if (g_debug && SUCCEEDED(device_->d3d->QueryInterface(IID_PPV_ARGS(&info_)))) {
       info_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, FALSE);
       info_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, FALSE);
