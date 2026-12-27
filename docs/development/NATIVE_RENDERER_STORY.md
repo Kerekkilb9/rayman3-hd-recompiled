@@ -190,6 +190,10 @@ These rules come from decisions made on the way:
 - **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
   The high frame rate mode of the port separates the two, so the renderer uses that now.
 
+- **A graphics card that stopped answering, in someone else's game.** A player of the original port reported that his Radeon hung
+  in the level `mount_50`. The author found a shader that reads beyond the end of its data. We looked for the same mistake
+  here: the shaders of the characters took the number of a bone from the model without checking it. In 7.6 million points of
+  the first level no number was wrong, but nothing would have stopped one. Now they stay within the 32 bones that exist.
 - **Mods with larger textures did not show.** For a long time this was the only thing that the emulated renderer could do and
   this one could not. A mod describes a texture of the game by its size and a checksum. The native renderer now calculates
   the same checksum and draws the picture of the mod instead. The code that reads the pictures already existed in the port,

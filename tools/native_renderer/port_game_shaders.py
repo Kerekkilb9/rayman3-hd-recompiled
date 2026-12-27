@@ -132,6 +132,10 @@ def port_vs(path):
           'R3V2P R3VSMain(uint r3vid : SV_VertexID) {', '    VS_Input i;']
     for t, n, sem in inp:
         L.append('    i.%s = (%s)R3Fetch(r3vid, %d, float4(0, 0, 0, 1));' % (n, t, slot_of(sem)))
+        # A number of a bone from the vertex is an index into the constants (matDeformation[n + 64] from c6). Nothing checks it on
+        # the graphics card: a wrong one would read behind the constant block, which can hang the card. The title has 32 bones.
+        if sem.upper().startswith('BLENDINDICES'):
+            L.append('    i.%s = clamp(i.%s, 0, 31);' % (n, n))
     L += ['    VS_Output o = vsmain(i);', '    R3V2P r = (R3V2P)0;']
     for t, n, sem in out:
         s = sem.upper()
