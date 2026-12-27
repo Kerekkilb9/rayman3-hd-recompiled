@@ -173,6 +173,7 @@ These rules come from decisions made on the way:
 | A room with a mirror was full of purple shapes | The game first draws the reflection, then deletes the depth and draws the room. We had missed the deletion, so parts of the room counted as hidden |
 | Boards in the levels where Rayman slides had black pieces | Two causes. Positions were not exact enough far away from the center of the level. And the textures of the boards are tiny, 16x16 pixels: the console stores such small textures in a special way, and we read from the wrong place |
 | Makuku's head was stretched above 60 FPS | A mistake of the port, not of the renderer: when it calculated a pose between two others, a part of the position was lost. Corrected in the port too |
+| The ring around the target and the $ sign above enemies flickered above 60 FPS | Also a mistake of the port. The game thinks 60 times per second, and in the frames between it should only draw. But over a reflecting floor it draws these signs twice, first for the reflection, and there it also removed the old ones. A sign lives for one step only, so it was gone until the next step: in a test it was visible in 14 of 60 pictures, now in all 60 |
 | Objects at the top and bottom disappeared in 16:10 | Also a mistake of the port: the game leaves out objects that are not visible, and that code did not know that the picture had become higher. Corrected in the port too |
 
 ![Before and after: boards of a slide level, Makuku above 60 FPS, ambient occlusion on Rayman](native_renderer/problems.jpg)
