@@ -31,6 +31,7 @@
 
 #include "app_bridge.h"
 #include "guest_access.h"
+#include "health_bar.h"
 #include "level_geometry.h"
 #include "platform.h"
 #include "renderer.h"
@@ -1603,6 +1604,8 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
     uint32_t v0;
     uint64_t mesh = 0;
     const size_t bytes = size_t(last - first + 1) * st.stride;
+    // Quads of the HUD are always copied: the health bars get a correction (health_bar.h).
+    const bool hudQuads = s == 0 && pd.batch.hud && st.stride == sizeof(r3plume::HudVertex) && last - first < 256;
     if (const unsigned char* frozen = pd.Frozen(st.addr + first * st.stride, bytes)) {
       const size_t w0 = rc.frame.verts.size();
       if (w0 + bytes / 4 + 1 > kMaxVertWords) return;
@@ -1610,7 +1613,7 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       SwapCopy(rc.frame.verts.data() + w0, frozen, bytes & ~size_t(3));
       rc.vertBytes += bytes;
       bases[s] = rc.frame.dynamicBase + uint32_t(w0 * 4);
-    } else if (StaticStream(rc, st, &v0, &mesh)) {
+    } else if (!hudQuads && StaticStream(rc, st, &v0, &mesh)) {
       if (s == 0) meshKey = mesh;
       bases[s] = v0 + first * st.stride;
       rc.reusedBytes += uint64_t(last - first + 1) * st.stride;
@@ -1620,6 +1623,9 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
       });
       return;
     }
+    if (hudQuads)
+      r3plume::FixHealthBar(reinterpret_cast<r3plume::HudVertex*>(rc.frame.verts.data() + (bases[s] - rc.frame.dynamicBase) / 4),
+                            last - first + 1);
   }
   unsigned char* cb = rc.frame.consts.data() + pd.batch.constOffset;
   std::memcpy(cb + r3plume::kHeaderOffset + offsetof(r3plume::DrawHeader, base), bases, sizeof(bases));
