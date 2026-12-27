@@ -28,21 +28,47 @@ version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 
 ## System requirements
 
-A first estimate. "From the code" is what the program asks for; nobody has tried hardware this old yet.
+**These are estimates based on theoretical performance.** Nobody has tried hardware this old yet. Minimum means 720p at
+60 FPS without ambient occlusion and texture mods, recommended 1440p at 60 FPS with baked ambient occlusion and texture mods.
 
-| | Minimum | Recommended | Where it comes from |
-|---|---|---|---|
-| Windows | Windows 10 version 2004, 64-bit | Windows 11 | From the code: Plume asks for `ID3D12Device8` |
-| Graphics card, Windows | Direct3D 12 with feature level 11_0 and Shader Model 6.0 | GeForce GTX 900, Radeon RX 400 or newer | From the code. Feature level 12_0 is not needed |
-| Graphics card, Linux | Vulkan 1.2 with `VK_KHR_push_descriptor` | as above | From the code |
-| Processor | x86-64-v2 (SSE4.2); on Windows also ARM64 | with AVX2 | The flags of the build |
-| Memory, card with its own memory | 6 GB | 8 GB | Estimate: the game itself takes up to about 650 MB |
-| Memory, integrated card | 8 GB | 16 GB | Estimate: up to about 1,050 MB, because the pictures lie there too |
-| Memory of the graphics card | 1 GB | 2 GB, with texture mods | Measured: 370 to 550 MB, with a texture mod up to 710 MB |
+| | Minimum | Recommended |
+|---|---|---|
+| System | Windows 10 version 2004, 64-bit; on Linux as in the [README](../../README.md#requirements) | Windows 11 or a current Linux |
+| Processor | x86-64-v2 (SSE4.2), 2 cores with 4 threads; on Windows also ARM64 | 4 cores, AVX2 |
+| Graphics card | GeForce GTX 650, Radeon HD 7750 | GeForce GTX 950, Radeon RX 460, Iris Xe (96 EU) |
+| Its interface on Windows | Direct3D 12 with feature level 11_0 and Shader Model 6.0 | the same |
+| Its interface on Linux | Vulkan 1.2 with `VK_KHR_push_descriptor` | the same |
+| Memory of the card | 1 GB | 2 GB |
+| Memory, card with its own | 6 GB | 8 GB |
+| Memory, integrated card | 8 GB | 16 GB |
 
-The memory was measured in few levels, at 1920x1200 and 2560x1440. `R3HD_NATIVE_DEBUG=1` writes the use of graphics memory
-to `native_renderer.log`. Disk space is as in the [README](../../README.md#requirements), plus up to about 60 MB per level
-for baked ambient occlusion.
+**What the code asks for:** the interfaces (feature level 12_0 is not needed), the instructions of the processor and the
+version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
+
+**Memory.** Windows takes about 3.5 GB after its start. The game took up to about 650 MB with a card of its own, and up to
+about 1,050 MB with an integrated one, because the pictures lie there too. The memory of the card was 370 to 550 MB, with a
+texture mod up to 710 MB. This was measured in few levels, at 1920x1200 to 2560x1600. Baked ambient occlusion adds up to about
+60 MB per level on the disk.
+
+**Graphics cards.** A Radeon 780M was measured in `intro_20` with baked ambient occlusion. The slowest five seconds took
+0.76 ms per million pixels, both at 1920x1200 and at 2560x1440. The other cards follow from the specifications in the
+[TechPowerUp GPU Database](https://www.techpowerup.com/gpu-specs/): of the three ratios (FP32, pixel rate, texture rate) the worst
+one counts. At 60 FPS a frame has 16.7 ms.
+
+| Card | FP32 | Pixel rate | Texture rate | 720p | 1080p | 1440p |
+|---|---|---|---|---|---|---|
+| Radeon 780M | 8,294 GFLOPS | 86.4 GP/s | 129.6 GT/s | 0.7 ms | 1.6 ms | 2.8 ms (2.7 measured) |
+| HD Graphics 530 | 365 GFLOPS | 2.9 GP/s | 22.8 GT/s | 21 ms | 48 ms | 85 ms |
+| GeForce GTX 650 | 813 GFLOPS | 8.5 GP/s | 33.9 GT/s | 7.2 ms | 16 ms | 29 ms |
+| Radeon HD 7750 | 819 GFLOPS | 12.8 GP/s | 25.6 GT/s | 7.1 ms | 16 ms | 29 ms |
+| Iris Xe (96 EU) | 1,690 GFLOPS | 26.4 GP/s | 52.8 GT/s | 3.5 ms | 7.8 ms | 14 ms |
+| GeForce GTX 950 | 1,825 GFLOPS | 38.0 GP/s | 57.0 GT/s | 3.2 ms | 7.2 ms | 13 ms |
+| Radeon RX 460 | 2,150 GFLOPS | 19.2 GP/s | 67.2 GT/s | 3.2 ms | 7.1 ms | 13 ms |
+
+Theory is a rough guide. For a GeForce RTX 5070 Laptop the same calculation gives 3.6 ms at 1440p, but 0.47 ms were measured. It
+says nothing about drivers, and old ones can lack something that the specification promises. HD Graphics 530 should start the
+game, but would miss 60 FPS at 720p in heavy places. Real-time ambient occlusion costs much more than the baked one and is not
+part of these numbers.
 
 ## How a frame is drawn
 
