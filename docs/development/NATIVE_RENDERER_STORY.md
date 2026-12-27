@@ -103,6 +103,13 @@ to learn from it. Two of its ideas are used here:
   laid down rules about which values one function may expect from another; programmers call them the ABI. Where the game
   follows these rules, most values can stay inside the processor, and the code becomes faster.
 
+### RPCS3: how to make translated code shorter on ARM
+
+*RPCS3* is an emulator of the PlayStation 3, whose processor is a close relative of the one in the Xbox 360, and it also runs
+on computers with ARM processors. Our translated code imitated instructions of ordinary PC processors there, which can take
+21 steps for something that ARM does in 6. RPCS3 showed which ones are worth replacing. The code here is written anew, because
+the license of RPCS3 does not fit this project, and it gives exactly the same results.
+
 ### The port itself
 
 [Rayman 3 HD Recompiled](https://github.com/MysteriousAeon/rayman3-hd-recompiled) by MysteriousAeon is the home of all of
@@ -236,6 +243,7 @@ loads. The result is saved, so later visits do not calculate anything.
 | The same graphics interface on Windows and Linux | Little to win: only 255 of about 8,800 lines are written for one of the two systems |
 | The "Ultra" quality of the ambient occlusion | Three times the work of "High", but no visible difference |
 | A small map of where characters cast shadows, to skip work elsewhere | Their shadows can only fall into a small area around them anyway, so there was nearly nothing to skip |
+| Not switching the processor between its two ways to handle extremely small numbers, as in RPCS3 | It happens about 450 times per frame in the first level and takes a thousandth of a millisecond in all. The results could change |
 | Blurrier textures, as on the console, as an option for slow cards | Saves only 4 % of a frame in 1440p on a Radeon 780M |
 
 ## Performance
