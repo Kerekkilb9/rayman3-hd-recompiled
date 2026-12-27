@@ -100,6 +100,22 @@
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "tools/native_renderer: SMAA in place of the title's own MLAA, so on is what the title does. On an integrated graphics card it is a quarter of the time of the card. The emulated renderer always runs the title's MLAA"
     },
+    "texture_filtering": {
+      "label": "Texture Filtering",
+      "help": "How the textures of the 3D picture are read. Original is as in the game: hard pixels that flicker in the distance. 16x Anisotropic keeps the hard pixels close up, smooths their edges and makes surfaces in the distance sharp and calm. The HUD does not change. Works only with the Native renderer.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "lenient_stored": true,
+      "values": ["original", "anisotropic"],
+      "value_labels": {"original": "Original", "anisotropic": "16x Anisotropic"},
+      "vanilla": "anisotropic",
+      "hdplus": "anisotropic",
+      "requires": {"renderer": "native"},
+      "launcher": "TextureFiltering",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: original = the filters of the title's own fetch constants (mostly nearest texel); anisotropic = trilinear and 16x anisotropic, with hard pixels close up (R3Tex). It was always on before this row existed, so it stays the default. The emulated renderer does not read it"
+    },
     "ambient_occlusion": {
       "label": "Ambient Occlusion",
       "help": "Adds soft shadows where surfaces meet. The game itself does not have this effect. Baked is the fastest: the shadows of each level are calculated once, in some seconds or less at the first visit, and only the level itself has them. Real-time also includes characters and moving objects and costs graphics card time. Works only with the Native renderer.",

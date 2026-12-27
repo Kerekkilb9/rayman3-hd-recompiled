@@ -76,6 +76,7 @@ inline constexpr Placed kPlaces[] = {
     {"render_scale", Category::kGraphics},
     {"resolution_percent", Category::kGraphics},
     {"antialiasing", Category::kGraphics},
+    {"texture_filtering", Category::kGraphics},
     {"ambient_occlusion", Category::kGraphics},
     {"occlusion_strength", Category::kGraphics},
     {"occlusion_characters", Category::kGraphics},
@@ -239,7 +240,7 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
   enum class Device { kKeyboard, kPad, kMouse };
   enum class Area { kCategories, kRows, kFooter };
   enum class Modal { kNone, kLeave, kDisplay, kCapture };
-  enum class Kind { kHeader, kSetting, kPreset, kLink, kLayout, kKey, kPad, kMod, kAction, kText };
+  enum class Kind { kHeader, kSetting, kLook, kPreset, kLink, kLayout, kKey, kPad, kMod, kAction, kText };
   struct Row {
     Kind kind;
     std::string id, label;
@@ -558,6 +559,48 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
       if (model_.presets[i][0] == preset_) return i;
     return 0;
   }
+  // Graphics Preset: not a setting of its own, only a short way to set several rows. What is shown is worked out from them.
+  struct Look {
+    const char* profile;
+    std::array<std::pair<const char*, const char*>, 4> values;
+  };
+  static const std::array<Look, 2>& Looks() {
+    static const std::array<Look, 2> looks{{
+        {"vanilla", {{{"texture_filtering", "original"}, {"antialiasing", "on"}, {"ambient_occlusion", "off"}, {}}}},
+        {"hdplus",
+         {{{"texture_filtering", "anisotropic"}, {"antialiasing", "on"}, {"ambient_occlusion", "baked"},
+           {"occlusion_strength", "normal"}}}},
+    }};
+    return looks;
+  }
+  std::string LookName(size_t at) const { return at == 0 ? T("Original") : at == 1 ? T("Enhanced") : T("Custom"); }
+  std::string LookText(size_t at) const {
+    if (at == 0)
+      return T("The picture of the Xbox 360 version: its own texture filtering, no ambient occlusion and the Vanilla profile. Edges are smoothed with SMAA in place of the game's own method.");
+    if (at == 1)
+      return T("16x anisotropic texture filtering, baked ambient occlusion with normal strength, SMAA, and the HD+ profile with all of its corrections.");
+    return T("The settings below are your own choice. Original and Enhanced set several of them at once.");
+  }
+  bool HasLooks() const { return !model_.presets.empty() && Find("texture_filtering") && Find("ambient_occlusion"); }
+  bool CanLook() const {
+    const Setting* s = Find("texture_filtering");
+    return s && CanChange(*s);
+  }
+  size_t LookAt() const {  // Looks().size() = Custom
+    for (size_t i = 0; i < Looks().size(); ++i) {
+      bool same = preset_ == Looks()[i].profile;
+      for (const auto& [key, value] : Looks()[i].values)
+        if (const auto it = key ? pending_.find(key) : pending_.end(); it != pending_.end()) same &= it->second == value;
+      if (same) return i;
+    }
+    return Looks().size();
+  }
+  void ChooseLook(size_t to) {
+    if (!CanLook()) return;
+    ChoosePreset(Looks()[to].profile);
+    for (const auto& [key, value] : Looks()[to].values)
+      if (const Setting* s = key ? Find(key) : nullptr; s && Editable(*s) && !Forced(*s)) SetValue(*s, value);
+  }
   size_t LayoutAt() const {
     for (size_t i = 0; i < model_.layouts.size(); ++i)
       if (model_.layouts[i].key == layout_) return i;
@@ -584,6 +627,7 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
         if (to != at) SetValue(s, s.values[size_t(to)].value);
         return;
       }
+      case Kind::kLook: ChooseLook(Move(LookAt(), way, Looks().size())); return;
       case Kind::kPreset: ChoosePreset(model_.presets[Move(PresetAt(), way, model_.presets.size())][0]); return;
       case Kind::kLayout:
         if (const size_t to = Move(LayoutAt(), way, model_.layouts.size()); to != LayoutAt()) ChooseLayout(model_.layouts[to].key);
@@ -604,6 +648,7 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
         SetValue(s, s.values[(IndexOf(s) + 1) % s.values.size()].value);
         return;
       }
+      case Kind::kLook: ChooseLook((LookAt() + 1) % (Looks().size() + 1) % Looks().size()); return;
       case Kind::kPreset: ChoosePreset(model_.presets[(PresetAt() + 1) % model_.presets.size()][0]); return;
       case Kind::kLayout: ChooseLayout(model_.layouts[(LayoutAt() + 1) % model_.layouts.size()].key); return;
       case Kind::kKey: StartCapture(row.id.substr(4), slot_); return;
@@ -673,6 +718,7 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
       for (size_t i = 0; i < mods_.size(); ++i) Add(Kind::kMod, "mod:" + mods_[i].id, mods_[i].name, nullptr, i);
       return;
     }
+    if (category_ == Category::kGraphics && HasLooks()) Add(Kind::kLook, "look", T("Graphics Preset"));
     if (category_ == Category::kGraphics && !model_.presets.empty()) Add(Kind::kPreset, "preset", T("Profile"));
     for (const auto& p : kPlaces) {
       if (p.category != category_) continue;
@@ -952,7 +998,9 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
     const float mid = (p.y + q.y) * 0.5f;
     const bool wide = row.kind == Kind::kLink || row.kind == Kind::kAction;
     const float split = p.x + (q.x - p.x) * kLabelPart;
-    const bool enabled = row.kind == Kind::kSetting ? CanChange(*row.setting) : row.kind == Kind::kLink || !Working();
+    const bool enabled = row.kind == Kind::kSetting ? CanChange(*row.setting)
+                         : row.kind == Kind::kLook  ? CanLook()
+                                                    : row.kind == Kind::kLink || !Working();
     if (RowChanged(row)) dl_->AddCircleFilled(ImVec2(p.x + U(13), mid), U(3.5f), kAccent);  // changed, not applied
     const Type f = Body(18);
     const float wrap = wide ? (q.x - p.x) * 0.9f - U(30) : split - p.x - U(30);
@@ -971,6 +1019,9 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
         else ChoiceControl(row, ValueLabel(s, Forced(s) ? s.forced_value : pending_.at(s.key)), ca, cb, enabled, focused, click);
         return false;
       }
+      case Kind::kLook:
+        ChoiceControl(row, LookName(LookAt()), ca, cb, enabled, focused, click);
+        return false;
       case Kind::kPreset: ChoiceControl(row, T(model_.presets[PresetAt()][1]), ca, cb, enabled, focused, click); return false;
       case Kind::kLayout:
         ChoiceControl(row, model_.layouts.empty() ? layout_ : T(model_.layouts[LayoutAt()].name), ca, cb, enabled, focused, click);
@@ -1102,6 +1153,11 @@ class Page final : public rex::ui::ImGuiDialog, public Editor {
               d.warn = Fill(Fill(T("Needs {setting}: {value}."), "setting", T(o->label)), "value", ValueLabel(*o, value));
         break;
       }
+      case Kind::kLook:
+        d.text = LookText(LookAt());
+        if (const Setting *s = Find("texture_filtering"), *r = Find("renderer"); r && !Satisfied(*s))
+          d.warn = Fill(Fill(T("Needs {setting}: {value}."), "setting", T(r->label)), "value", ValueLabel(*r, "native"));
+        break;
       case Kind::kPreset: d.text = T(model_.presets[PresetAt()][2]); break;
       case Kind::kLayout:
         if (!model_.layouts.empty()) d.text = T(model_.layouts[LayoutAt()].text);

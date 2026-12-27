@@ -248,7 +248,7 @@ offset, which `tools/m11_symbolize.py` turns into the function. `-DR3HD_FAST_GUE
 ## Settings that change while the game runs
 
 PC Settings changes nearly everything while the game runs (`tools/m2_host/r3hd_live_session.h`). With this renderer
-*Rendering resolution*, *Resolution Scale*, *Anti-aliasing* and the three rows of the ambient occlusion are among them; only
+*Rendering resolution*, *Resolution Scale*, *Anti-aliasing*, *Texture Filtering* and the three rows of the ambient occlusion are among them; only
 *Renderer* itself waits for the next start. The session
 does not know the renderer, it gets three functions of `src/app_bridge.cpp` as hooks:
 
@@ -273,8 +273,24 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
 
 The title reads most textures of its levels without filtering, so they have hard pixels close up and flicker in the distance.
 This renderer keeps the hard pixels close up, only smooths their edges (`R3Tex` in `r3_common.hlsli`), and uses trilinear and
-16x anisotropic filtering in the distance. The HUD always gets the filtering of the title. PC Settings has no row for it:
-`plume_game_filtering` brings back the filtering of the title everywhere, `plume_anisotropy` changes the 16x.
+16x anisotropic filtering in the distance. The HUD always gets the filtering of the title. **PC Settings > Graphics > Texture
+Filtering** (`texture_filtering`, `plume_game_filtering`) set to *Original* brings back the filtering of the title everywhere.
+`plume_anisotropy` changes the 16x.
+
+## Graphics presets
+
+**PC Settings > Graphics > Graphics Preset** sets several rows at once (`Looks` in `tools/m2_host/r3hd_settings_page.h`):
+
+| | Original | Enhanced |
+|---|---|---|
+| Profile | Vanilla | HD+ (all corrections) |
+| Texture Filtering | Original | 16x Anisotropic |
+| Ambient Occlusion | Off | Baked, strength Normal |
+| Anti-aliasing (SMAA) | On | On |
+
+It is not stored. The row compares the others with this table and shows *Custom* when neither fits, as after a first start: HD+
+with 16x filtering, but without ambient occlusion. Resolution, frame rate, HUD Position and Skip Cutscenes are up to the player and
+stay as they are. The Settings app does not have this row, only the ones it sets.
 
 ## Ambient occlusion
 
@@ -633,7 +649,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
-The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`,
+The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`, `R3HD_NATIVE_FILTERING`,
 `R3HD_NATIVE_AO`, `R3HD_NATIVE_AO_STRENGTH` and `R3HD_NATIVE_AO_CHARACTERS` from the settings of the player. Change those in PC
 Settings, not by hand.
 
