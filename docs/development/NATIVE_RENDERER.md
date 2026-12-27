@@ -664,8 +664,11 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Linux tested with one graphics card (Radeon RX 9070 XT) and Mesa's software driver.
 - Larger textures of mods appear a moment after the level: until a picture is ready, the title's own texture is drawn.
 - Real-time ambient occlusion only sees what is on the screen: it changes at the edges of the picture and behind objects in front.
-- On Windows on ARM64 tested with one laptop (Snapdragon X1-26-100, Adreno X1-45) and only in the first level: 120 to 180 FPS
-  in 2560x1600. The driver ties the frame rate to the 60 Hz of the screen, also without V-Sync.
+- On Windows on ARM64 tested with one laptop (Snapdragon X1-26-100, Adreno X1-45) and only in the first level. In one place of
+  `intro_20`: 120 FPS with the preset Enhanced and 193 FPS with Original in 2560x1600, 298 FPS with Original in 720p. The
+  driver ties the frame rate on the screen to its 60 Hz, also without V-Sync, so this was measured with `R3HD_NATIVE_BENCH=30`.
+  Baked ambient occlusion takes 3 ms of a frame there. The emulated renderer shows a black screen on this laptop, although the
+  game runs; the cause is not known.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
