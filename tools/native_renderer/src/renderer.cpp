@@ -2530,7 +2530,10 @@ struct Renderer final : FrameResources {
       };
       AmbientOcclusion::View aoView;
       const Batch* aoLens = nullptr;
-      const int aoMode = g_ao;
+      // The music levels (sk8_*) are glowing tunnels in the dark: nothing to shade, so no effect and no baking there.
+      const bool musicLevel = std::tolower(static_cast<unsigned char>(fr.level[0])) == 's' &&
+                              std::tolower(static_cast<unsigned char>(fr.level[1])) == 'k' && fr.level[2] == '8' && fr.level[3] == '_';
+      const int aoMode = musicLevel ? 0 : int(g_ao);
       baked.NextFrame();
       std::array<double, 16> aoWorldView{};
       size_t aoAt = aoMode > 0 ? FindOcclusionPlace(fr, aoView.camera, aoLens, aoView.fog, aoView.glass) : 0;

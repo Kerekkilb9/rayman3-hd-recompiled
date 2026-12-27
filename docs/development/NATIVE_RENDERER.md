@@ -49,7 +49,7 @@ version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
 card, and up to about 1,050 MB with an integrated graphics card, which keeps its pictures there too. The use of VRAM was 370
 to 550 MB, with a texture mod up to 710 MB, at 1920x1200 to 2560x1600. In a session of 44 minutes through several levels on
 a Radeon RX 9070 XT (Linux, 2560x1440, no texture mod) it was 510 to 890 MB. Baked ambient occlusion adds up to about 100 MB
-per level on the disk.
+per level on the disk, and 225 MB in `ship_map`, by far the largest one found so far.
 
 **Graphics cards.** A Radeon 780M was measured in `intro_20` with baked ambient occlusion. The slowest five seconds took
 0.76 ms per million pixels, both at 1920x1200 and at 2560x1440. The other cards follow from the specifications in the
@@ -269,12 +269,19 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
 - V-Sync stays on with Frame Generation, which needs it for an even pace.
 
+## Texture filtering
+
+The title reads most textures of its levels without filtering, so they have hard pixels close up and flicker in the distance.
+This renderer keeps the hard pixels close up, only smooths their edges (`R3Tex` in `r3_common.hlsli`), and uses trilinear and
+16x anisotropic filtering in the distance. The HUD always gets the filtering of the title. PC Settings has no row for it:
+`plume_game_filtering` brings back the filtering of the title everywhere, `plume_anisotropy` changes the 16x.
+
 ## Ambient occlusion
 
 An addition, not part of the title, so it is off in all presets: **PC Settings > Graphics > Ambient Occlusion**. The player chooses
 between two methods, *Real-time* and *Baked*. The settings `plume_ao` (0 = off, 1 and 2 = real-time medium and high,
 3 = baked), `plume_ao_strength` (percent) and `plume_ao_characters` of the runtime are in its own overlay
-(`play.ps1 -DevOverlay`).
+(`play.ps1 -DevOverlay`). The music levels (`sk8_00`, `sk8_10`, `sk8_20`) get none: they are glowing tunnels in the dark.
 
 ### Real-time
 
@@ -321,8 +328,7 @@ while playing.
 3. The result is a sparse grid in world coordinates (`occlusion_bake.h` describes it), 8 to 100 MB per level. It is kept in
    `cache/native_renderer_ao` and is made again when the level file or the method changes. **Private data, never share it.**
    Until it is there, the picture is without shadows. The grid is counted from the middle of the level (`BakedAo::origin`) and
-   has room for 7168 x 7168 x 3584 units, because `sk8_00`, `sk8_10`, `sk8_20` and `ship_map` are far from the origin of the
-   world.
+   has room for 7168 x 7168 x 3584 units, because `ship_map` does not fit when it is counted from the origin of the world.
 4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass.
 
 Why a grid and not a light map: the title's meshes have no second set of texture coordinates, and its triangles are too
