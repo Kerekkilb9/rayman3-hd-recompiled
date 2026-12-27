@@ -27,6 +27,7 @@
 #include <SDL3/SDL.h>
 #endif
 
+#include "platform.h"
 #include "renderer.h"
 
 REXCVAR_DEFINE_STRING(r3hd_renderer, "xenos", "Plume", "Renderer: xenos = emulated GPU, plume = native renderer")
@@ -230,6 +231,21 @@ void BuildOverlay() {  // UI thread
   g_requested = false;
 }
 
+// PC Settings shows what the session runs (R3HD_PCSET_SESSION, made by the launcher from the stored settings).
+void SayRunning(const std::string& renderer) {
+  const char* v = std::getenv("R3HD_PCSET_SESSION");
+  std::string session = v ? v : "";
+  const std::string stored = "renderer=native";
+  const size_t at = session.find(stored);
+  if (at == std::string::npos) return;
+  session.replace(at, stored.size(), "renderer=" + renderer);
+#ifdef _WIN32
+  _putenv_s("R3HD_PCSET_SESSION", session.c_str());
+#else
+  setenv("R3HD_PCSET_SESSION", session.c_str(), 1);
+#endif
+}
+
 }  // namespace
 
 void Configure(rex::RuntimeConfig& config) {
@@ -238,6 +254,13 @@ void Configure(rex::RuntimeConfig& config) {
     renderer = env;
   if (renderer != "plume" || config.graphics) {
     REXLOG_INFO("R3PLUME renderer=xenos");
+    return;
+  }
+  // The emulated GPU can only be left out before the game starts, so the graphics card is checked here already.
+  if (const std::string why = r3plume::WhyUnusable(); !why.empty()) {
+    REXLOG_ERROR("R3PLUME renderer=xenos, the native one can not be used: {}", why);
+    SayRunning("emulated");
+    if (!std::getenv("R3HD_NONINTRUSIVE")) r3plume::platform::Notice(why.c_str());  // nobody answers in a hidden test run
     return;
   }
   config.graphics = rex::system::LoadGpuPlugin("xenos", "null");

@@ -169,6 +169,9 @@ bool ShaderPorted(bool pixel, int index);
 float SceneScale();
 
 // Starts the renderer thread (once). gameWindow = HWND of the game window.
+// Before Start: opens the graphics card and looks whether it can do what this renderer needs. Empty = yes, otherwise a text
+// for the player. Start uses the card that was opened here.
+std::string WhyUnusable();
 void Start(void* gameWindow = nullptr);
 
 // Value of a plume_* setting; app_bridge.cpp owns the settings.

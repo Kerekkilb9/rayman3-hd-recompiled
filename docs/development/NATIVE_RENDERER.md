@@ -45,6 +45,10 @@ version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 **What the code asks for:** the interfaces (feature level 12_0 is not needed), the instructions of the processor and the
 version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
 
+**If something is missing**, a message names the graphics card and what it lacks, and the game starts with the emulated
+renderer (`WhyUnusable`). The card is opened before the title starts, because the emulated GPU can only be left out then.
+With `R3HD_NATIVE_TEST_OLD_CARD=1` every card counts as too old, to see the message.
+
 **Memory.** Windows takes about 3.5 GB after its start. The game took up to about 650 MB of RAM with a dedicated graphics
 card, and up to about 1,050 MB with an integrated graphics card, which keeps its pictures there too. The use of VRAM was 370
 to 550 MB, with a texture mod up to 710 MB, at 1920x1200 to 2560x1600. In a session of 44 minutes through several levels on

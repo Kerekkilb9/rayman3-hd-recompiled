@@ -96,4 +96,6 @@ void ErrorBox(void* window, const char* text) {
   MessageBoxA(static_cast<HWND>(window), text, "Rayman 3 HD", MB_OK | MB_ICONERROR);
 }
 
+void Notice(const char* text) { MessageBoxA(nullptr, text, "Rayman 3 HD", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND); }
+
 }  // namespace r3plume::platform

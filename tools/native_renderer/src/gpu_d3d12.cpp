@@ -45,6 +45,8 @@ class D3D12Backend final : public GpuBackend {
 
   std::string Attach(RenderDevice* device, FILE* log) override {
     device_ = static_cast<D3D12Device*>(device);
+    // Plume opens such a card as well, and then the driver refuses every shader (Intel graphics of 2013, GeForce 400 and 500).
+    if (device_->shaderModel < D3D_SHADER_MODEL_6_0) return "Shader Model 6.0";
     if (log) std::fprintf(log, "pictures without waiting for the screen (tearing): %s\n", device_->renderInterface->allowTearing ? "yes" : "no");
     if (g_debug && SUCCEEDED(device_->d3d->QueryInterface(IID_PPV_ARGS(&info_)))) {
       info_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, FALSE);
@@ -53,6 +55,25 @@ class D3D12Backend final : public GpuBackend {
       if (log) std::fprintf(log, "D3D12 validation layer active\n");
     }
     return {};
+  }
+
+  std::string WhyNoDevice() const override {
+    // Plume needs ID3D12Device8, which older versions of Windows do not have, whatever the card can do.
+    IDXGIFactory1* factory = nullptr;
+    bool plain = false;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+      IDXGIAdapter1* adapter = nullptr;
+      for (UINT i = 0; !plain && factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 desc{};
+        adapter->GetDesc1(&desc);
+        // Without a place for the device it only answers whether it could make one.
+        plain = !(desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) &&
+                SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr));
+        adapter->Release();
+      }
+      factory->Release();
+    }
+    return plain ? "Windows 10 version 2004 or newer" : "Direct3D 12 with feature level 11_0";
   }
 
   bool Valid(const RenderPipeline* pipeline) const override {

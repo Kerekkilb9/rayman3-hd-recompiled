@@ -25,6 +25,9 @@ class GpuBackend {
   // After the device was created. log: native_renderer.log, or nullptr. Returns what is missing (empty = usable).
   virtual std::string Attach(plume::RenderDevice* device, FILE* log) = 0;
 
+  // Plume could not open any graphics card: what is missing, in words for the player.
+  virtual std::string WhyNoDevice() const = 0;
+
   // Plume returns an object even when the driver has refused it.
   virtual bool Valid(const plume::RenderPipeline* pipeline) const = 0;
   virtual bool Valid(const plume::RenderTexture* texture) const = 0;

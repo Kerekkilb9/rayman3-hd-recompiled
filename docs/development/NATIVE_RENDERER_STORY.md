@@ -193,6 +193,9 @@ These rules come from decisions made on the way:
 - **Snowballs broke in a strange way.** This appeared after more than 43,000 functions of the game had been changed to a
   faster form. It happened rarely, and no test found the function that caused it. So the change was taken back for
   everything except functions that draw. It has not happened since.
+- **A graphics card that was too old only gave a dark window.** The message about it told the player to choose the other
+  renderer in the settings. But without a picture nobody could open them. Now the card is checked before the game starts. If
+  it cannot do what is needed, a message says so and the game starts with the emulated renderer by itself.
 - **"New game" pressed OK 60 times per second.** On the page for the name, the game ignores that no key was pressed and
   reads a value that another function happened to leave in memory. Our faster functions left a different value there. The
   original port is not affected.

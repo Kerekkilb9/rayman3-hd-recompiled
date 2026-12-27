@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 
+#include <SDL3/SDL.h>
 #include <rex/logging.h>
 
 #include "app_bridge.h"
@@ -86,6 +87,11 @@ bool KeyHeld(int key) { return r3port::KeyHeld(key); }
 void ErrorBox(void*, const char* text) {
   REXLOG_ERROR("R3PLUME {}", text);
   std::fprintf(stderr, "%s\n", text);
+}
+
+void Notice(const char* text) {
+  std::fprintf(stderr, "%s\n", text);
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Rayman 3 HD", text, nullptr);
 }
 
 }  // namespace r3plume::platform

@@ -335,6 +335,28 @@ std::string ChosenCard(const std::vector<std::string>& names) {
   return {};
 }
 
+// The graphics card with its device. It is opened before the game starts, to see whether it is good enough.
+struct Card {
+  std::unique_ptr<GpuBackend> gpu = CreateBackend();
+  std::unique_ptr<RenderInterface> api;
+  std::unique_ptr<RenderDevice> device;
+  std::string name, missing;  // missing: empty = usable
+};
+std::unique_ptr<Card> g_card;  // from WhyUnusable to Init
+
+std::unique_ptr<Card> OpenCard() {
+  auto c = std::make_unique<Card>();
+  c->api = c->gpu->CreateInterface();
+  if (c->api) c->device = c->api->createDevice(ChosenCard(c->api->getDeviceNames()));
+  if (c->device) c->name = c->device->getDescription().name;
+  else if (c->api && !c->api->getDeviceNames().empty()) c->name = c->api->getDeviceNames().front();
+  c->missing = c->device ? c->gpu->Attach(c->device.get(), DebugLog()) : c->gpu->WhyNoDevice();
+  // R3HD_NATIVE_TEST_OLD_CARD=1: as if the card was too old, to see the message and the change to the other renderer.
+  if (const char* v = std::getenv("R3HD_NATIVE_TEST_OLD_CARD"); v && *v == '1')
+    c->missing = "nothing, this is a test (R3HD_NATIVE_TEST_OLD_CARD)";
+  return c;
+}
+
 // What the CPU writes while it records a frame and the GPU reads while it draws it. There are two, so that one can be
 // filled while the GPU reads the other. Targets and textures exist once: the GPU draws the frames one after another.
 struct FrameResources {
@@ -1876,9 +1898,11 @@ struct Renderer final : FrameResources {
       error = title.error;
       return false;
     }
-    api = gpu->CreateInterface();
-    if (api) device = api->createDevice(ChosenCard(api->getDeviceNames()));
-    error = device ? gpu->Attach(device.get(), DebugLog()) : std::string("no usable graphics card");
+    const std::unique_ptr<Card> card = g_card ? std::move(g_card) : OpenCard();
+    gpu = std::move(card->gpu);
+    api = std::move(card->api);
+    device = std::move(card->device);
+    error = card->missing;
     if (!error.empty()) return false;
     if (FILE* f = DebugLog()) {
       std::fprintf(f, "graphics card: %s, out of:", device->getDescription().name.c_str());
@@ -3007,7 +3031,7 @@ void ThreadMain(void* window) {
   g_cv.notify_all();
   if (!ok) {
     const std::string text = std::string("The native renderer could not start (") + r.gpu->Name() +
-                             (r.error.empty() ? "" : ": " + r.error) + "). Choose the renderer \"Emulated\" in PC Settings.";
+                             (r.error.empty() ? "" : ": " + r.error) + "). Close the game and choose the renderer \"Emulated\" in the Settings app.";
     if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text.c_str()), std::fflush(f);
     platform::ErrorBox(window, text.c_str());
     return;
@@ -3135,6 +3159,20 @@ float SceneScale() { return g_sceneScaleY.load(); }
 bool ShaderPorted(bool pixel, int index) {
   if (index <= 0) return false;
   return (pixel ? TitleShaders().ps : TitleShaders().vs)[index - 1].code.data != nullptr;
+}
+
+std::string WhyUnusable() {
+  const std::string end = "\n\nTo stop this message, open PC Settings (F4) > Graphics and set Renderer to \"Emulated (stable)\".";
+  if (const std::string& error = TitleShaders().error; !error.empty())
+    return "The Native renderer can not start, so the game uses the Emulated renderer.\n\nReason: " + error + end;
+  g_card = OpenCard();
+  if (g_card->missing.empty()) return {};
+  const std::string text = "Your graphics card can not run the Native renderer, so the game uses the Emulated renderer.\n\n"
+                           "Graphics card: " + (g_card->name.empty() ? "none found" : g_card->name) +
+                           "\nMissing: " + g_card->missing + "\n\nA newer graphics driver may help." + end;
+  if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text.c_str()), std::fflush(f);
+  g_card.reset();
+  return text;
 }
 
 void Start(void* gameWindow) {

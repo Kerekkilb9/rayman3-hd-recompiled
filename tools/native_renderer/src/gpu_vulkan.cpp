@@ -28,7 +28,8 @@ class VulkanBackend final : public GpuBackend {
 
   std::string Attach(RenderDevice* device, FILE* log) override {
     auto* vulkan = static_cast<VulkanDevice*>(device);
-    if (!vulkan->isValid()) return "a Vulkan device";
+    if (!vulkan->isValid()) return WhyNoDevice();
+    if (vulkan->physicalDeviceProperties.apiVersion < VK_API_VERSION_1_2) return "Vulkan 1.2";
     device_ = vulkan;
     if (log) {
       const VkPhysicalDeviceProperties& p = device_->physicalDeviceProperties;
@@ -38,6 +39,8 @@ class VulkanBackend final : public GpuBackend {
     }
     return device_->pushDescriptorSupported ? "" : "VK_KHR_push_descriptor";  // root descriptors of Plume
   }
+
+  std::string WhyNoDevice() const override { return "Vulkan 1.2 with its usual extensions"; }
 
   bool Valid(const RenderPipeline* pipeline) const override {
     if (!pipeline) return false;

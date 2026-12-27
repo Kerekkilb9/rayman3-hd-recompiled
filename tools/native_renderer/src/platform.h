@@ -28,5 +28,6 @@ void PumpMessages();  // messages of the renderer thread (Windows)
 double RefreshRate(void* window);  // Hz, 0 = unknown
 bool KeyHeld(int key);  // virtual key code, while the game window is active
 void ErrorBox(void* window, const char* text);
+void Notice(const char* text);  // UI thread, before the game window exists; returns after OK
 
 }  // namespace r3plume::platform
