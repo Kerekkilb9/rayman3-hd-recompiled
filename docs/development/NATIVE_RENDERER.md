@@ -38,9 +38,9 @@ version of 2003, are in the [story](NATIVE_RENDERER_STORY.md#performance).
 | Graphics card | GeForce GTX 650, Radeon HD 7750 | GeForce GTX 950, Radeon RX 460, Iris Xe (96 EU) |
 | Its interface on Windows | Direct3D 12 with feature level 11_0 and Shader Model 6.0 | the same |
 | Its interface on Linux | Vulkan 1.2 with `VK_KHR_push_descriptor` | the same |
-| Memory of the graphics card (VRAM) | 1 GB | 2 GB |
-| RAM, with a dedicated graphics card | 6 GB | 8 GB |
-| RAM, with an integrated graphics card | 8 GB | 16 GB |
+| Memory of the graphics card (VRAM) | 1 GB | 2 GB or more|
+| RAM, with a dedicated graphics card | 6 GB | 8 GB or more|
+| RAM, with an integrated graphics card | 8 GB | 16 GB  or more|
 
 **What the code asks for:** the interfaces (feature level 12_0 is not needed), the instructions of the processor and the
 version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
