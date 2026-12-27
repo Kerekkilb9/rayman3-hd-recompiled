@@ -421,11 +421,12 @@ bool FillBrick(int bx, int by, int bz, const std::vector<Sample>& samples, const
   return darkest < kOpen;
 }
 
-constexpr uint32_t kMagic = 0x4F413352, kVersion = 5;  // "R3AO"; the version changes with the method or the format
+constexpr uint32_t kMagic = 0x4F413352, kVersion = 6;  // "R3AO"; the version changes with the method or the format
 struct Header {
   uint32_t magic = kMagic, version = kVersion;
   uint64_t source = 0;
-  uint32_t bricks = 0, brickBytes = kAoBrickBytes, objects = 0, reserved = 0;
+  uint32_t bricks = 0, brickBytes = kAoBrickBytes, objects = 0;
+  int32_t origin[3] = {};
 };
 
 FILE* Open(const std::filesystem::path& path, bool write) {
@@ -538,12 +539,21 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
 
   // 2. Which bricks each point touches. A point counts for its 8 voxels, and a brick shares its last layer with the next.
   // No value of a brick can be darker than its darkest point, so bricks without a dark point are left out here already.
+  // They are counted from the middle one of the dark points: a sky far away does not move it.
+  for (int k = 0; k < 3; ++k) {
+    std::vector<float> dark;
+    for (const Sample& s : samples)
+      if (s.open < kOpen) dark.push_back(s.p[k]);
+    if (dark.empty()) break;
+    std::nth_element(dark.begin(), dark.begin() + ptrdiff_t(dark.size() / 2), dark.end());
+    out.origin[k] = int(std::floor(dark[dark.size() / 2] / (kAoVoxel * kAoCells)));
+  }
   const auto bricksOf = [&](const Sample& s, auto&& f) {
     int lo[3], hi[3];
     for (int k = 0; k < 3; ++k) {
       const int v = int(std::floor(s.p[k] / kAoVoxel));
-      lo[k] = FloorDiv(v - 1, kAoCells);
-      hi[k] = FloorDiv(v + 1, kAoCells);
+      lo[k] = FloorDiv(v - 1, kAoCells) - out.origin[k];
+      hi[k] = FloorDiv(v + 1, kAoCells) - out.origin[k];
     }
     for (int z = lo[2]; z <= hi[2]; ++z)
       for (int y = lo[1]; y <= hi[1]; ++y)
@@ -586,8 +596,9 @@ bool BakeOcclusion(const LevelGeometry& level, const std::vector<uint8_t>& movin
   Parallel(threads, prepare, [&](unsigned) {
     for (size_t i; (i = next.fetch_add(1)) < bricks.size() && !cancel;) {
       const uint32_t key = bricks[i].key, *const first = touch.data() + bricks[i].first;
-      keep[i] = FillBrick(int(key & 1023) - 512, int((key >> 10) & 1023) - 512, int(key >> 20) - 512, samples, first,
-                          first + bricks[i].count, all.data() + i * kAoBrickBytes);
+      keep[i] = FillBrick(int(key & 2047) - kAoSide + out.origin[0], int((key >> 11) & 2047) - kAoSide + out.origin[1],
+                          int(key >> 22) - kAoHeight + out.origin[2], samples, first, first + bricks[i].count,
+                          all.data() + i * kAoBrickBytes);
     }
   });
   if (cancel) return false;
@@ -610,6 +621,7 @@ bool SaveBakedAo(const std::filesystem::path& file, uint64_t source, const Baked
   h.source = source;
   h.bricks = uint32_t(ao.keys.size());
   h.objects = uint32_t(ao.moving.size());
+  std::copy_n(ao.origin, 3, h.origin);
   bool ok = std::fwrite(&h, sizeof h, 1, f) == 1;
   ok = ok && std::fwrite(ao.keys.data(), 4, ao.keys.size(), f) == ao.keys.size();
   ok = ok && std::fwrite(ao.moving.data(), 1, ao.moving.size(), f) == ao.moving.size();
@@ -631,6 +643,7 @@ bool LoadBakedAo(const std::filesystem::path& file, uint64_t source, BakedAo& ao
   bool ok = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == want.magic && h.version == want.version && h.source == source &&
             h.brickBytes == kAoBrickBytes && size == sizeof h + h.objects + uint64_t(h.bricks) * (4 + kAoBrickBytes);
   if (ok) {
+    std::copy_n(h.origin, 3, ao.origin);
     ao.keys.resize(h.bricks);
     ao.texels.resize(size_t(h.bricks) * kAoBrickBytes);
     ao.moving.resize(h.objects);

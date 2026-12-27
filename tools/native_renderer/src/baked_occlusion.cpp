@@ -379,6 +379,7 @@ void BakedOcclusion::Upload(plume::RenderCommandList* list) {
   }
   if (!next_.atlas) {
     next_.depth = layers * kLayer;
+    std::copy_n(incoming_.origin, 3, next_.origin);
     next_.atlas = device_->createTexture(RenderTextureDesc::Texture3D(kSide, kSide, next_.depth, 1, RenderFormat::R8G8B8A8_UNORM));
     next_.atlasView = next_.atlas->createTextureView(RenderTextureViewDesc::Texture3D(RenderFormat::R8G8B8A8_UNORM));
     next_.entries = kTableWidth;
@@ -442,7 +443,8 @@ BakedOcclusion::Consts BakedOcclusion::Constants(const std::array<double, 16>& v
     c.rayX[i] = float(r[3 * i]);
     c.rayY[i] = float(r[3 * i + 1]);
     c.rayZ[i] = float(r[3 * i + 2]);
-    c.eye[i] = float(-(r[3 * i] * vp[3] + r[3 * i + 1] * vp[7] + r[3 * i + 2] * vp[15]));
+    c.eye[i] = float(-(r[3 * i] * vp[3] + r[3 * i + 1] * vp[7] + r[3 * i + 2] * vp[15]) -
+                     double(grid_.origin[i]) * kAoCells * kAoVoxel);
   }
   c.rect[0] = 2.0f / view.w;
   c.rect[1] = -2.0f / view.h;

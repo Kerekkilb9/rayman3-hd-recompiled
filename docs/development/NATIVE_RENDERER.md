@@ -47,8 +47,9 @@ version of Windows (Plume uses `ID3D12Device8`). The number of cores is a guess.
 
 **Memory.** Windows takes about 3.5 GB after its start. The game took up to about 650 MB of RAM with a dedicated graphics
 card, and up to about 1,050 MB with an integrated graphics card, which keeps its pictures there too. The use of VRAM was 370
-to 550 MB, with a texture mod up to 710 MB. This was measured in few levels, at 1920x1200 to 2560x1600. Baked ambient
-occlusion adds up to about 60 MB per level on the disk.
+to 550 MB, with a texture mod up to 710 MB, at 1920x1200 to 2560x1600. In a session of 44 minutes through several levels on
+a Radeon RX 9070 XT (Linux, 2560x1440, no texture mod) it was 510 to 890 MB. Baked ambient occlusion adds up to about 100 MB
+per level on the disk.
 
 **Graphics cards.** A Radeon 780M was measured in `intro_20` with baked ambient occlusion. The slowest five seconds took
 0.76 ms per million pixels, both at 1920x1200 and at 2560x1440. The other cards follow from the specifications in the
@@ -68,7 +69,8 @@ one counts. At 60 FPS a frame has 16.7 ms.
 Theory is a rough guide. For a GeForce RTX 5070 Laptop the same calculation gives 3.6 ms at 1440p, but 0.47 ms were measured. It
 says nothing about drivers, and old ones can lack something that the specification promises. HD Graphics 530 should start the
 game, but would miss 60 FPS at 720p in heavy places. Real-time ambient occlusion costs much more than the baked one and is not
-part of these numbers.
+part of these numbers. Much smoke close to the camera costs more than anything in `intro_20`: on the Radeon RX 9070 XT it took
+1.7 ms at 1440p in `wood_11`, and usual places took 0.25 to 0.45 ms. This has not been measured on a slow card yet.
 
 ## How a frame is drawn
 
@@ -316,9 +318,11 @@ while playing.
 2. `occlusion_bake.cpp` puts points on its surfaces, 0.45 units apart, and 128 rays go out from each of them.
    `occlusion_tracer.cpp` lets the graphics card trace the rays (`r3_bake_rays.hlsl`), because they are about 95 % of the
    work. The processor does the rest on half of its threads with the lowest priority, and the rays too if the card cannot.
-3. The result is a sparse grid in world coordinates (`occlusion_bake.h` describes it), 16 to 70 MB per level. It is kept in
+3. The result is a sparse grid in world coordinates (`occlusion_bake.h` describes it), 8 to 100 MB per level. It is kept in
    `cache/native_renderer_ao` and is made again when the level file or the method changes. **Private data, never share it.**
-   Until it is there, the picture is without shadows.
+   Until it is there, the picture is without shadows. The grid is counted from the middle of the level (`BakedAo::origin`) and
+   has room for 7168 x 7168 x 3584 units, because `sk8_00`, `sk8_10`, `sk8_20` and `ship_map` are far from the origin of the
+   world.
 4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass.
 
 Why a grid and not a light map: the title's meshes have no second set of texture coordinates, and its triangles are too

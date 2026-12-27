@@ -25,15 +25,18 @@ constexpr int kAoBrick = 8, kAoCells = kAoBrick - 1;  // voxels per axis stored 
 constexpr uint32_t kAoBrickBytes = kAoBrick * kAoBrick * kAoBrick * 2 * 4;  // RGBA8: +x +y +z, then a second block -x -y -z
 
 struct BakedAo {
-  std::vector<uint32_t> keys;  // per brick: AoBrickKey of its position
+  int origin[3] = {};  // in bricks: the middle of the level. Some levels are far away from the origin of the world
+  std::vector<uint32_t> keys;  // per brick: AoBrickKey of its position from there
   std::vector<uint8_t> texels;  // per brick: kAoBrickBytes, x fastest, then y, z
   std::vector<uint8_t> moving;  // per object of the level: 1 = it moves or breaks in the game and casts nothing
 };
 
-// Position of a brick (in bricks) in 10 bits per axis. 0xFFFFFFFF = outside of the range that can be stored.
+// Position of a brick (in bricks from BakedAo::origin) in 11 bits for x and y, 10 for z: 7168 x 7168 x 3584 units.
+// 0xFFFFFFFF = outside of this range.
+constexpr int kAoSide = 1024, kAoHeight = 512;  // half of it, in bricks
 constexpr uint32_t AoBrickKey(int x, int y, int z) {
-  const unsigned a = unsigned(x + 512), b = unsigned(y + 512), c = unsigned(z + 512);
-  return (a | b | c) > 1023 ? 0xFFFFFFFFu : a | (b << 10) | (c << 20);
+  const unsigned a = unsigned(x + kAoSide), b = unsigned(y + kAoSide), c = unsigned(z + kAoHeight);
+  return a >= 2 * kAoSide || b >= 2 * kAoSide || c >= 2 * kAoHeight ? 0xFFFFFFFFu : a | (b << 11) | (c << 22);
 }
 
 // What a tracer needs, in the layout of shaders/r3_bake_rays.hlsl.

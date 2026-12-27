@@ -81,6 +81,7 @@ class BakedOcclusion {
     std::unique_ptr<plume::RenderTexture> atlas, table;
     std::unique_ptr<plume::RenderTextureView> atlasView;
     uint32_t entries = 0, depth = 0;
+    int origin[3] = {};  // BakedAo::origin
   };
   bool CreatePipeline();
   void Upload(plume::RenderCommandList* list);  // a part of `incoming_` per frame

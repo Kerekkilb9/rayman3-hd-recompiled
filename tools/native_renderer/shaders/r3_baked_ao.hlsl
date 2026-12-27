@@ -12,7 +12,7 @@ struct R3BakedConsts {  // BakedOcclusion::Consts
     float4 rayX;  // xyz: world direction per unit of ndc x and view depth
     float4 rayY;
     float4 rayZ;
-    float4 eye;  // xyz: camera in the world
+    float4 eye;  // xyz: camera, from the middle of the level (BakedAo::origin)
     float4 rect;  // pixel -> ndc: xy * pixel + zw
     float4 depthFog;  // view depth = x / (depth - y); z, w: end of the fog, 1 / its length (0 = no fog)
     float4 atlas1;  // xyz: 1 / size of the atlas in texels, w: exponent
@@ -50,9 +50,9 @@ float R3Open(int2 p) {
 
     const float3 g = (r3Eye.xyz + at) / kVoxel;
     const int3 brick = int3(floor(g / kCells));
-    const uint3 b = uint3(brick + 512);
-    if (any(b > 1023)) return 1.0;
-    const uint key = b.x | (b.y << 10) | (b.z << 20);
+    const uint3 b = uint3(brick + int3(1024, 1024, 512));  // AoBrickKey
+    if (any(b > uint3(2047, 2047, 1023))) return 1.0;
+    const uint key = b.x | (b.y << 11) | (b.z << 22);
     uint slot = 0xFFFFFFFF;
     uint i = (key * 2654435761u) >> 7;
     for (uint k = 0; k < 24; ++k, ++i) {
