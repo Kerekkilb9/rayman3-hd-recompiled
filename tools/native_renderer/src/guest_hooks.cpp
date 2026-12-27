@@ -607,6 +607,8 @@ struct TexMemo {
 };
 TexMemo g_texMemo[256];
 
+bool g_textureOfHud = false;  // TextureFor is called for a draw of the HUD or of a menu
+
 uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
   if (!texObj) return 0;
   // The same texture again in this frame: enough that its header did not change.
@@ -660,6 +662,14 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
         return 0;
       }
       return key;  // keep the previous version
+    }
+    if (g_textureOfHud && ti.width == 512 && ti.height == 512 && r3plume::IsDXT5(ti)) {  // the health bars, health_bar.h
+      std::vector<uint8_t> rgba;
+      r3plume::DecodeTexture(ti, up.raw, rgba);
+      if (r3plume::ThickenRails(rgba)) {
+        up.rgba = std::move(rgba);
+        up.raw.clear();
+      }
     }
     if (!dynamic) {
       g_texPrint[key] = print ? print : TexturePrint(ti);
@@ -1390,6 +1400,7 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
   batch.hud = vsId.role == 4;
   g_missVs = vsId.index;
   g_missPs = psId.index;
+  g_textureOfHud = batch.hud;
   for (unsigned i = 0; i < 4 && kind == 0; ++i)
     if ((psId.samplers & (1u << i)) && !(psId.role == 5 && i == 1)) {  // soft particles: scene depth in slot 1 (below)
       const unsigned obj = Be32(d + kOffTex + 4 * i);
@@ -1402,6 +1413,7 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
       }
     }
   g_missVs = g_missPs = -1;
+  g_textureOfHud = false;
   // Sampler state from the fetch constants in the device (SetSamplerState changes them): dword 0 bits 10-12 / 13-15 =
   // addressing x / y, dword 3 bits 19-20 / 21-22 / 23-24 = mag / min / mip filter, 25-27 = anisotropy.
   for (unsigned i = 0; i < 4; ++i) {
