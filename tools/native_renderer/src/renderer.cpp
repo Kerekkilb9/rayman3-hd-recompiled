@@ -261,6 +261,16 @@ int Bench() {
   return g_vsync || g_frameGen ? 0 : shown;
 }
 
+// R3HD_NATIVE_TEST_SLOW_CPU=5, to measure two frames in work: recording a frame takes 5 ms longer, as on a slow processor,
+// and every 15 s the renderer changes between one and two frames in work. 0 = off.
+double TestSlowCpu() {
+  static const double ms = [] {
+    const char* v = std::getenv("R3HD_NATIVE_TEST_SLOW_CPU");
+    return v ? std::clamp(std::atof(v), 0.0, 50.0) : 0.0;
+  }();
+  return ms;
+}
+
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
 void SetOption(const char* setting, int v) {
   if (!r3port::SetSetting(setting, v)) SetHostOption(setting, v);
@@ -397,18 +407,18 @@ struct FrameResources {
 struct VsyncLoad {
   using Clock = std::chrono::steady_clock;
   double cpu = 0, gpu = 0;  // ms since the last decision; gpu stays 0 if the driver has no time stamps
-  int frames = 0, missed = 0, windows = 0;
-  Clock::time_point last{}, since = Clock::now();
+  int frames = 0, ready = 0, windows = 0;
+  Clock::time_point since = Clock::now();
 
   void Reset() {
     cpu = gpu = 0;
-    frames = missed = 0;
+    frames = ready = 0;
     since = Clock::now();
   }
   // A new frame of the title. waited: it was there before the renderer asked for it, so the title is not what limits.
+  // The average counts, not single long frames: without a fixed pace every frame can be late by a little.
   void Frame(bool waited, double refreshMs, bool possible) {
     const auto now = Clock::now();
-    const double ms = std::chrono::duration<double, std::milli>(now - std::exchange(last, now)).count();
     if (!possible) {
       g_behind = false;
       windows = 0;
@@ -416,19 +426,20 @@ struct VsyncLoad {
       return;
     }
     ++frames;
-    if (waited && ms > 1.2 * refreshMs) ++missed;
+    if (waited) ++ready;
     if (now - since < std::chrono::milliseconds(500) || frames < 5) return;
     const double work = (cpu + gpu) / frames;
+    const double pace = std::chrono::duration<double, std::milli>(now - since).count() / frames;
     bool other;  // speaks for a change
     if (g_behind) other = gpu > 0 && work < 0.7 * refreshMs;
-    else other = missed * 20 >= frames && (gpu > 0 ? work > 0.8 * refreshMs : missed * 4 >= frames);
+    else other = ready * 10 >= frames * 8 && pace > 1.04 * refreshMs && (gpu <= 0 || work > 0.8 * refreshMs);
     windows = other ? windows + 1 : 0;
     if (windows >= (g_behind ? 6 : 2)) {
       windows = 0;
       g_behind = !g_behind;
       if (FILE* f = DebugLog()) {
-        std::fprintf(f, "V-Sync: %s frame%s in work (CPU %.1f + GPU %.1f ms, one refresh %.1f ms, %d of %d frames too late)\n",
-                     g_behind ? "two" : "one", g_behind ? "s" : "", cpu / frames, gpu / frames, refreshMs, missed, frames);
+        std::fprintf(f, "V-Sync: %s frame%s in work (CPU %.1f + GPU %.1f ms, a frame every %.1f ms, one refresh %.1f ms)\n",
+                     g_behind ? "two" : "one", g_behind ? "s" : "", cpu / frames, gpu / frames, pace, refreshMs);
         std::fflush(f);
       }
     }
@@ -2611,6 +2622,11 @@ struct Renderer final : FrameResources {
   bool Draw(const Frame& fr, bool capture = false, bool generate = false) {
     BeginFrame();
     const auto t0 = std::chrono::steady_clock::now();
+    if (const double slow = TestSlowCpu()) {
+      static auto changed = t0;
+      if (t0 - changed > std::chrono::seconds(15)) changed = t0, g_twoFrames = !g_twoFrames;
+      while (MsSince(t0) < slow) {}
+    }
     realPending = false;
     if (generate) {  // a capture gets the real frame, not the intermediate one
       std::lock_guard<std::mutex> l(g_mu);

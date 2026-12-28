@@ -137,9 +137,9 @@ to the shaders.
 - **Pipelines** belong to a number of samples. They are a kind of their own (`KindOf`), and the list of known pipelines is
   prepared for the chosen number at the start, or at once when the player changes it.
 - **SMAA stays useful.** MSAA only sees the edges of triangles. SMAA also smooths the edges inside textures (leaves, fences).
-- **Time** (28 December 2026, one place in `intro_20`, time of the graphics card for a whole frame, before the two copies above were
-  removed): on the Radeon 780M in 1920x1200 1.68 ms without any smoothing, 1.97 ms with SMAA, and with MSAA alone 2.56 ms (2x),
-  3.55 ms (4x) and 5.48 ms (8x). On the GeForce RTX 5070 Laptop in 720p 4x adds 0.09 ms.
+- **Time** (28 December 2026, one place in `intro_20`, time of the graphics card for a whole frame):
+  on the Radeon 780M in 1920x1200 1.52 ms without any smoothing, 1.82 ms with SMAA, and with MSAA alone 2.15 ms (2x), 3.25 ms
+  (4x) and 5.42 ms (8x). 2x together with SMAA takes 2.71 ms. On the GeForce RTX 5070 Laptop in 720p 4x adds 0.09 ms.
 - **Memory:** 4x needs about 95 MB at 1080p, 170 MB at 1440p and 380 MB at 4K.
 - A graphics card that cannot do the chosen number gets the next lower one. `Ctrl+M` (with `R3HD_NATIVE_DEBUG=1`) goes through
   the numbers while the game runs, and the performance log has the time of the resolves as *MSAA resolve*.
@@ -186,8 +186,10 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
 one refresh of the screen, the renderer misses refreshes although the card alone may be fast enough. Then it uses two
 frames in work with V-Sync too (`VsyncLoad`, `g_behind`):
 
-- It decides twice per second. Two frames start after about a second with missed refreshes, and end when the work of both has
+- It decides twice per second. Two frames start after about a second with frames that come too late, and end when the work of both has
   taken less than 70 % of a refresh for three seconds. The native renderer log has a line for each change.
+- `R3HD_NATIVE_TEST_SLOW_CPU=5` makes the recording 5 ms longer and changes between one and two frames every 15 s, to
+  measure this on a PC with a fast processor.
 - A frame of the game that is taken early would only wait in the queue with old controller input. So the renderer takes it
   when there is just enough time left to record it before the card is free (`BeginFrame`).
 - The picture of the window is asked for just before the final pass. Vulkan waits there until the screen has released one,
