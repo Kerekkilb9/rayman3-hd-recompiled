@@ -73,7 +73,9 @@ add_subdirectory("${R3NR_EXTERNAL}/plume" plume EXCLUDE_FROM_ALL)
 include("${R3NR_EXTERNAL}/plume/examples/cmake/PlumeShaders.cmake")
 plume_shaders_init()
 # Plume compiles a shader again only when its own file has changed. Here also when one of the common ones has.
-file(GLOB R3NR_HLSLI CONFIGURE_DEPENDS "${R3NR}/shaders/*.hlsli")
+# Without CONFIGURE_DEPENDS: with it a dry run of Ninja always wants to run CMake again, and the check of the Linux build
+# (r3hd_linux_build.py gamesync) takes that for work left over. The build scripts run CMake every time anyway.
+file(GLOB R3NR_HLSLI "${R3NR}/shaders/*.hlsli")
 function (plume_compile_shader TARGET_NAME SHADER_SOURCE SHADER_TYPE OUTPUT_NAME ENTRY_POINT)
   _plume_compile_shader(${ARGV})
   foreach (KIND dxil spirv)
