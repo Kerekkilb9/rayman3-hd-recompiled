@@ -4,7 +4,7 @@ This document tells why the native renderer exists, why it uses the tools it use
 it fast, and what is planned. You do not need to be a programmer to read it. How the renderer works inside and how to
 build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 25 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
+State: 28 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
 
 ## Words used here
 
@@ -39,7 +39,11 @@ Two steps:
    Reached closely enough. At the first measurement the graphics card had 5.5 times as much work as with the PC version.
    Now it has 2.9 times as much, or 2.4 times with anti-aliasing turned off. About a third of those 2.4 is not spent on
    the game, but on enlarging the finished picture to the size of the screen. Without that part it is about 1.6 times. The
-   numbers are in [Performance](#performance).
+   numbers are in [Performance](#performance). They are from 25 December. The renderer has become faster since then, so it
+   should be about twice as much now, but this has not been measured again.
+
+A third goal came on 28 December: **60 FPS on the first Nintendo Switch**, in the hand, with 1280x720 pixels. See
+[On the Nintendo Switch and Android](#on-the-nintendo-switch-and-android).
 
 ## Why it exists
 
@@ -134,7 +138,7 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 25 December | Cheaper anti-aliasing, shadows and scaling, and a switch for anti-aliasing in the settings. The goal for the graphics card is reached |
 | 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture. First version for Windows on ARM64, tested on a laptop with a Snapdragon processor |
 | 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
-| 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges. Slow graphics cards no longer wait for the processor when V-Sync is on |
+| 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges. Slow graphics cards no longer wait for the processor when V-Sync is on. The last copies of the picture went away, and the graphics card can leave out hidden parts earlier: without anti-aliasing a frame takes a third less time on the Radeon 780M than at the beginning of the day. MysteriousAeon decided to use this renderer as the normal one on the Nintendo Switch and Android |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -271,6 +275,7 @@ loads. The result is saved, so later visits do not calculate anything.
 | The "Ultra" quality of the ambient occlusion | Three times the work of "High", but no visible difference |
 | A small map of where characters cast shadows, to skip work elsewhere | Their shadows can only fall into a small area around them anyway, so there was nearly nothing to skip |
 | Not switching the processor between its two ways to handle extremely small numbers, as in RPCS3 | It happens about 450 times per frame in the first level and takes a thousandth of a millisecond in all. The results could change |
+| Keep only the part of the picture that the HUD will cover, instead of a copy of the whole picture | Only 2 % of the picture, but it took longer than the copy: 0.27 instead of 0.22 ms on a Radeon 780M. Now there is no copy at all. If the game asks for the picture, because a menu opens, the last frame is drawn once more |
 | Blurrier textures, as on the console, as an option for slow cards | Saves only 4 % of a frame in 1440p on a Radeon 780M |
 
 ## Performance
@@ -413,12 +418,50 @@ levels they take 40 MB instead of 113 MB. The 3D picture took about 40 % less ti
 same way (0.35 instead of 0.6 ms, near the water 0.7 instead of 1.1 ms). For so small a change this was the greatest step on
 this chip.
 
+**28 December: the last copies.** Measured at one place of the first level in 1920x1200 with baked ambient occlusion. The
+steps were measured one after the other over the day, so small differences between the lines can be chance:
+
+| State of the renderer | No anti-aliasing | MSAA 2x and SMAA |
+|---|---|---|
+| Before | 1.73 ms (537 FPS) | 2.95 ms (324 FPS) |
+| No copy of the depth, and MSAA prepares the depth only once | 1.52 ms (645 FPS) | 2.71 ms (364 FPS) |
+| No test for transparent pixels where the game does not use it | 1.45 ms (675 FPS) | 2.45 ms (403 FPS) |
+| No copy of the picture for the menu | 1.18 ms (831 FPS) | does not apply |
+
+The second step is the most surprising one. Every shader ended with the question "is this pixel transparent enough to be
+left out?", as in the game. Only two or three objects per frame need it. But as long as the question is there, the graphics
+card cannot be sure early what is hidden behind what. For all other objects there is now a second version of each shader
+without the question. The picture is exactly the same.
+
+**V-Sync on a slow card.** With V-Sync the renderer used to wait for the card after every frame, because the screen sets the
+pace anyway. But a card that is too slow for the screen loses time that way: it waits for the processor, and then the
+processor for the card. Now the next frame is prepared meanwhile in this case too. In a test with an artificially slow
+processor the Radeon 780M went from 55 to 104 FPS, and the delay from 36 to 27 ms. A part of this is special to such chips: they slow
+down when they have to wait again and again.
+
 **What limits this chip.** Fewer calculations alone changed little in 1440p. Reading one point of the picture instead of
 four in the final pass brought nothing, and the smaller area for the shadows only 0.04 ms. Reading and writing less data
 helped every time. So the limit is probably the memory, which this chip has to share with the processor.
 
 **Other effects.** To prepare the next frame while the last one is drawn gives 9 % on this chip (232 to 254 FPS in 1080p).
 Baked ambient occlusion costs 0.2 ms, the real-time one 1.3 ms. The baked one was made for exactly such hardware.
+
+### On the Nintendo Switch and Android
+
+MysteriousAeon is bringing the port to these devices, and the numbers here are his. The renderer in them is the one from
+27 December, without the steps of the 28th:
+
+| Device | Emulated renderer | Native renderer |
+|---|---|---|
+| First Nintendo Switch in the hand, normal clock | below 30 FPS, even with 640x360 pixels | about 45 FPS with 1280x720 |
+| The same in the dock, normal clock | not named | 60 FPS |
+| Galaxy S23 | not named | close to 60 FPS |
+
+On both, the menus were very slow with the emulated renderer, and are not any more. So he wants to use the native renderer as the normal one there
+in version 2.0.0 of the port, with the emulated one as a reserve. On Windows and Linux the emulated renderer stays the normal one for now.
+
+What limits the Switch is the graphics chip together with its memory: with a higher clock for these two alone it came close to 60 FPS.
+That is where the steps of 28 December help. How much they bring there has not been measured yet.
 
 ### Where the time goes now
 
@@ -430,8 +473,9 @@ to wait while the next frame was prepared.
 
 - Nobody has played the whole game with the native renderer. Three rare shaders of the game have never been seen in use,
   so nobody knows whether they work.
-- It has run on three graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux) and Radeon 780M. None of them is
-  old.
+- We have run it on four graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux), Radeon 780M and the Adreno of
+  a laptop with a Snapdragon processor. None of them is old. The oldest one so far is that of the Nintendo Switch.
+- The steps of 28 December have only been tried in a few places of the game, and on a real graphics card only with Windows.
 
 ## Plans
 
@@ -442,6 +486,10 @@ In this order for now, and nothing here is a promise.
 2. Older hardware, and heavier levels on the integrated Radeon 780M.
 
 **Speed**
+
+- For the Nintendo Switch, when measurements from it are there: a smaller form of the depth, which takes 8 bytes per pixel on
+  graphics chips by Nvidia now and could take 4.
+- Baked ambient occlusion and the shadows of the characters in one step instead of two.
 
 3. Let the screen output of the PC enlarge the picture, as with the PC version, when the game runs below the resolution of
    the screen. This only helps if Windows really does it there and not on the graphics card.
@@ -465,6 +513,8 @@ as small, separate changes:
 - waiting parts of the program that kept a processor core busy on Linux: pull request #23,
 - a start error with Python 3.15 on Linux: pull request #24,
 - small textures that no HD mod could replace, and a list of mods that took very long: pull request #27,
+- the black screen of the emulated renderer on graphics chips by Qualcomm: will be part of version 2.0.0,
+- this renderer itself, for the Nintendo Switch and Android: will be part of version 2.0.0,
 - wrong poses for a moment above 60 FPS when an animation changes the skeleton: ready to be sent,
 - jumping water above 60 FPS: first it has to be confirmed with the emulated renderer.
 
