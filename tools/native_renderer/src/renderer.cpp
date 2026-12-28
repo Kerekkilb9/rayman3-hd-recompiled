@@ -185,10 +185,11 @@ void ReleaseGame(uint64_t seq) {
   }
   g_cv.notify_all();
 }
-// Two frames in work without V-Sync: this thread records a frame while the GPU still draws the previous one. Waiting for
-// it instead left the GPU without work during the recording. With V-Sync the screen sets the pace, and the renderer waits,
-// so that the queue stays short. Frame generation has a pace of its own.
+// Two frames in work: this thread records a frame while the GPU still draws the previous one. Waiting for it instead
+// left the GPU without work during the recording. With V-Sync the screen sets the pace, and the renderer waits, so that
+// the queue stays short, unless it misses refreshes (VsyncLoad, g_behind). Frame generation has a pace of its own.
 std::atomic<bool> g_twoFrames{true};
+std::atomic<bool> g_behind{false};
 std::atomic<bool> g_texturePictures{true};  // larger textures of mods; Ctrl+P compares with those of the title
 // Without V-Sync: this thread had to wait for the GPU (BeginFrame).
 std::atomic<bool> g_gpuBound{false};
@@ -241,7 +242,8 @@ std::atomic<bool> g_aoCharacters{false};  // real-time only: darken the characte
 // were drawn. Averages of the last second.
 std::atomic<bool> g_vsync{true};
 // Pictures of the window. Without V-Sync three: the screen shows one until the next is flipped in, and with two the GPU
-// had to wait for it between two frames. With V-Sync a third one would only make the queue longer.
+// had to wait for it between two frames. With V-Sync a third one would only make the queue longer. Two are enough there
+// with two frames in work as well, because only the short final pass needs a picture of the window.
 uint32_t BufferCount() {
   static const char* const v = std::getenv("R3HD_NATIVE_BUFFERS");  // to compare
   if (v && (*v == '2' || *v == '3')) return uint32_t(*v - '0');
@@ -367,7 +369,7 @@ struct FrameResources {
   std::unique_ptr<RenderCommandFence> fence;
   bool busy = false;  // submitted, and nobody has waited for `fence` yet
   std::unique_ptr<RenderCommandSemaphore> acquire;
-  std::unique_ptr<RenderQueryPool> stamps;  // kStamps, only with R3HD_NATIVE_DEBUG=1
+  std::unique_ptr<RenderQueryPool> stamps;  // Renderer::stampLimit
   std::array<GpuPart, kStamps> stampPart{};  // what begins at each stamp
   uint32_t stampCount = 0;
   std::chrono::steady_clock::time_point submitted;
@@ -387,6 +389,51 @@ struct FrameResources {
   std::vector<std::unique_ptr<RenderFramebuffer>> frameFbs;
   std::vector<std::unique_ptr<RenderTextureView>> frameViews;
   std::vector<std::unique_ptr<RenderBuffer>> frameBuffers;
+};
+
+// V-Sync on a slow graphics card. One frame in work takes the time of the CPU plus that of the GPU. If that is longer than
+// one refresh, a second frame in work helps, because then only the longer one of the two counts. If it is not, the second
+// one would only make the queue longer. So this looks for missed refreshes and decides twice per second (g_behind).
+struct VsyncLoad {
+  using Clock = std::chrono::steady_clock;
+  double cpu = 0, gpu = 0;  // ms since the last decision; gpu stays 0 if the driver has no time stamps
+  int frames = 0, missed = 0, windows = 0;
+  Clock::time_point last{}, since = Clock::now();
+
+  void Reset() {
+    cpu = gpu = 0;
+    frames = missed = 0;
+    since = Clock::now();
+  }
+  // A new frame of the title. waited: it was there before the renderer asked for it, so the title is not what limits.
+  void Frame(bool waited, double refreshMs, bool possible) {
+    const auto now = Clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - std::exchange(last, now)).count();
+    if (!possible) {
+      g_behind = false;
+      windows = 0;
+      Reset();
+      return;
+    }
+    ++frames;
+    if (waited && ms > 1.2 * refreshMs) ++missed;
+    if (now - since < std::chrono::milliseconds(500) || frames < 5) return;
+    const double work = (cpu + gpu) / frames;
+    bool other;  // speaks for a change
+    if (g_behind) other = gpu > 0 && work < 0.7 * refreshMs;
+    else other = missed * 20 >= frames && (gpu > 0 ? work > 0.8 * refreshMs : missed * 4 >= frames);
+    windows = other ? windows + 1 : 0;
+    if (windows >= (g_behind ? 6 : 2)) {
+      windows = 0;
+      g_behind = !g_behind;
+      if (FILE* f = DebugLog()) {
+        std::fprintf(f, "V-Sync: %s frame%s in work (CPU %.1f + GPU %.1f ms, one refresh %.1f ms, %d of %d frames too late)\n",
+                     g_behind ? "two" : "one", g_behind ? "s" : "", cpu / frames, gpu / frames, refreshMs, missed, frames);
+        std::fflush(f);
+      }
+    }
+    Reset();
+  }
 };
 
 struct Renderer final : FrameResources {
@@ -466,6 +513,7 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderFramebuffer> sceneColorFb;  // scene without depth (to compose the intermediate frame)
   bool realPending = false;  // PresentReal() still has to show the real frame
   bool vsyncNow = true;
+  VsyncLoad load;
   uint32_t buffers = 0;  // BufferCount() of the swap chain
   double workMs = 0;  // frame generation: CPU + GPU work on the scene and the intermediate frame, without the wait for the screen
   std::unique_ptr<RenderShader> redPs;
@@ -628,7 +676,7 @@ struct Renderer final : FrameResources {
     f.acquire = device->createCommandSemaphore();
     f.lutBuf = constants(256 * 16 + 256);
     for (auto* b : {&f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.imCbuf}) *b = constants(256);
-    if (r3port::DebugMode()) f.stamps = device->createQueryPool(kStamps);
+    f.stamps = device->createQueryPool(stampLimit);
   }
 
   void WaitFor(FrameResources& f) {
@@ -650,6 +698,8 @@ struct Renderer final : FrameResources {
       gpuMs += ms;
     }
     g_acc.gpu += gpuMs;
+    load.gpu += gpuMs;
+    recentGpu[recentAt++ % recentGpu.size()] = gpuMs;
     // The GPU was ready now, or, if there was nothing to wait for, after its work on this frame.
     auto done = Clock::now();
     if (done - asked < std::chrono::microseconds(50))
@@ -680,20 +730,35 @@ struct Renderer final : FrameResources {
     const auto now = std::chrono::steady_clock::now();
     g_gpuBound = ms > 0.2 * std::chrono::duration<double, std::milli>(now - lastBegin).count();
     lastBegin = now;
+    // V-Sync with two frames in work: the GPU has just begun the last frame. A frame of the game taken now would only wait
+    // behind it, with older controller input. So it is taken when there is just enough time to record it. If the GPU was
+    // faster than expected (hardly any wait above), the next one is taken at once.
+    const double gpuNext = *std::min_element(recentGpu.begin(), recentGpu.end());
+    if (g_behind && vsyncNow && other.busy && ms > 0.08 * gpuNext) {
+      const std::chrono::duration<double, std::milli> spare(std::min(0.85 * gpuNext - recordMs - 0.5, 100.0));
+      if (spare.count() > 0) platform::WaitUntil(now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(spare));
+    }
   }
+  std::array<double, 4> recentGpu{};  // ms of the last frames
+  size_t recentAt = 0;
+  double recordMs = 0;  // CPU time of the last frame
   double waitMs = 0;  // since the last frame drawn
   std::chrono::steady_clock::time_point lastBegin{};
 
   // Time stamps. BeginStamps after begin(), EndStamps before the last end() of the frame. kIdle: between two lists.
+  // The time of every part only with R3HD_NATIVE_DEBUG=1, otherwise only that of the lists (VsyncLoad).
   GpuPart part = kIdle;  // now
+  const bool allStamps = r3port::DebugMode();
+  const uint32_t stampLimit = allStamps ? kStamps : 8;
   void BeginStamps(GpuPart first) {
     stampCount = 0;
-    if (stamps) list->resetQueryPool(stamps.get(), 0, kStamps);
+    if (stamps) list->resetQueryPool(stamps.get(), 0, stampLimit);
     Mark(first);
   }
   void Mark(GpuPart next) {
-    part = next;
-    if (!stamps || stampCount >= kStamps - 1) return;  // the last one is for EndStamps
+    const GpuPart before = std::exchange(part, next);
+    if (!stamps || stampCount >= stampLimit - 1) return;  // the last one is for EndStamps
+    if (!allStamps && before != kIdle && next != kIdle) return;
     stampPart[stampCount] = next;
     list->writeTimestamp(stamps.get(), stampCount++);
   }
@@ -703,7 +768,7 @@ struct Renderer final : FrameResources {
     stampPart[stampCount] = kIdle;
     list->writeTimestamp(stamps.get(), stampCount++);
     if (UseVulkan())  // it gives no results at all while one is missing
-      for (uint32_t i = stampCount; i < kStamps; ++i) list->writeTimestamp(stamps.get(), i);
+      for (uint32_t i = stampCount; i < stampLimit; ++i) list->writeTimestamp(stamps.get(), i);
   }
   // A pass in the middle of another part.
   struct Section {
@@ -2627,11 +2692,6 @@ struct Renderer final : FrameResources {
       hidden = g_shotPath.empty() && now - benchShown < std::chrono::microseconds(1000000 / shown);
       if (!hidden) benchShown = now;
     }
-    uint32_t image = 0;
-    if (!hidden && !swap->acquireTexture(acquire.get(), &image)) {
-      if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
-      return false;
-    }
     frameSets.clear();
     frameTextures.clear();
     frameFbs.clear();
@@ -2651,7 +2711,6 @@ struct Renderer final : FrameResources {
     ShowPictures(fr.pictures);
     g_cost.uploadMs = MsSince(tu);
     g_cost.uploads = int(fr.uploads.size());
-    RenderTexture* tex = hidden ? benchTarget.get() : swap->getTexture(image);
     const uint32_t w = swap->getWidth(), h = swap->getHeight();
     // The title renders 16:9 (16:10 in a 16:10 window, except for movies); other shapes get black bars instead of a
     // stretched picture.
@@ -3101,6 +3160,23 @@ struct Renderer final : FrameResources {
       std::swap(list, list2);
       list->begin();
     }
+    // Only now, because Vulkan waits here until the screen has released a picture. Before the recording, that wait came on
+    // top of every frame.
+    uint32_t image = 0;
+    const auto asked = std::chrono::steady_clock::now();
+    if (!hidden && !swap->acquireTexture(acquire.get(), &image)) {
+      if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
+      realPending = false;
+      EndStamps();
+      list->end();
+      queue->executeCommandLists(list.get(), fence.get());
+      busy = true;
+      submitted = asked;
+      WaitFor(*this);
+      return false;  // the frame is drawn once more
+    }
+    const double acquireMs = MsSince(asked);
+    RenderTexture* tex = hidden ? benchTarget.get() : swap->getTexture(image);
     Mark(kFinal);
     PresentPass(tex, hidden ? benchFb.get() : framebuffers[image].get(), w, h, sceneSet.get());
 
@@ -3145,14 +3221,14 @@ struct Renderer final : FrameResources {
     busy = true;
     submitted = t1;
     if (!hidden) swap->present(image, &signal, 1);
-    if (!g_twoFrames || vsyncNow || capture || generate || !shot.empty()) {
+    if (!g_twoFrames || (vsyncNow && !g_behind) || capture || generate || !shot.empty()) {
       WaitFor(*this);
       g_gpuBound = false;
     }
     const auto t2 = std::chrono::steady_clock::now();
     // Hitch log: a frame that kept this thread busy for longer than one refresh at 60 Hz.
     static int slowLogs = 0;
-    const double cpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double cpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count() - acquireMs;
     const double gpuMs = std::chrono::duration<double, std::milli>(t2 - t1).count() + std::exchange(waitMs, 0.0);
     if (cpuMs + gpuMs > 20.0 && slowLogs < 400) {
       if (FILE* f = DebugLog()) {
@@ -3166,7 +3242,9 @@ struct Renderer final : FrameResources {
       }
     }
     g_acc.frames++;
-    g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    g_acc.cpu += cpuMs;
+    load.cpu += cpuMs;
+    recordMs = cpuMs;
     DrainDebug("after the frame");
     if (!shot.empty() && readback) {
       if (auto* p = static_cast<const unsigned char*>(readback->map())) {
@@ -3267,7 +3345,7 @@ struct FgPacer {
     if (FILE* f = DebugLog(); f && lagN) {
       std::fprintf(f, "latency game -> screen: average %.1f ms, max %.1f ms, %.1f game frames/s, %s queue, V-Sync %s, %s\n",
                    lagSum / lagN, lagMax, lagN / 5.0, g_lowLatency ? "short" : "normal", vsync ? "on" : "off",
-                   g_twoFrames && !vsync ? "two frames in work" : "one frame in work");
+                   g_twoFrames && (!vsync || g_behind) ? "two frames in work" : "one frame in work");
       std::fflush(f);
     }
     lagN = 0;
@@ -3327,9 +3405,10 @@ void ThreadMain(void* window) {
     }
     PollGameWindowKeys();
     r.BeginFrame();
-    bool fresh = false;
+    bool fresh = false, waited = false;
     {
       std::unique_lock<std::mutex> l(g_mu);
+      waited = g_hasPending;
       g_cv.wait_for(l, std::chrono::milliseconds(33), [] { return g_hasPending; });
       if (g_hasPending) {
         MergeOlderUploads(g_pending.uploads, frame.uploads);  // not uploaded yet
@@ -3352,7 +3431,8 @@ void ThreadMain(void* window) {
       const bool fgOn = g_frameGen && r.fg.Ok();
       bool generate = false, broken = false;
       if (fresh) generate = pacer.Arrive(frame.submitted, fgOn, &broken);
-      if (fgOn) pacer.Refresh(window);
+      if (fgOn || g_vsync) pacer.Refresh(window);
+      if (fresh) r.load.Frame(waited, 1000.0 / pacer.refresh, g_vsync && g_twoFrames && !fgOn);
       if (fresh && !generate) ReleaseGame(frame.seq);
       if (broken || !fgOn) r.fg.Reset();
       r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());

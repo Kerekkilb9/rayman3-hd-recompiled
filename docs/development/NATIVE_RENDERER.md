@@ -173,12 +173,27 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
   necessary.
 - With V-Sync the screen sets the pace, and with frame generation the intermediate frame, so there the renderer still
   waits for the card after each frame. A frame rate limit below what the card can do also leaves nothing to gain.
+  The exception is V-Sync on a slow card, see below.
 - Without V-Sync the swap chain has three pictures. With two, the card had to wait about 0.3 ms per frame until the screen
   had let go of the older one, and most of the gain was lost. With V-Sync there are two, because a third one would make the queue longer
   (`BufferCount`, `GpuBackend::SetBufferCount`).
 - When the card is the slowest part, a frame has to wait for the one before it. So the game may start its next frame only
   when the renderer has taken the last one, as with V-Sync (`g_gpuBound`, `SubmitFrame`). Otherwise that frame would be
   ready too early and get old in the queue.
+
+**V-Sync on a slow card.** One frame in work takes the time of the processor plus that of the card. If that is longer than
+one refresh of the screen, the renderer misses refreshes although the card alone may be fast enough. Then it uses two
+frames in work with V-Sync too (`VsyncLoad`, `g_behind`):
+
+- It decides twice per second. Two frames start after about a second with missed refreshes, and end when the work of both has
+  taken less than 70 % of a refresh for three seconds. The native renderer log has a line for each change.
+- A frame of the game that is taken early would only wait in the queue with old controller input. So the renderer takes it
+  when there is just enough time left to record it before the card is free (`BeginFrame`).
+- The picture of the window is asked for just before the final pass. Vulkan waits there until the screen has released one,
+  and before the recording that wait came on top of every frame.
+
+A small model of the queue (60 Hz, two pictures, 10 % variation, not a measurement) gives for 17 ms on the card and 5 ms on
+the processor 58 instead of 45 FPS with the same latency of about 52 ms, and for 14 and 5 ms 60 instead of 53 FPS.
 
 `Ctrl+T` (with `R3HD_NATIVE_DEBUG=1`) switches between one and two frames while the game runs. The performance log then
 shows the time of the card from its own time stamps and how much of the time it was busy.
