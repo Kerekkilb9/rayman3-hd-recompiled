@@ -505,6 +505,7 @@ struct Renderer final : FrameResources {
   } msaa;
   bool onMsaa = false;
   bool colorChanged = false, depthChanged = false;  // drawn since the last resolve
+  bool samplesUsed = false;  // this frame has drawn with MSAA
   uint32_t samples = 1;  // of the targets and of the pipelines that draw into them
   std::unique_ptr<RenderShader> depthResolvePs;
   std::unique_ptr<RenderPipeline> depthResolvePipe;
@@ -516,6 +517,7 @@ struct Renderer final : FrameResources {
     RenderColor color;
     bool smaa = false;  // the picture is the one of `src` after SMAA
     bool copy = false;  // `src` is the texture of another copy with the same picture
+    bool msaa = false;  // `src` has several samples per pixel
   };
   std::unordered_map<uint64_t, LateResolve> lateResolves;
   RenderTexture* lastCopy = nullptr;  // the last copy of the scene made in this frame, and the place in the frame
@@ -1352,12 +1354,16 @@ struct Renderer final : FrameResources {
     if (!onMsaa || !colorChanged) return false;
     const Section time(*this, kMsaa);
     colorChanged = false;
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(msaa.color.get(), RenderTextureLayout::RESOLVE_SOURCE));
-    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::RESOLVE_DEST));
-    list->resolveTexture(scene.get(), msaa.color.get());
-    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.color.get(), RenderTextureLayout::COLOR_WRITE));
+    Average(scene.get(), msaa.color.get());
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
     return true;
+  }
+  // One value per pixel from the samples of `from`, which is a target again afterwards; `to` stays in RESOLVE_DEST.
+  void Average(RenderTexture* to, RenderTexture* from) {
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(from, RenderTextureLayout::RESOLVE_SOURCE));
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(to, RenderTextureLayout::RESOLVE_DEST));
+    list->resolveTexture(to, from);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(from, RenderTextureLayout::COLOR_WRITE));
   }
   bool ResolveDepth() {
     if (!onMsaa || !depthChanged) return false;
@@ -1603,6 +1609,24 @@ struct Renderer final : FrameResources {
     return true;
   }
 
+  // With MSAA and without SMAA: does the target with several samples keep this picture until the next frame? Only the HUD
+  // follows the title's MLAA, and it is drawn elsewhere, so that is the picture right before or after it.
+  bool InMsaaTarget(const Frame& fr, size_t at, size_t occlusionAt) const {
+    auto draws = [](const Batch& c) { return (c.kind == 0 && !c.offscreen) || c.kind == 2 || c.kind == 5; };
+    if (onMsaa) {
+      for (size_t i = at + 1; i < fr.batches.size(); ++i) {
+        if (fr.batches[i].kind == 3) return true;
+        if (draws(fr.batches[i]) || i == occlusionAt) return false;
+      }
+      return false;
+    }
+    for (size_t i = at; i-- > 0;) {
+      if (fr.batches[i].kind == 3) return true;
+      if (draws(fr.batches[i])) return false;
+    }
+    return false;
+  }
+
   // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
   // The title copies the whole picture up to five times per frame, mostly for its MLAA, which is replaced here, and then
   // nobody reads the copies. So a copy that nothing later in the frame reads waits. It is made at the beginning of the
@@ -1625,6 +1649,10 @@ struct Renderer final : FrameResources {
       }
     }
     if (b.resolveSrc) return false;
+    if (!aaSwaps && msaa.color && samplesUsed && InMsaaTarget(fr, at, occlusionAt)) {
+      lateResolves[b.resolveKey] = {msaa.color.get(), sceneW, sceneH, {}, false, false, true};
+      return true;
+    }
     bool empty = !occlusionAt || occlusionAt > at;  // nothing drawn yet: only the color of the clear
     for (size_t i = 0; i < at && empty; ++i) empty = !draws(fr.batches[i]) && fr.batches[i].kind != 3;
     if (!empty && !kept) {  // with the HUD on top soon: is it the picture right after the title's MLAA?
@@ -1684,6 +1712,12 @@ struct Renderer final : FrameResources {
           SmaaIntoScene();
           smaaDone = true;
         }
+        if (late.msaa) {
+          const Section time(*this, kMsaa);
+          Average(ResolveTarget(key, late.w, late.h), late.src);
+          list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(textures[key].get(), RenderTextureLayout::SHADER_READ));
+          continue;
+        }
         if (late.src) {
           ResolveInto(key, smaaDone && !late.copy ? scene.get() : late.src, late.w, late.h);
           if (late.copy) list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(late.src, RenderTextureLayout::SHADER_READ));
@@ -1714,7 +1748,6 @@ struct Renderer final : FrameResources {
 
   // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
   void CopySceneDepth() {
-    ResolveDepth();
     const Section time(*this, kCopies);
     RenderTexture* dc = textures[kSceneDepthCopyTexKey].get();
     if (!dc || !depthCopyPipe || !depthCopySet || onHudTargets) return;
@@ -2677,6 +2710,7 @@ struct Renderer final : FrameResources {
       list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.depth.get(), RenderTextureLayout::DEPTH_WRITE));
       colorChanged = depthChanged = true;
     }
+    samplesUsed = onMsaa;
     list->setFramebuffer(sceneFb.get());
     list->setViewports(RenderViewport(ox, oy, vw, vh));
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
@@ -2695,6 +2729,8 @@ struct Renderer final : FrameResources {
       bool afterAa = false;  // after the title's MLAA only the HUD is drawn
       uint64_t softDepth = kSceneDepthTexKey;  // what soft particles read: the depth itself or a copy of it
       bool depthReading = false;               // the depth is bound to be read, not written
+      // With MSAA `depth` is a copy already: it stays as it is for the soft particles before this place in the frame.
+      size_t depthKept = 0;
       bool sceneDirty = true;  // something was drawn since the last copy of the scene color
       uint32_t curOff = 0;  // current target: 0 = scene, otherwise off-screen
       OffTarget* curT = nullptr;
@@ -2723,6 +2759,11 @@ struct Renderer final : FrameResources {
         bindScene();
         bound = nullptr;
         boundPipe = nullptr;
+      };
+      // Before a pass that needs the newest depth: soft particles behind it want the older one.
+      auto releaseDepth = [&](size_t at) {
+        if (onMsaa && depthChanged && at < depthKept) copyDepth();
+        depthKept = 0;
       };
       auto useTarget = [&](uint32_t id, uint32_t gw, uint32_t gh) {
         if (id == curOff) return;
@@ -2794,7 +2835,10 @@ struct Renderer final : FrameResources {
       for (size_t bi = from; bi < fr.batches.size(); ++bi) {
         const Batch& b = fr.batches[bi];
         if (b.kind != 0 || !b.softDepth || (aoAt && bi == aoAt)) readDepth(false);
-        if (aoAt && bi == aoAt && !hudOnly) applyOcclusion();
+        if (aoAt && bi == aoAt && !hudOnly) {
+          releaseDepth(bi);
+          applyOcclusion();
+        }
         if (b.kind == 1) continue;
         if (hudOnly && b.kind != 5 && (b.kind != 0 || b.offscreen)) continue;
         // Color resolve: copy of the current contents of a target to a texture (e.g. scene -> glow, glow -> AutoGlow).
@@ -2845,15 +2889,28 @@ struct Renderer final : FrameResources {
           // it before the last of them.
           if (b.resolve & 0x80000000u) {
             bool changed = false, copy = false;
+            size_t last = 0;
             for (size_t i = bi + 1; i < fr.batches.size(); ++i) {
               const Batch& c = fr.batches[i];
               if (c.kind == 4 && (c.resolve & 0x80000000u)) break;
               if (c.kind != 0 || c.offscreen) continue;
-              if (c.softDepth) copy = changed;
+              if (c.softDepth) copy = changed, last = i;
               if (WritesDepth(c)) changed = true;
             }
             softDepth = kSceneDepthTexKey;
-            if (copy && g_softOn) copyDepth();
+            depthKept = 0;
+            if (copy && g_softOn && onMsaa) {
+              readDepth(false);
+              if (ResolveDepth()) {
+                bindTarget();
+                bindScene();
+                bound = nullptr;
+                boundPipe = nullptr;
+              }
+              depthKept = last + 1;
+            } else if (copy && g_softOn) {
+              copyDepth();
+            }
           }
           continue;
         }
@@ -2892,6 +2949,7 @@ struct Renderer final : FrameResources {
         }
         if (b.kind == 2) {
           if (anyShadow && g_shadowsOn && applyPipe && !onHudTargets) {
+            releaseDepth(bi);
             ApplyShadows(b, fr, ox, oy, vw, vh);
             anyApply = true;
           }
@@ -2908,12 +2966,12 @@ struct Renderer final : FrameResources {
         }
         uint64_t tex4[4] = {b.tex[0], b.tex[1], b.tex[2], b.tex[3]};
         if (b.softDepth) {
-          if (softDepth == kSceneDepthTexKey && WritesDepth(b)) {  // cannot read it at the same time
+          if (softDepth == kSceneDepthTexKey && WritesDepth(b) && !onMsaa) {  // cannot read it at the same time
             copyDepth();
             boundPipe = pipe;
             list->setPipeline(pipe);
           }
-          if (g_softOn && !curT && softDepth == kSceneDepthTexKey && onMsaa && depthChanged) {
+          if (g_softOn && !curT && softDepth == kSceneDepthTexKey && onMsaa && depthChanged && bi >= depthKept) {
             readDepth(false);
             ResolveDepth();
             bindTarget();

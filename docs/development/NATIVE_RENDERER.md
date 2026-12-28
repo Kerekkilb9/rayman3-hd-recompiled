@@ -130,9 +130,15 @@ to the shaders.
   one of the first sample (`r3_depth_resolve.hlsl`): an average would be a depth where nothing is.
 - **Passes that change the scene** (shadows, ambient occlusion) draw into the targets with several samples, with one value for
   all samples of a pixel. The stencil test that keeps them off the characters works for each sample.
+- **Fewer copies.** The resolved depth does not change while the scene is drawn, so soft particles need no copy of it
+  (`depthKept`). Without SMAA the target with several samples keeps the picture until the next frame, so the title's copy of
+  it is only made if something reads it (`InMsaaTarget`).
 - **Pipelines** belong to a number of samples. They are a kind of their own (`KindOf`), and the list of known pipelines is
   prepared for the chosen number at the start, or at once when the player changes it.
 - **SMAA stays useful.** MSAA only sees the edges of triangles. SMAA also smooths the edges inside textures (leaves, fences).
+- **Time** (28 December 2026, one place in `intro_20`, time of the graphics card for a whole frame, before the two copies above were
+  removed): on the Radeon 780M in 1920x1200 1.68 ms without any smoothing, 1.97 ms with SMAA, and with MSAA alone 2.56 ms (2x),
+  3.55 ms (4x) and 5.48 ms (8x). On the GeForce RTX 5070 Laptop in 720p 4x adds 0.09 ms.
 - **Memory:** 4x needs about 95 MB at 1080p, 170 MB at 1440p and 380 MB at 4K.
 - A graphics card that cannot do the chosen number gets the next lower one. `Ctrl+M` (with `R3HD_NATIVE_DEBUG=1`) goes through
   the numbers while the game runs, and the performance log has the time of the resolves as *MSAA resolve*.
