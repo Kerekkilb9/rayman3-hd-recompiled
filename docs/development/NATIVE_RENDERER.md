@@ -195,8 +195,16 @@ frames in work with V-Sync too (`VsyncLoad`, `g_behind`):
 - The picture of the window is asked for just before the final pass. Vulkan waits there until the screen has released one,
   and before the recording that wait came on top of every frame.
 
-A small model of the queue (60 Hz, two pictures, 10 % variation, not a measurement) gives for 17 ms on the card and 5 ms on
-the processor 58 instead of 45 FPS with the same latency of about 52 ms, and for 14 and 5 ms 60 instead of 53 FPS.
+Measured on 28 December 2026 on the Radeon 780M with V-Sync on a 165 Hz screen, 3840x2400 with MSAA 2x and SMAA, and with
+`R3HD_NATIVE_TEST_SLOW_CPU=5`. The renderer changed between the two every 15 s, three times in the same place:
+
+| | FPS | latency | card busy | time of the card |
+|---|---|---|---|---|
+| one frame in work | 55 | 36.4 ms | 69 % | 12.6 ms |
+| two frames in work | 104 | 26.9 ms | 98 % | 9.4 ms |
+
+Part of it is the clock: a card that has to wait again and again runs slower (the shadow map, which has the same size
+always, took three times as long). At the same clock it would be about 68 against 104 FPS.
 
 `Ctrl+T` (with `R3HD_NATIVE_DEBUG=1`) switches between one and two frames while the game runs. The performance log then
 shows the time of the card from its own time stamps and how much of the time it was busy.
