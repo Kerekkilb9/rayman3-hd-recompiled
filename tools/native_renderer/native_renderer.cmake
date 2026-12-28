@@ -105,6 +105,8 @@ plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_generic_ps.hlsl" r3psGeneric PS
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_present.hlsl" r3PresentVert VSMain)
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_present.hlsl" r3PresentFrag PSMain)
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_scale_scene.hlsl" r3ScaleScenePs PSMain)
+plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_under_hud.hlsl" r3UnderHudSavePs SavePS)
+plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_under_hud.hlsl" r3UnderHudRestorePs RestorePS)
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_bink.hlsl" r3BinkVs R3VSMain)
 plume_compile_pixel_shader(r3hd "${R3NR_HLSL}/r3_bink.hlsl" r3BinkPs PSMain)
 plume_compile_vertex_shader(r3hd "${R3NR_HLSL}/r3_imgui.hlsl" r3ImguiVs VSMain)

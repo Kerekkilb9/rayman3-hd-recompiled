@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <memory>
 #include <mutex>
@@ -273,12 +274,12 @@ double TestSlowCpu() {
 
 // R3HD_NATIVE_TEST_SWITCH=name, to measure an optimization in one place: it is off for 15 s, on for 15 s and so on. The
 // performance log says which. Without the variable all of them are on.
-enum TestSwitch { kTestNone, kTestSolid, kTestColor };
+enum TestSwitch { kTestNone, kTestSolid, kTestColor, kTestHud };
 std::atomic<bool> g_testOff{false};
 TestSwitch TestSwitchFromEnv() {
   static const TestSwitch which = [] {
     const char* v = std::getenv("R3HD_NATIVE_TEST_SWITCH");
-    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : kTestNone;
+    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : !std::strcmp(v, "hud") ? kTestHud : kTestNone;
   }();
   return which;
 }
@@ -590,10 +591,20 @@ struct Renderer final : FrameResources {
     bool smaa = false;  // the picture is the one of `src` after SMAA
     bool copy = false;  // `src` is the texture of another copy with the same picture
     bool msaa = false;  // `src` has several samples per pixel
+    bool under = false;  // the HUD was drawn over it, and `under` has the pixels below
   };
   std::unordered_map<uint64_t, LateResolve> lateResolves;
   RenderTexture* lastCopy = nullptr;  // the last copy of the scene made in this frame, and the place in the frame
   size_t lastCopyAt = 0;
+  // The picture under the HUD (SaveUnderHud, r3_under_hud.hlsl).
+  std::unique_ptr<RenderTexture> under;
+  std::unique_ptr<RenderFramebuffer> underFb;
+  std::unique_ptr<RenderDescriptorSet> underSet;
+  std::unordered_map<const RenderTexture*, std::unique_ptr<RenderDescriptorSet>> underSource;  // by scene texture
+  std::unique_ptr<RenderShader> underSavePs, underRestorePs;
+  std::unique_ptr<RenderPipeline> underRestorePipe;
+  std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> underPipes;  // by vertex shader
+  bool saveUnder = false;  // before the next draw of this frame
 
   // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthCopyTexKey, with the
   // layout of the final pass (t0 + root CBV b0).
@@ -1729,6 +1740,99 @@ struct Renderer final : FrameResources {
     return false;
   }
 
+  // Without anti-aliasing: does only the HUD follow, so that it is enough to keep the pixels below it (SaveUnderHud)?
+  RenderPipeline* UnderPipeline(uint32_t shader) {
+    if (shader >= vs.size() || !vs[shader]) shader = 0;
+    auto it = underPipes.find(shader);
+    if (it != underPipes.end()) return it->second.get();
+    RenderGraphicsPipelineDesc pd;
+    pd.pipelineLayout = layout.get();
+    pd.vertexShader = vs[shader].get();
+    pd.pixelShader = underSavePs.get();
+    pd.renderTargetFormat[0] = kSwapFormat;
+    pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
+    pd.renderTargetCount = 1;
+    pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+    pd.cullMode = RenderCullMode::NONE;
+    auto p = device->createGraphicsPipeline(pd);
+    Valid(p, "picture under the HUD");
+    return (underPipes[shader] = std::move(p)).get();
+  }
+  static bool DrawsScene(const Batch& b) { return b.kind == 0 && !b.offscreen; }
+  bool OnlyHudFollows(const Frame& fr, size_t at, size_t occlusionAt) {
+    if (onMsaa || onHudTargets || !underRestorePipe || occlusionAt > at || Testing(kTestHud)) return false;
+    bool aa = false;  // the place of the title's MLAA is right before or after this copy
+    for (size_t i = at; i-- > 0 && !aa && !DrawsScene(fr.batches[i]) && fr.batches[i].kind != 2 && fr.batches[i].kind != 5;) aa = fr.batches[i].kind == 3;
+    for (size_t i = at + 1; i < fr.batches.size(); ++i) {
+      const Batch& b = fr.batches[i];
+      if (b.kind == 2 || b.kind == 5) return false;
+      if (b.kind == 3) aa = true;
+      if (!DrawsScene(b)) continue;
+      if (!aa) return false;
+      if (b.shader >= vs.size() || !gpu->Valid(UnderPipeline(b.shader))) return false;
+    }
+    return aa;
+  }
+  // Keeps the pixels of the scene that the draws from `from` on will cover: the same triangles, with the scene as color.
+  void SaveUnderHud(const Frame& fr, size_t from, const std::function<RenderViewport(const Batch&)>& viewport) {
+    const Section time(*this, kCopies);
+    if (!under) {
+      under = device->createTexture(RenderTextureDesc::ColorTarget(sceneW, sceneH, kSwapFormat));
+      const RenderTexture* color = under.get();
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      underFb = device->createFramebuffer(desc);
+      underSet = device->createDescriptorSet(RenderDescriptorSetDesc(smaaRanges, 5));
+      underSet->setTexture(0, under.get(), RenderTextureLayout::SHADER_READ);
+      for (uint32_t i = 1; i < 3; ++i) underSet->setTexture(i, textures[0].get(), RenderTextureLayout::SHADER_READ);
+      underSet->setSampler(3, smaaLinear.get());
+      underSet->setSampler(4, smaaPoint.get());
+    }
+    auto& set = underSource[scene.get()];
+    if (!set) {
+      set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
+      for (uint32_t i = 0; i < 4; ++i) {
+        set->setTexture(i, i ? textures[0].get() : scene.get(), RenderTextureLayout::SHADER_READ);
+        set->setSampler(4 + i, smaaPoint.get());
+      }
+    }
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(under.get(), RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(underFb.get());
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+    list->setGraphicsDescriptorSet(set.get(), 0);
+    const RenderPipeline* boundPipe = nullptr;
+    for (size_t i = from; i < fr.batches.size(); ++i) {
+      const Batch& b = fr.batches[i];
+      if (!DrawsScene(b)) continue;
+      if (RenderPipeline* pipe = UnderPipeline(b.shader); pipe != boundPipe) list->setPipeline(pipe), boundPipe = pipe;
+      list->setViewports(viewport(b));
+      list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.constOffset), 0);
+      list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 2);
+      list->drawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
+    }
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(under.get(), RenderTextureLayout::SHADER_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+  }
+  void RestoreUnderHud(RenderTexture* to) {
+    const RenderTexture* color = to;
+    RenderFramebufferDesc desc;
+    desc.colorAttachments = &color;
+    desc.colorAttachmentsCount = 1;
+    frameFbs.push_back(device->createFramebuffer(desc));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(to, RenderTextureLayout::COLOR_WRITE));
+    list->setFramebuffer(frameFbs.back().get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->setPipeline(underRestorePipe.get());
+    list->setGraphicsPipelineLayout(smaaLayout.get());
+    list->setGraphicsDescriptorSet(underSet.get(), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(to, RenderTextureLayout::SHADER_READ));
+  }
+
   // Copy of the scene color (kSceneColorTexKey) at the draw that uses it.
   // The title copies the whole picture up to five times per frame, mostly for its MLAA, which is replaced here, and then
   // nobody reads the copies. So a copy that nothing later in the frame reads waits. It is made at the beginning of the
@@ -1757,6 +1861,11 @@ struct Renderer final : FrameResources {
     }
     bool empty = !occlusionAt || occlusionAt > at;  // nothing drawn yet: only the color of the clear
     for (size_t i = 0; i < at && empty; ++i) empty = !draws(fr.batches[i]) && fr.batches[i].kind != 3;
+    if (!empty && !kept && !aaSwaps && !changes && OnlyHudFollows(fr, at, occlusionAt)) {
+      lateResolves[b.resolveKey] = {scene.get(), sceneW, sceneH, {}, false, false, false, true};
+      saveUnder = true;
+      return true;
+    }
     if (!empty && !kept) {  // with the HUD on top soon: is it the picture right after the title's MLAA?
       size_t i = at;
       while (i > 0 && fr.batches[i].kind != 3 && !draws(fr.batches[i])) --i;
@@ -1825,6 +1934,7 @@ struct Renderer final : FrameResources {
         if (late.src) {
           ResolveInto(key, smaaDone && !late.copy ? scene.get() : late.src, late.w, late.h);
           if (late.copy) list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(late.src, RenderTextureLayout::SHADER_READ));
+          if (late.under && under) RestoreUnderHud(textures[key].get());
           continue;
         }
         RenderTexture* dst = ResolveTarget(key, late.w, late.h);
@@ -1928,6 +2038,10 @@ struct Renderer final : FrameResources {
     if (onMsaa) SwapMsaa();
     msaa = {};
     lateResolves.clear();
+    underSource.clear();
+    underSet.reset();
+    underFb.reset();
+    under.reset();
     otherSceneFb.reset();
     otherSceneFbRO.reset();
     otherEdgeSet.reset();
@@ -2410,6 +2524,14 @@ struct Renderer final : FrameResources {
         pd.cullMode = RenderCullMode::NONE;
         redPipe = device->createGraphicsPipeline(pd);
         Valid(redPipe, "red correction");
+        underSavePs = Shader(R3_SHADER(r3UnderHudSavePs), "SavePS");
+        underRestorePs = Shader(R3_SHADER(r3UnderHudRestorePs), "RestorePS");
+        pd.pixelShader = underRestorePs.get();
+        underRestorePipe = device->createGraphicsPipeline(pd);
+        if (!Valid(underRestorePipe, "picture under the HUD")) underRestorePipe.reset();
+        for (uint32_t i = 0; i < vs.size(); ++i)  // before the first frame, like the pipelines of the title
+          for (const char* hud : {"2T_2D.vsh", "sprite2dt4.vsh", "2dLine.vsh"})
+            if (underRestorePipe && SameName(EntryName(false, i), hud)) UnderPipeline(i);
       }
       scalePs = Shader(R3_SHADER(r3ScaleScenePs), "PSMain");
       {
@@ -2761,6 +2883,7 @@ struct Renderer final : FrameResources {
     BeginStamps(kUpload);
     MakeLateResolves(fr);
     lastCopy = nullptr;
+    saveUnder = false;
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
@@ -3069,6 +3192,14 @@ struct Renderer final : FrameResources {
           bound = nullptr;
           boundPipe = nullptr;
           continue;
+        }
+        if (saveUnder && !curT) {
+          saveUnder = false;
+          SaveUnderHud(fr, bi, sceneViewport);
+          bindTarget();
+          bindScene();
+          bound = nullptr;
+          boundPipe = nullptr;
         }
         RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl, onMsaa && !curT ? KindOf(samples) : 0, !b.alphaTest && !Testing(kTestSolid));
         if (!pipe) continue;
