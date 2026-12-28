@@ -101,7 +101,8 @@ begins. If that frame does not make a new copy first, the old one is made then (
 and go on using the last picture, for example behind a menu. So no copy is lost.
 
 Soft particles (`C_NOOV_SOFT.psh`) read the depth itself while it is bound as read-only. The depth is copied only if the title
-changes it between its own copy and the last of these particles. SMAA and the red correction write to a second texture, which then becomes
+changes it between its own copy and the last of these particles. The marks under characters and objects (`A.psh`), which it draws
+in between, write only the stencil, so they do not count (`ChangesDepth`). SMAA and the red correction write to a second texture, which then becomes
 the scene (`SwapPicture`), instead of copying the result back.
 
 The title's last copy is the picture after its MLAA but before the HUD. It is not made either: if the next frame needs it,

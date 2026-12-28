@@ -1747,6 +1747,8 @@ struct Renderer final : FrameResources {
     return false;
   }
   static bool WritesDepth(const Batch& b) { return (b.depthCtl & 5) != 0; }  // depth write or stencil
+  // The marks under characters and objects (A.psh) write only the stencil. What a shader reads as depth stays the same.
+  static bool ChangesDepth(const Batch& b) { return (b.depthCtl & 4) != 0; }
   static bool Reads(const Batch& b, uint64_t key) {
     return b.kind != 4 && (b.tex[0] == key || b.tex[1] == key || b.tex[2] == key || b.tex[3] == key);
   }
@@ -2955,7 +2957,7 @@ struct Renderer final : FrameResources {
               if (c.kind == 4 && (c.resolve & 0x80000000u)) break;
               if (c.kind != 0 || c.offscreen) continue;
               if (c.softDepth) copy = changed, last = i;
-              if (WritesDepth(c)) changed = true;
+              if (ChangesDepth(c)) changed = true;
             }
             softDepth = kSceneDepthTexKey;
             depthKept = 0;
@@ -3073,7 +3075,7 @@ struct Renderer final : FrameResources {
         sceneDirty = true;
         if (!curT) {
           colorChanged = true;
-          if (WritesDepth(b)) depthChanged = true;
+          if (ChangesDepth(b)) depthChanged = true;
         }
       }
       readDepth(false);
