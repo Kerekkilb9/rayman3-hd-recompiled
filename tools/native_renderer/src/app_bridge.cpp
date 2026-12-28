@@ -34,6 +34,7 @@ REXCVAR_DEFINE_STRING(r3hd_renderer, "xenos", "Plume", "Renderer: xenos = emulat
     .allowed({"xenos", "plume"})
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(plume_aa, true, "Plume", "Edge anti-aliasing (SMAA, HUD untouched)");
+REXCVAR_DEFINE_INT32(plume_msaa, 1, "Plume", "Multisampling of the scene: 1 = off, 2, 4 or 8 samples per pixel").range(1, 8);
 REXCVAR_DEFINE_INT32(plume_anisotropy, 16, "Plume", "Anisotropic filtering, 1 = off").range(1, 16);
 REXCVAR_DEFINE_BOOL(plume_game_filtering, false, "Plume", "Texture filtering exactly as on the console");
 REXCVAR_DEFINE_BOOL(plume_soft_particles, true, "Plume", "Soft particles");
@@ -62,10 +63,11 @@ namespace {
 
 constexpr const char* kSettings[] = {"plume_aa",      "plume_anisotropy", "plume_game_filtering", "plume_soft_particles",
                                      "plume_shadows", "plume_gamma",      "plume_vsync",          "plume_resolution_scale",
-                                     "plume_ao",      "plume_ao_strength", "plume_ao_characters",  "plume_resolution_percent"};
+                                     "plume_ao",      "plume_ao_strength", "plume_ao_characters",  "plume_resolution_percent",
+                                     "plume_msaa"};
 // The settings above that are numbers; the others are switches.
 constexpr const char* kNumbers[] = {"plume_anisotropy", "plume_resolution_scale", "plume_ao", "plume_ao_strength",
-                                    "plume_resolution_percent"};
+                                    "plume_resolution_percent", "plume_msaa"};
 
 int ParseValue(std::string_view v) {
   if (v == "true") return 1;
@@ -75,6 +77,7 @@ int ParseValue(std::string_view v) {
 
 int CurrentValue(std::string_view n) {
   if (n == "plume_aa") return REXCVAR_GET(plume_aa);
+  if (n == "plume_msaa") return REXCVAR_GET(plume_msaa);
   if (n == "plume_anisotropy") return REXCVAR_GET(plume_anisotropy);
   if (n == "plume_game_filtering") return REXCVAR_GET(plume_game_filtering);
   if (n == "plume_soft_particles") return REXCVAR_GET(plume_soft_particles);
@@ -282,6 +285,7 @@ void Configure(rex::RuntimeConfig& config) {
   else g_renderScale = std::to_string(REXCVAR_GET(plume_resolution_scale));
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE_PERCENT"); v && *v) SetLiveSetting("resolution_percent", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AA"); v && *v) SetLiveSetting("antialiasing", v);
+  if (const char* v = std::getenv("R3HD_NATIVE_MSAA"); v && *v) SetLiveSetting("multisampling", v);
   if (const char* v = std::getenv("R3HD_NATIVE_FILTERING"); v && *v) SetLiveSetting("texture_filtering", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO_STRENGTH"); v && *v) SetLiveSetting("occlusion_strength", v);
@@ -329,6 +333,7 @@ std::map<std::string, std::string> LiveSettings() {
   out["occlusion_strength"] = REXCVAR_GET(plume_ao_strength) >= kAoStrong ? "strong" : "normal";
   out["occlusion_characters"] = REXCVAR_GET(plume_ao_characters) ? "on" : "off";
   out["antialiasing"] = REXCVAR_GET(plume_aa) ? "on" : "off";
+  out["multisampling"] = REXCVAR_GET(plume_msaa) > 1 ? std::to_string(REXCVAR_GET(plume_msaa)) + "x" : "off";
   out["texture_filtering"] = REXCVAR_GET(plume_game_filtering) ? "original" : "anisotropic";
   out["render_scale"] = g_renderScale;
   out["resolution_percent"] = std::to_string(REXCVAR_GET(plume_resolution_percent));
@@ -340,6 +345,7 @@ void SetLiveSetting(const std::string& key, const std::string& value) {
   else if (key == "occlusion_strength") ApplySetting("plume_ao_strength", value == "strong" ? kAoStrong : kAoNormal);
   else if (key == "occlusion_characters") ApplySetting("plume_ao_characters", value == "on");
   else if (key == "antialiasing") ApplySetting("plume_aa", value != "off");
+  else if (key == "multisampling") ApplySetting("plume_msaa", std::clamp(std::atoi(value.c_str()), 1, 8));  // "off" = 1
   else if (key == "texture_filtering") ApplySetting("plume_game_filtering", value == "original");
   else if (key == "render_scale") ApplyRenderScale(value);
   else if (key == "resolution_percent") ApplySetting("plume_resolution_percent", std::clamp(std::atoi(value.c_str()), 50, 200));

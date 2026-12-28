@@ -66,6 +66,13 @@ class AmbientOcclusion {
     shaderFormat_ = shaderFormat;
   }
 
+  // Samples per pixel of the target of Run(). Only while the GPU is idle.
+  void SetSamples(uint32_t samples) {
+    if (samples == samples_) return;
+    samples_ = samples;
+    if (ready_) ready_ = CreateApply();
+  }
+
   // Before the scene targets are recreated.
   void Release() {
     for (auto& s : sets_) s.reset();
@@ -221,7 +228,19 @@ class AmbientOcclusion {
     }
     vs_ = device_->createShader(shaders_.vs.data, shaders_.vs.size, "ApplyVS", shaderFormat_);
     ps_ = device_->createShader(shaders_.ps.data, shaders_.ps.size, "ApplyPS", shaderFormat_);
+    RenderSamplerDesc pt;
+    pt.minFilter = pt.magFilter = RenderFilter::NEAREST;
+    pt.mipmapMode = RenderMipmapMode::NEAREST;
+    pt.addressU = pt.addressV = pt.addressW = RenderTextureAddressMode::CLAMP;
+    sampler_ = device_->createSampler(pt);
+    ready_ = CreateApply();
+    return ready_;
+  }
+
+  bool CreateApply() {
+    using namespace plume;
     RenderGraphicsPipelineDesc pd;
+    pd.multisampling.sampleCount = samples_;
     pd.pipelineLayout = applyLayout_.get();
     pd.vertexShader = vs_.get();
     pd.pixelShader = ps_.get();
@@ -247,13 +266,7 @@ class AmbientOcclusion {
     pd.stencilFrontFace.compareFunction = RenderComparisonFunction::EQUAL;
     pd.stencilBackFace = pd.stencilFrontFace;
     applyPipe_[0] = device_->createGraphicsPipeline(pd);
-    RenderSamplerDesc pt;
-    pt.minFilter = pt.magFilter = RenderFilter::NEAREST;
-    pt.mipmapMode = RenderMipmapMode::NEAREST;
-    pt.addressU = pt.addressV = pt.addressW = RenderTextureAddressMode::CLAMP;
-    sampler_ = device_->createSampler(pt);
-    ready_ = gpu_->Valid(applyPipe_[0].get()) && gpu_->Valid(applyPipe_[1].get()) && sampler_;
-    return ready_;
+    return gpu_->Valid(applyPipe_[0].get()) && gpu_->Valid(applyPipe_[1].get()) && sampler_;
   }
 
   void Create(uint32_t w, uint32_t h, plume::RenderTexture* depth, const plume::RenderTextureView* depthSrv) {
@@ -318,6 +331,7 @@ class AmbientOcclusion {
   std::unique_ptr<plume::RenderDescriptorSet> sets_[kSetCount];
   uint32_t w_ = 0, h_ = 0;
   bool ready_ = false, failed_ = false;
+  uint32_t samples_ = 1;
 };
 
 }  // namespace r3plume

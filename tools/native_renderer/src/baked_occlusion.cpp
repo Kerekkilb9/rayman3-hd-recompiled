@@ -357,6 +357,7 @@ bool BakedOcclusion::CreatePipeline() {
   blend.dstBlendAlpha = RenderBlend::ONE;
   blend.blendOpAlpha = RenderBlendOperation::ADD;
   pd.renderTargetCount = 1;
+  pd.multisampling.sampleCount = samples_;
   pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
   pd.cullMode = RenderCullMode::NONE;
   pipe_ = device_->createGraphicsPipeline(pd);

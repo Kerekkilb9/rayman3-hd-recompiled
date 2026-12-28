@@ -76,6 +76,7 @@ inline constexpr Placed kPlaces[] = {
     {"render_scale", Category::kGraphics},
     {"resolution_percent", Category::kGraphics},
     {"antialiasing", Category::kGraphics},
+    {"multisampling", Category::kGraphics},
     {"texture_filtering", Category::kGraphics},
     {"ambient_occlusion", Category::kGraphics},
     {"occlusion_strength", Category::kGraphics},

@@ -115,6 +115,28 @@ pass, the most expensive one, away from all other pixels. The result is the same
 edges are those of the title's MLAA, before the gamma curve, so weak edges in dark places stay as they are on the console.
 **Anti-aliasing** in PC Settings > Graphics turns it off.
 
+### MSAA
+
+**PC Settings > Graphics > MSAA** (`multisampling`, `plume_msaa`: off, 2x, 4x, 8x; off by default) draws the scene with several
+samples per pixel. The title draws forward: every draw writes its final color into one target, so MSAA fits in without changes
+to the shaders.
+
+- **Which part of the frame.** Everything from the clear to the place of the title's MLAA goes to a color and a depth target
+  with several samples (`Multisampled` in `renderer.cpp`). `SwapMsaa()` puts their framebuffers in the place of the usual
+  ones, so the code that draws does not change. There the color is averaged into the usual scene. SMAA, the HUD, movies,
+  loading screens and the off-screen targets (glow) have one sample.
+- **Passes that read the scene.** Shadows, ambient occlusion, soft particles and the title's own copies need one value per
+  pixel. `ResolveColor` and `ResolveDepth` make them, but only if something was drawn since the last time. The depth is the
+  one of the first sample (`r3_depth_resolve.hlsl`): an average would be a depth where nothing is.
+- **Passes that change the scene** (shadows, ambient occlusion) draw into the targets with several samples, with one value for
+  all samples of a pixel. The stencil test that keeps them off the characters works for each sample.
+- **Pipelines** belong to a number of samples. They are a kind of their own (`KindOf`), and the list of known pipelines is
+  prepared for the chosen number at the start, or at once when the player changes it.
+- **SMAA stays useful.** MSAA only sees the edges of triangles. SMAA also smooths the edges inside textures (leaves, fences).
+- **Memory:** 4x needs about 95 MB at 1080p, 170 MB at 1440p and 380 MB at 4K.
+- A graphics card that cannot do the chosen number gets the next lower one. `Ctrl+M` (with `R3HD_NATIVE_DEBUG=1`) goes through
+  the numbers while the game runs, and the performance log has the time of the resolves as *MSAA resolve*.
+
 ### Character shadows and Resolution Scale
 
 The title darkens the whole picture with its shadow map. Shadows are only possible in the boxes of the four slices of the
@@ -270,6 +292,7 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
   exist. The emulated renderer scales whole EDRAM tiles and cannot do steps like this, so the row belongs to this
   renderer.
 - **Anti-aliasing** (`antialiasing`, on by default) turns SMAA off. The title always smooths its edges, so on is the original.
+- **MSAA** (`multisampling`, off by default) adds samples before SMAA (see [MSAA](#msaa)).
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
 - V-Sync stays on with Frame Generation, which needs it for an even pace.
 
@@ -295,7 +318,7 @@ Filtering** (`texture_filtering`, `plume_game_filtering`) set to *Original* brin
 *Enhanced* is the default of the native renderer. A new installation with the Vanilla profile starts with *Original*
 (`ORIGINAL_PICTURE` in `tools/r3hd_settings.py`).
 
-The preset is not stored. The row compares the others with this table and shows *Custom* when neither fits. Resolution, frame rate, HUD Position and Skip Cutscenes are up to the player and
+The preset is not stored. The row compares the others with this table and shows *Custom* when neither fits. Resolution, frame rate, MSAA, HUD Position and Skip Cutscenes are up to the player and
 stay as they are. The Settings app does not have this row, only the ones it sets.
 
 ## Ambient occlusion
@@ -644,7 +667,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 
 | Variable | Effect |
 |---|---|
-| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `P` larger textures of mods, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
+| `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `M` MSAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `P` larger textures of mods, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
@@ -655,7 +678,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
 
-The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`, `R3HD_NATIVE_FILTERING`,
+The launchers set `R3HD_RENDERER`, `R3HD_NATIVE_VSYNC`, `R3HD_NATIVE_SCALE`, `R3HD_NATIVE_SCALE_PERCENT`, `R3HD_NATIVE_AA`, `R3HD_NATIVE_MSAA`, `R3HD_NATIVE_FILTERING`,
 `R3HD_NATIVE_AO`, `R3HD_NATIVE_AO_STRENGTH` and `R3HD_NATIVE_AO_CHARACTERS` from the settings of the player. Change those in PC
 Settings, not by hand.
 

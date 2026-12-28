@@ -82,6 +82,11 @@ The Xbox 360 version smooths its edges with a method called MLAA. The native ren
 It looks for edges in the same way as the method of the game, with the same sensitivity, so the character of the picture
 stays.
 
+There is also **MSAA**, a choice for faster graphics cards. SMAA looks at the finished picture and guesses where the edges
+are. MSAA really draws every edge with 2, 4 or 8 points per pixel, so thin parts stay steady while the picture moves. It costs
+more time and memory and does not see edges inside textures, so both can work together. The game draws every object with its
+final color at once ("forward"), which is why MSAA fits in without changes to its shaders.
+
 ### XeGTAO: ambient occlusion
 
 [XeGTAO](https://github.com/GameTechDev/XeGTAO) by Intel is open source and fits this renderer. Many methods want
@@ -129,6 +134,7 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 25 December | Cheaper anti-aliasing, shadows and scaling, and a switch for anti-aliasing in the settings. The goal for the graphics card is reached |
 | 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture. First version for Windows on ARM64, tested on a laptop with a Snapdragon processor |
 | 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
+| 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 

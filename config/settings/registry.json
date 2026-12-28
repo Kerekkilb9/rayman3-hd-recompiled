@@ -100,6 +100,22 @@
       "decision": "docs/development/NATIVE_RENDERER.md",
       "why": "tools/native_renderer: SMAA in place of the title's own MLAA, so on is what the title does. On an integrated graphics card it is a quarter of the time of the card. The emulated renderer always runs the title's MLAA"
     },
+    "multisampling": {
+      "label": "MSAA",
+      "help": "Smooths the edges of objects more exactly than Anti-aliasing and keeps thin parts steady while the picture moves, but it needs more time and memory of the graphics card. Both work together: Anti-aliasing also smooths the edges inside textures, which MSAA cannot reach. Good choices: 4x at 1080p, 2x at 1440p, Off at 4K. Works only with the Native renderer.",
+      "group": "display",
+      "category": "enhancement",
+      "scope": "preference",
+      "lenient_stored": true,
+      "values": ["off", "2x", "4x", "8x"],
+      "value_labels": {"off": "Off", "2x": "2x", "4x": "4x", "8x": "8x"},
+      "vanilla": "off",
+      "hdplus": "off",
+      "requires": {"renderer": "native"},
+      "launcher": "Multisampling",
+      "decision": "docs/development/NATIVE_RENDERER.md",
+      "why": "tools/native_renderer: the title's draws of the scene go to targets with several samples per pixel, until the place of its MLAA. Off by default because SMAA alone is much cheaper. A graphics card that cannot do the chosen number gets the next lower one. The emulated renderer does not read it"
+    },
     "texture_filtering": {
       "label": "Texture Filtering",
       "help": "How the textures of the 3D picture are read. Original is as in the game: hard pixels that flicker in the distance. 16x Anisotropic keeps the hard pixels close up, smooths their edges and makes surfaces in the distance sharp and calm. The HUD does not change. Works only with the Native renderer.",

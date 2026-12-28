@@ -118,8 +118,8 @@ RenderComparisonFunction XenosCompare(uint32_t f) {
 }
 constexpr uint32_t kStamps = 64;  // time stamps per frame at most
 // Parts of a frame for the performance log. A time stamp stands where one part ends and the next begins.
-enum GpuPart : uint8_t { kUpload, kShadowMap, kScene, kShadows, kOcclusion, kCopies, kSmaa, kScale, kRed, kHud, kFinal, kIdle, kGpuParts };
-constexpr const char* kGpuPartNames[kGpuParts] = {"upload", "shadow map", "scene", "shadows", "occlusion", "copies", "SMAA", "scaling", "red correction", "HUD", "final pass", ""};
+enum GpuPart : uint8_t { kUpload, kShadowMap, kScene, kShadows, kOcclusion, kCopies, kMsaa, kSmaa, kScale, kRed, kHud, kFinal, kIdle, kGpuParts };
+constexpr const char* kGpuPartNames[kGpuParts] = {"upload", "shadow map", "scene", "shadows", "occlusion", "copies", "MSAA resolve", "SMAA", "scaling", "red correction", "HUD", "final pass", ""};
 constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
 
 std::once_flag g_once;
@@ -207,6 +207,8 @@ int ResPixels(int n) { return g_resScale == 1 && g_res15 ? n * 3 / 2 : n * g_res
 std::atomic<bool> g_softOn{true};
 // Anti-aliasing with SMAA 1x (r3_smaa.hlsl).
 std::atomic<bool> g_aaOn{true};
+// MSAA: samples per pixel of the scene (1 = off, 2, 4, 8), before SMAA. The graphics card may allow fewer (SampleCount).
+std::atomic<int> g_msaa{1};
 std::filesystem::path g_shotPath;  // guarded by g_mu
 // Frame generation: the setting "Frame Generation" (play.ps1 sets R3HD_EXP_FRAMEGEN to 1 or hybrid; while the game runs
 // it comes through r3port::ApplyPresentation).
@@ -278,6 +280,7 @@ void HandleKey(char key) {
     case 'C': SetOption("plume_shadows", !g_shadowsOn); break;
     case 'S': SetOption("plume_soft_particles", !g_softOn); break;
     case 'A': SetOption("plume_aa", !g_aaOn); break;
+    case 'M': SetOption("plume_msaa", g_msaa >= 8 ? 1 : g_msaa * 2); break;
     case 'O': SetOption("plume_ao", g_ao ? 0 : 2); break;
     case 'B': SetOption("plume_ao", g_ao == kAoBaked ? 2 : kAoBaked); break;
     case 'L': g_lowLatency = !g_lowLatency; break;
@@ -300,7 +303,7 @@ void PollGameWindowKeys() {
   if (!r3port::DebugMode()) return;
   static bool down[256] = {};
   const bool active = platform::KeyHeld(0x11);  // Ctrl
-  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'O', 'B', 'R', 'K', 'L', 'P', 'T'}) {
+  for (const char k : {'G', 'V', 'F', 'C', 'S', 'A', 'M', 'O', 'B', 'R', 'K', 'L', 'P', 'T'}) {
     const bool now = active && platform::KeyHeld(k);
     if (now && !down[uint8_t(k)]) HandleKey(k);
     down[uint8_t(k)] = now;
@@ -414,6 +417,7 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderFramebuffer> shadowFb, sceneFbRO;
   std::unique_ptr<RenderPipelineLayout> applyLayout;
   std::unique_ptr<RenderPipeline> applyPipe;
+  RenderGraphicsPipelineDesc applyDesc;  // of applyPipe, for another number of samples (CreateScenePasses)
   std::unique_ptr<RenderShader> applyPs;
   // Off-screen targets (draws with another RB_COLOR_INFO than the scene, e.g. the 640x360 glow).
   struct OffTarget {
@@ -488,6 +492,23 @@ struct Renderer final : FrameResources {
   std::unique_ptr<RenderFramebuffer> otherSceneFb, otherSceneFbRO;
   std::unique_ptr<RenderDescriptorSet> otherEdgeSet, otherBlendSet, otherScaleSet;
 
+  // MSAA: the title's draws of the scene go to targets with several samples per pixel, from the clear to the place of the
+  // title's MLAA. SwapMsaa() exchanges their framebuffers with the members of the same meaning, so the code that draws does
+  // not change. `scene` and `depth` keep one sample and get the picture whenever a pass reads it (ResolveColor,
+  // ResolveDepth). SMAA, the HUD and the off-screen targets have one sample.
+  struct Multisampled {
+    std::unique_ptr<RenderTexture> color, depth;
+    std::unique_ptr<RenderTextureView> depthSrv;
+    std::unique_ptr<RenderFramebuffer> fb, fbRO, colorFb;
+    std::unique_ptr<RenderFramebuffer> depthOut;  // `depth` of the scene, as the target of ResolveDepth
+    std::unique_ptr<RenderDescriptorSet> depthSet;
+  } msaa;
+  bool onMsaa = false;
+  bool colorChanged = false, depthChanged = false;  // drawn since the last resolve
+  uint32_t samples = 1;  // of the targets and of the pipelines that draw into them
+  std::unique_ptr<RenderShader> depthResolvePs;
+  std::unique_ptr<RenderPipeline> depthResolvePipe;
+
   // Copies of the picture that the title made and nothing has read so far (ResolveLater).
   struct LateResolve {
     RenderTexture* src;  // still has the picture until the next frame begins; nullptr: only `color`
@@ -517,6 +538,7 @@ struct Renderer final : FrameResources {
   std::mutex warmMu;
   std::vector<std::pair<uint64_t, std::unique_ptr<RenderPipeline>>> warmReady;
   std::atomic<int> warmLeft{0};
+  std::vector<WarmItem> warmSeen;  // the ones to keep, for another number of samples (WarmSamples)
   int warmTotal = 0;
   WorkerPool workers;
   std::unique_ptr<RenderBuffer> staging;  // texture uploads (Upload)
@@ -935,13 +957,18 @@ struct Renderer final : FrameResources {
     return RenderBlendOperation::ADD;
   }
 
+  // Kinds of pipelines: the scene with one sample, the shadow map, the scene with 2, 4 and 8 samples.
+  static constexpr uint32_t kKindShadow = 1;
+  static uint32_t KindOf(uint32_t sampleCount) { return sampleCount >= 8 ? 4 : sampleCount >= 4 ? 3 : sampleCount >= 2 ? 2 : 0; }
+  static uint32_t SamplesOf(uint32_t kind) { return kind >= 2 ? 1u << (kind - 1) : 1; }
+
   // Pipeline for shaders, RB_BLENDCONTROL and RB_DEPTHCONTROL of the title (created at first use). RB_DEPTHCONTROL
   // (device + 10548): bit 0 stencil, 1 depth test, 2 depth write, 4-6 depth function. The stencil is reduced to "mark"
   // (always, replace with 1), because only the shadows need it.
   RenderPipeline* Pipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind = 0) {
     if (shader >= vs.size() || !vs[shader]) shader = 0;
     if (pixel >= ps.size() || !ps[pixel]) pixel = 0;
-    if (kind == 1) pixel = 0, bc = 0x00010001, dc = 0x36;  // shadow map: depth test LEQUAL + write
+    if (kind == kKindShadow) pixel = 0, bc = 0x00010001, dc = 0x36;  // shadow map: depth test LEQUAL + write
     dc &= 0x77;
     const uint64_t key = Key(shader, pixel, bc, dc, kind);
     auto it = pipelines.find(key);
@@ -953,7 +980,10 @@ struct Renderer final : FrameResources {
     ++g_cost.pipes;
     char what[96];
     std::snprintf(what, sizeof(what), "scene vs=%u ps=%u blend=%08X dc=%02X kind=%u", shader, pixel, bc, dc, kind);
-    if (Valid(p, what)) Remember(shader, pixel, bc, dc, kind);
+    // The list knows no samples: a pipeline of the scene stands there once and is created for all numbers of samples.
+    const bool scenePipe = kind != kKindShadow;
+    if (Valid(p, what) && !(scenePipe && kind != 0 && pipelines.count(Key(shader, pixel, bc, dc, 0))))
+      Remember(shader, pixel, bc, dc, scenePipe ? 0 : kind);
     RenderPipeline* raw = p.get();
     pipelines[key] = std::move(p);
     return raw;
@@ -1010,8 +1040,9 @@ struct Renderer final : FrameResources {
       const auto a = vsBy.find(v), b = psBy.find(p);
       if (kind > 1 || a == vsBy.end() || b == psBy.end() || !vs[a->second] || !ps[b->second]) return;
       dc &= 0x77;
-      if (known.emplace(Key(a->second, b->second, bc, dc, kind), true).second)
-        items->push_back({a->second, b->second, bc, dc, kind, keep});
+      if (!known.emplace(Key(a->second, b->second, bc, dc, kind), true).second) return;
+      items->push_back({a->second, b->second, bc, dc, kind, keep});
+      if (keep && kind == 0) warmSeen.push_back(items->back());
     };
     for (const PipelineEntry& e : kSeenPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, true);
     if (FILE* f = platform::Open(PipelineListPath(), "r")) {
@@ -1021,6 +1052,11 @@ struct Renderer final : FrameResources {
         add(kind, v, p, bc, dc, true);
       std::fclose(f);
     }
+    if (samples > 1)
+      for (WarmItem e : warmSeen) {
+        e.kind = KindOf(samples);
+        items->push_back(e);
+      }
     const std::string driver = DriverId();
     char last[96] = {};
     if (FILE* f = platform::Open(WarmedPath(), "r")) {
@@ -1076,6 +1112,25 @@ struct Renderer final : FrameResources {
     }
   }
 
+  // Another number of samples while the game runs: the known pipelines at once, on all threads, not one by one in the
+  // middle of the game.
+  void WarmSamples() {
+    const uint32_t kind = KindOf(samples);
+    if (kind == 0 || warmSeen.empty()) return;
+    TakeReady();
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::unique_ptr<RenderPipeline>> made(warmSeen.size());
+    workers.For(made.size(), [&](size_t i) {
+      const WarmItem& e = warmSeen[i];
+      if (!pipelines.count(Key(e.shader, e.pixel, e.bc, e.dc, kind))) made[i] = MakePipeline(e.shader, e.pixel, e.bc, e.dc, kind);
+    });
+    size_t count = 0;
+    for (size_t i = 0; i < made.size(); ++i)
+      if (const WarmItem& e = warmSeen[i]; made[i] && gpu->Valid(made[i].get()))
+        count += pipelines.try_emplace(Key(e.shader, e.pixel, e.bc, e.dc, kind), std::move(made[i])).second;
+    if (FILE* f = DebugLog()) std::fprintf(f, "pipelines for %u samples: %zu in %.0f ms\n", samples, count, MsSince(start)), std::fflush(f);
+  }
+
   static uint64_t Key(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
     const uint64_t bkey = (bc & 0x1FFF) | (((bc >> 16) & 0x1FFF) << 13);
     return (uint64_t(kind) << 60) | (uint64_t(shader & 0x3FF) << 50) | (uint64_t(pixel & 0x3FF) << 40) |
@@ -1108,17 +1163,18 @@ struct Renderer final : FrameResources {
     RenderGraphicsPipelineDesc desc;
     desc.pipelineLayout = layout.get();
     desc.vertexShader = vs[shader].get();
-    desc.pixelShader = kind == 1 ? nullptr : ps[pixel].get();
+    desc.pixelShader = kind == kKindShadow ? nullptr : ps[pixel].get();
     desc.renderTargetFormat[0] = kSwapFormat;
     desc.renderTargetBlend[0] = bd;
-    desc.renderTargetCount = kind == 1 ? 0 : 1;  // shadow map: depth only
+    desc.renderTargetCount = kind == kKindShadow ? 0 : 1;  // shadow map: depth only
+    desc.multisampling.sampleCount = SamplesOf(kind);
     desc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
     desc.cullMode = RenderCullMode::NONE;
     desc.depthEnabled = (dc & 2) != 0;
     desc.depthWriteEnabled = (dc & 4) != 0;
     desc.depthFunction = XenosCompare(dc >> 4);
-    desc.depthTargetFormat = kind == 1 ? kDepthFormat : kSceneDepthFormat;
-    if (kind != 1 && (dc & 1)) {
+    desc.depthTargetFormat = kind == kKindShadow ? kDepthFormat : kSceneDepthFormat;
+    if (kind != kKindShadow && (dc & 1)) {
       desc.stencilEnabled = true;
       desc.stencilReadMask = desc.stencilWriteMask = 0xFF;
       desc.stencilReference = 1;
@@ -1227,6 +1283,106 @@ struct Renderer final : FrameResources {
     std::swap(sceneW, t.w);
     std::swap(sceneH, t.h);
     onHudTargets = !onHudTargets;
+  }
+
+  // --- MSAA ------------------------------------------------------------------------------------------------
+  // What the graphics card can do of the wanted number.
+  uint32_t SampleCount() const {
+    RenderSampleCounts can = device->getSampleCountsSupported(kSwapFormat);
+    // Direct3D 12 has no answer for a depth format without type; every card of level 11 can do the same there.
+    if (const RenderSampleCounts depthCan = device->getSampleCountsSupported(kSceneDepthFormat); depthCan > 1) can &= depthCan;
+    uint32_t n = uint32_t(std::clamp(g_msaa.load(), 1, 8));
+    while (n > 1 && ((n & (n - 1)) || !(can & n))) --n;
+    return n;
+  }
+
+  // Passes over the scene that keep the title's place in the frame, so they draw into the targets with several samples.
+  void CreateScenePasses() {
+    applyDesc.multisampling.sampleCount = samples;
+    applyPipe = device->createGraphicsPipeline(applyDesc);
+    Valid(applyPipe, "shadow pass");
+    ao.SetSamples(samples);
+    baked.SetSamples(samples);
+  }
+
+  void CreateMsaaTargets(uint32_t w, uint32_t h) {
+    if (samples <= 1) return;
+    Multisampled& t = msaa;
+    t.color = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat, samples));
+    t.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat, samples));
+    if (!gpu->Valid(t.color.get()) || !gpu->Valid(t.depth.get())) {  // no memory
+      t = {};
+      if (FILE* f = DebugLog()) std::fprintf(f, "MSAA %ux: no targets of %ux%u, this size is drawn without\n", samples, w, h), std::fflush(f);
+      return;
+    }
+    t.depthSrv = t.depth->createTextureView(RenderTextureViewDesc::Texture2D(kSceneDepthFormat));
+    const RenderTexture* color = t.color.get();
+    RenderFramebufferDesc desc;
+    desc.colorAttachments = &color;
+    desc.colorAttachmentsCount = 1;
+    t.colorFb = device->createFramebuffer(desc);
+    desc.depthAttachment = t.depth.get();
+    t.fb = device->createFramebuffer(desc);
+    desc.depthAttachmentReadOnly = true;
+    t.fbRO = device->createFramebuffer(desc);
+    RenderFramebufferDesc out;
+    out.depthAttachment = depth.get();
+    t.depthOut = device->createFramebuffer(out);
+    t.depthSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
+    t.depthSet->setTexture(0, t.depth.get(), RenderTextureLayout::DEPTH_READ, t.depthSrv.get());
+  }
+
+  void SwapMsaa() {
+    std::swap(sceneFb, msaa.fb);
+    std::swap(sceneFbRO, msaa.fbRO);
+    std::swap(sceneColorFb, msaa.colorFb);
+    onMsaa = !onMsaa;
+  }
+
+  // The depth that sceneFbRO tests against, while a pass reads the scene depth in its shader.
+  void ReadOnlyDepth(bool on) {
+    if (onMsaa)
+      list->barriers(RenderBarrierStage::GRAPHICS,
+                     RenderTextureBarrier(msaa.depth.get(), on ? RenderTextureLayout::DEPTH_READ : RenderTextureLayout::DEPTH_WRITE));
+  }
+
+  // The picture so far -> `scene`, the depth so far -> `depth`. Without MSAA, or if nothing was drawn since the last time,
+  // they do nothing and return false. Otherwise the caller has to set target, layout, pipeline and sets again.
+  bool ResolveColor() {
+    if (!onMsaa || !colorChanged) return false;
+    const Section time(*this, kMsaa);
+    colorChanged = false;
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(msaa.color.get(), RenderTextureLayout::RESOLVE_SOURCE));
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::RESOLVE_DEST));
+    list->resolveTexture(scene.get(), msaa.color.get());
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.color.get(), RenderTextureLayout::COLOR_WRITE));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    return true;
+  }
+  bool ResolveDepth() {
+    if (!onMsaa || !depthChanged) return false;
+    const Section time(*this, kMsaa);
+    depthChanged = false;
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.depth.get(), RenderTextureLayout::DEPTH_READ));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    list->setFramebuffer(msaa.depthOut.get());
+    list->setViewports(RenderViewport(0.0f, 0.0f, float(sceneW), float(sceneH)));
+    list->setScissors(RenderRect(0, 0, sceneW, sceneH));
+    list->setPipeline(depthResolvePipe.get());
+    list->setGraphicsPipelineLayout(presentLayout.get());
+    list->setGraphicsDescriptorSet(msaa.depthSet.get(), 0);
+    list->drawInstanced(3, 1, 0, 0);
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    return true;
+  }
+
+  // The rest of the frame is drawn with one sample. withDepth: some of it tests the depth.
+  bool LeaveMsaa(bool withDepth) {
+    if (!onMsaa) return false;
+    ResolveColor();
+    if (withDepth) ResolveDepth();
+    SwapMsaa();
+    return true;
   }
 
   // The scene and its depth into the unscaled targets, which are the current ones afterwards. from, to: rectangle of the
@@ -1549,6 +1705,7 @@ struct Renderer final : FrameResources {
   }
 
   void CopySceneColor() {
+    ResolveColor();
     const Section time(*this, kCopies);
     ResolveInto(kSceneColorTexKey, scene.get(), sceneW, sceneH);
     list->setFramebuffer(sceneFb.get());
@@ -1557,6 +1714,7 @@ struct Renderer final : FrameResources {
 
   // Copy of the scene depth to an 8:8:8:8 texture in the title's layout, before the first soft particles of a frame.
   void CopySceneDepth() {
+    ResolveDepth();
     const Section time(*this, kCopies);
     RenderTexture* dc = textures[kSceneDepthCopyTexKey].get();
     if (!dc || !depthCopyPipe || !depthCopySet || onHudTargets) return;
@@ -1620,6 +1778,8 @@ struct Renderer final : FrameResources {
     framebuffers.clear();
     if (onHudTargets) SwapTargets();
     hudTargets = {};
+    if (onMsaa) SwapMsaa();
+    msaa = {};
     lateResolves.clear();
     otherSceneFb.reset();
     otherSceneFbRO.reset();
@@ -1725,6 +1885,15 @@ struct Renderer final : FrameResources {
     texSizes[kSceneColorTexKey] = {w, h};
     texLevels[kSceneColorTexKey] = 1;
     CreateSmaaTargets(w, h);
+    if (const uint32_t n = SampleCount(); n != samples) {
+      samples = n;
+      if (applyPs) {  // not yet in Init()
+        CreateScenePasses();
+        WarmSamples();
+      }
+    }
+    CreateMsaaTargets(w, h);
+    if (FILE* f = DebugLog(); f && g_msaa > 1) std::fprintf(f, "MSAA %dx: %u samples, scene %ux%u\n", int(g_msaa), samples, w, h), std::fflush(f);
     for (uint32_t i = 0; i < swap->getTextureCount(); i++) {
       const RenderTexture* color = swap->getTexture(i);
       RenderFramebufferDesc desc;
@@ -1985,6 +2154,14 @@ struct Renderer final : FrameResources {
       pd.renderTargetFormat[0] = RenderFormat::R32_FLOAT;
       depthCopyPipe = device->createGraphicsPipeline(pd);
       Valid(depthCopyPipe, "depth copy");
+      depthResolvePs = Shader(R3_SHADER(r3DepthResolvePs), "PSMain");
+      pd.pixelShader = depthResolvePs.get();
+      pd.renderTargetCount = 0;
+      pd.depthTargetFormat = kSceneDepthFormat;
+      pd.depthEnabled = pd.depthWriteEnabled = true;
+      pd.depthFunction = RenderComparisonFunction::ALWAYS;
+      depthResolvePipe = device->createGraphicsPipeline(pd);
+      Valid(depthResolvePipe, "depth of MSAA");
     }
 
     // Character shadows: 1024x1024 shadow map (depth) and the pass that applies it to the scene.
@@ -2015,7 +2192,7 @@ struct Renderer final : FrameResources {
       bd.srcBlendAlpha = RenderBlend::ZERO;
       bd.dstBlendAlpha = RenderBlend::ONE;
       bd.blendOpAlpha = RenderBlendOperation::ADD;
-      RenderGraphicsPipelineDesc pd;
+      RenderGraphicsPipelineDesc& pd = applyDesc;
       pd.pipelineLayout = applyLayout.get();
       pd.vertexShader = presentVs.get();
       pd.pixelShader = applyPs.get();
@@ -2032,8 +2209,6 @@ struct Renderer final : FrameResources {
       pd.stencilBackFace = pd.stencilFrontFace;
       pd.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
       pd.cullMode = RenderCullMode::NONE;
-      applyPipe = device->createGraphicsPipeline(pd);
-      Valid(applyPipe, "shadow pass");
     }
 
     // SMAA: layout, shaders, pipelines, samplers (linear and nearest, clamp).
@@ -2127,6 +2302,7 @@ struct Renderer final : FrameResources {
                     if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text), std::fflush(f);
                   },
                   r3port::GameFolder(), PipelineListPath().replace_filename("native_renderer_ao"));
+      CreateScenePasses();
       RenderSamplerDesc lin;
       lin.minFilter = lin.magFilter = RenderFilter::LINEAR;
       lin.mipmapMode = RenderMipmapMode::NEAREST;
@@ -2221,11 +2397,13 @@ struct Renderer final : FrameResources {
     }
     const ShadowArea area = FindShadowArea(reinterpret_cast<const float*>(fr.consts.data() + b.psOffset), slices);
     if (area.Empty()) return;
+    ResolveDepth();
     auto pixel = [](double v, uint32_t size) { return int32_t(std::clamp(v, 0.0, double(size))); };
     const RenderRect rect(pixel(ox + (area.x0 * 0.5 + 0.5) * vw - 1.0, sceneW), pixel(oy + (0.5 - area.y1 * 0.5) * vh - 1.0, sceneH),
                           pixel(ox + (area.x1 * 0.5 + 0.5) * vw + 2.0, sceneW), pixel(oy + (0.5 - area.y0 * 0.5) * vh + 2.0, sceneH));
     const Section time(*this, kShadows);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_READ));
+    ReadOnlyDepth(true);
     list->setFramebuffer(sceneFbRO.get());
     uint32_t nw = 0, nh = 0;
     const RenderTexture* noise = textures[0].get();
@@ -2251,6 +2429,8 @@ struct Renderer final : FrameResources {
     list->setGraphicsRootDescriptor(RenderBufferReference(applyBuf.get()), 0);
     list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 1);
     list->drawInstanced(3, 1, 0, 0);
+    colorChanged = true;
+    ReadOnlyDepth(false);
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
     list->setFramebuffer(sceneFb.get());
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
@@ -2356,13 +2536,13 @@ struct Renderer final : FrameResources {
     }
     if (g_sceneChanged.exchange(false)) CreateFramebuffers();
     if (onHudTargets) SwapTargets();
-    if (hudTargets.color) {  // a movie or a loading screen, without a scene: all of it in the unscaled size
-      const bool flat = std::none_of(fr.batches.begin(), fr.batches.end(), [](const Batch& b) {
-        return (b.kind >= 1 && b.kind <= 3) || (b.kind == 4 && (b.resolve & 0x80000000u)) || b.offscreen || b.softDepth ||
-               b.sceneColor;
-      });
-      if (flat) SwapTargets();
-    }
+    if (onMsaa) SwapMsaa();  // a frame that was given up
+    // A movie or a loading screen, without a scene: all of it in the unscaled size and with one sample.
+    const bool flat = std::none_of(fr.batches.begin(), fr.batches.end(), [](const Batch& b) {
+      return (b.kind >= 1 && b.kind <= 3) || (b.kind == 4 && (b.resolve & 0x80000000u)) || b.offscreen || b.softDepth ||
+             b.sceneColor;
+    });
+    if (flat && hudTargets.color) SwapTargets();
     if (swap->isEmpty() || !depth || !scene) return false;  // minimized window
 
     // Table of the gamma curve for the final pass.
@@ -2491,6 +2671,12 @@ struct Renderer final : FrameResources {
     // 2. The scene in the order of the title; the shadow pass (kind 2) interrupts it for a moment.
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depth.get(), RenderTextureLayout::DEPTH_WRITE));
+    if (!flat && msaa.fb && gpu->Valid(depthResolvePipe.get())) {
+      SwapMsaa();
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.color.get(), RenderTextureLayout::COLOR_WRITE));
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(msaa.depth.get(), RenderTextureLayout::DEPTH_WRITE));
+      colorChanged = depthChanged = true;
+    }
     list->setFramebuffer(sceneFb.get());
     list->setViewports(RenderViewport(ox, oy, vw, vh));
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
@@ -2526,7 +2712,8 @@ struct Renderer final : FrameResources {
         depthReading = on;
         list->barriers(RenderBarrierStage::GRAPHICS,
                        RenderTextureBarrier(depth.get(), on ? RenderTextureLayout::DEPTH_READ : RenderTextureLayout::DEPTH_WRITE));
-        if (!curT) list->setFramebuffer(on ? sceneFbRO.get() : sceneFb.get());
+        // With MSAA the depth that is read is not the one that is tested.
+        if (!curT) list->setFramebuffer(on && !onMsaa ? sceneFbRO.get() : sceneFb.get());
       };
       auto copyDepth = [&] {
         readDepth(false);
@@ -2568,20 +2755,25 @@ struct Renderer final : FrameResources {
         baked.Stop();
       }
       auto applyOcclusion = [&] {
-        const Section time(*this, kOcclusion);
         useTarget(0, 0, 0);
+        ResolveDepth();
+        const Section time(*this, kOcclusion);
         const RenderViewport p = sceneViewport(*aoLens);
         aoView.x = p.x;
         aoView.y = p.y;
         aoView.w = p.width;
         aoView.h = p.height;
+        const bool stencil = aoMode != kAoBaked && !g_aoCharacters;
+        if (stencil) ReadOnlyDepth(true);
         if (aoMode == kAoBaked)
           anyAo = baked.Run(list.get(), depth.get(), depthSrv.get(), sceneColorFb.get(), sceneW, sceneH, aoWorldView,
                             {aoView.x, aoView.y, aoView.w, aoView.h, {aoView.fog[0], aoView.fog[1], aoView.fog[2]}},
                             float(g_aoStrength) / float(kAoStrengthNormal));
         else
-          anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), g_aoCharacters ? sceneColorFb.get() : sceneFbRO.get(), sceneW,
-                         sceneH, aoView, aoMode, float(g_aoStrength) / 100.0f, g_aoCharacters);
+          anyAo = ao.Run(list.get(), depth.get(), depthSrv.get(), stencil ? sceneFbRO.get() : sceneColorFb.get(), sceneW,
+                         sceneH, aoView, aoMode, float(g_aoStrength) / 100.0f, !stencil);
+        if (stencil) ReadOnlyDepth(false);
+        colorChanged = true;
         if (!aoLogged && aoMode != kAoBaked) {
           aoLogged = true;
           if (FILE* f = DebugLog())
@@ -2618,6 +2810,8 @@ struct Renderer final : FrameResources {
             src = it->second.color.get();
             sw = it->second.w;
             sh = it->second.h;
+          } else {
+            ResolveColor();
           }
           ResolveInto(b.resolveKey, src, sw, sh);
           if (!b.resolveSrc) lastCopy = textures[b.resolveKey].get(), lastCopyAt = bi;
@@ -2642,7 +2836,10 @@ struct Renderer final : FrameResources {
           bound = nullptr;
           boundPipe = nullptr;
         }
-        if (b.clearDepth) list->clearDepthStencil(true, true, 1.0f, 0);
+        if (b.clearDepth) {
+          list->clearDepthStencil(true, true, 1.0f, 0);
+          if (!curT) depthChanged = true;
+        }
         if (b.kind == 4) {  // Resolve of the title: copy the depth at the same moment
           // Here the title copies its depth for soft particles. They can read the depth itself, unless something changes
           // it before the last of them.
@@ -2662,7 +2859,8 @@ struct Renderer final : FrameResources {
         }
         if (b.kind == 3) {
           afterAa = true;
-          bool changed = g_aaOn && !onHudTargets && SmaaIntoScene();
+          bool changed = LeaveMsaa(NeedsDepth(fr, bi + 1));
+          if (g_aaOn && !onHudTargets && SmaaIntoScene()) changed = true;
           if (const auto to = pictureIn(hudTargets.w, hudTargets.h); ToHudTargets({ox, oy, vw, vh}, to, NeedsDepth(fr, bi + 1))) {
             ox = to[0], oy = to[1], vw = to[2], vh = to[3];
             changed = sceneDirty = true;
@@ -2683,6 +2881,7 @@ struct Renderer final : FrameResources {
           continue;
         }
         if (b.kind == 5) {
+          if (LeaveMsaa(NeedsDepth(fr, bi + 1))) bindTarget();
           RedIntoScene(b.psOffset);
           list->setViewports(RenderViewport(ox, oy, vw, vh));
           bindScene();
@@ -2701,7 +2900,7 @@ struct Renderer final : FrameResources {
           boundPipe = nullptr;
           continue;
         }
-        RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl);
+        RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl, onMsaa && !curT ? KindOf(samples) : 0);
         if (!pipe) continue;
         if (pipe != boundPipe) {
           boundPipe = pipe;
@@ -2711,6 +2910,15 @@ struct Renderer final : FrameResources {
         if (b.softDepth) {
           if (softDepth == kSceneDepthTexKey && WritesDepth(b)) {  // cannot read it at the same time
             copyDepth();
+            boundPipe = pipe;
+            list->setPipeline(pipe);
+          }
+          if (g_softOn && !curT && softDepth == kSceneDepthTexKey && onMsaa && depthChanged) {
+            readDepth(false);
+            ResolveDepth();
+            bindTarget();
+            bindScene();
+            bound = nullptr;
             boundPipe = pipe;
             list->setPipeline(pipe);
           }
@@ -2745,6 +2953,10 @@ struct Renderer final : FrameResources {
         list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 2);
         list->drawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
         sceneDirty = true;
+        if (!curT) {
+          colorChanged = true;
+          if (WritesDepth(b)) depthChanged = true;
+        }
       }
       readDepth(false);
       };
@@ -2777,6 +2989,7 @@ struct Renderer final : FrameResources {
     } else if (capture) {
       fg.Reset();
     }
+    LeaveMsaa(false);  // a scene without the title's MLAA
     // Final pass: the scene through the gamma curve to the window (scaled to the picture area).
     {
       auto* lut = static_cast<float*>(lutBuf->map());
@@ -3271,6 +3484,9 @@ void SubmitFrame(Frame&& frame) {
 
 void SetHostOption(std::string_view name, int v) {
   if (name == "plume_aa") g_aaOn = v != 0;
+  else if (name == "plume_msaa") {
+    if (g_msaa.exchange(std::clamp(v, 1, 8)) != std::clamp(v, 1, 8)) g_sceneChanged = true;
+  }
   else if (name == "plume_anisotropy") g_aniso = std::clamp(v, 1, 16);
   else if (name == "plume_game_filtering") g_gameFiltering = v != 0;
   else if (name == "plume_soft_particles") g_softOn = v != 0;

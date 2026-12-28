@@ -42,6 +42,11 @@ class BakedOcclusion {
   void Stop();
   // Before the scene targets are recreated.
   void Release() { set_.reset(); }
+  // Samples per pixel of the target of Run(). Only while the GPU is idle.
+  void SetSamples(uint32_t samples) {
+    if (samples != samples_) pipe_.reset(), set_.reset();
+    samples_ = samples;
+  }
 
   // Rows of view * projection of this frame, from a draw before `end` whose place in the world is known. False: not found.
   bool FindView(const Frame& frame, size_t end, std::array<double, 16>& viewProjection);
@@ -118,6 +123,7 @@ class BakedOcclusion {
   std::unique_ptr<plume::RenderPipelineLayout> layout_;
   std::unique_ptr<plume::RenderShader> vs_, ps_;
   std::unique_ptr<plume::RenderPipeline> pipe_;
+  uint32_t samples_ = 1;
   std::unique_ptr<plume::RenderSampler> sampler_;
   std::unique_ptr<plume::RenderDescriptorSet> set_;
   Grid grid_, next_;
