@@ -671,8 +671,8 @@ renderer, choose the emulated one in PC Settings and compare.
 - On Windows on ARM64 tested with one laptop (Snapdragon X1-26-100, Adreno X1-45) and only in the first level. In one place of
   `intro_20`: 120 FPS with the preset Enhanced and 193 FPS with Original in 2560x1600, 298 FPS with Original in 720p. The
   driver ties the frame rate on the screen to its 60 Hz, also without V-Sync, so this was measured with `R3HD_NATIVE_BENCH=30`.
-  Baked ambient occlusion takes 3 ms of a frame there. The emulated renderer shows a black screen on this laptop, although the
-  game runs; the cause is not known.
+  Baked ambient occlusion takes 3 ms of a frame there. The emulated renderer had a black screen on this laptop until
+  `tools/r3hd_adreno_patch.py`: the driver reads the 512 MB of the console's memory wrongly through the kind of view it used.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
