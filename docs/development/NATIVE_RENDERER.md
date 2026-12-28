@@ -133,7 +133,8 @@ to the shaders.
   all samples of a pixel. The stencil test that keeps them off the characters works for each sample.
 - **Fewer copies.** The resolved depth does not change while the scene is drawn, so soft particles need no copy of it
   (`depthKept`). Without SMAA the target with several samples keeps the picture until the next frame, so the title's copy of
-  it is only made if something reads it (`InMsaaTarget`).
+  it is only made if something reads it (`InMsaaTarget`). A copy that is needed at once, for example for a mirror, is averaged
+  straight into its texture (`CopyScene`).
 - **Pipelines** belong to a number of samples. They are a kind of their own (`KindOf`), and the list of known pipelines is
   prepared for the chosen number at the start, or at once when the player changes it.
 - **SMAA stays useful.** MSAA only sees the edges of triangles. SMAA also smooths the edges inside textures (leaves, fences).
@@ -216,6 +217,12 @@ shows the time of the card from its own time stamps and how much of the time it 
 | Conversion | build | `port_game_shaders.py` turns the title's HLSL into shader model 6 |
 | DXC | build | HLSL to DXIL, embedded in `r3hd.exe` (Windows), or to SPIR-V for the shader pack (Linux) |
 | Driver | before the first frame | one pipeline per combination of shaders, blending and depth state |
+
+**Without the alpha test.** The converted pixel shaders end with a `clip` for the title's alpha test. With it in the shader a
+graphics card writes the depth late and leaves out fewer hidden pixels, also when nothing is thrown away. In three levels
+only 2 or 3 opaque draws per frame used the test and 26 to 130 did not. So every pixel shader exists a second time without it
+(`game_ps/r3ps_<name>_solid.hlsl`), for opaque draws that write depth and have the test off (`Batch::alphaTest`, `kSolid`).
+The picture is the same: 13 frames in two levels, each drawn both ways, had no different pixel.
 
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
 draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first
@@ -706,6 +713,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
+| `R3HD_NATIVE_TEST_SWITCH=solid` | to measure one optimization in one place: it is off for 15 s, on for 15 s and so on, and the performance log says which. `solid`: pixel shaders without the alpha test, `color`: with MSAA, copies of the scene straight into their texture |
 | `R3HD_NATIVE_BENCH=30` | without V-Sync: shows only 30 frames per second, but draws as many as the graphics card can. For drivers that let the screen limit the frame rate. Minimized, it shows how fast the title runs without any drawing |
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |

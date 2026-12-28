@@ -94,6 +94,7 @@ struct Batch {
   // 5 = red correction of the whole picture (redcorrection.psh, constants in psOffset)
   uint32_t kind = 0;
   bool hud = false;  // 2D draw (2T_2D, sprite2dt4, 2dLine): always sampled as in the title
+  bool alphaTest = true;  // the title's alpha test is on
   bool sceneColor = false;  // uses kSceneColorTexKey: copy the scene first (if it changed)
   bool clearDepth = false;  // clear depth and stencil first (on the Xbox 360 the Resolve does it)
   uint32_t resolve = 0;  // kind 4: flags of the Resolve (bits 0-2: target, 4 = depth); bit 31 = scene depth

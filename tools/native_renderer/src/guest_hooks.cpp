@@ -1450,6 +1450,7 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
       else if (func == 0) t = 2.0f;  // NEVER; no test for the others
     }
     hd.misc[0] = t;
+    batch.alphaTest = t != -1.0f;
   }
   batch.depthCtl = Be32(d + 10548);
   hd.misc[1] = 2.0f;  // substitute pixel shader: color x 2

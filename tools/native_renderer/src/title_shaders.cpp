@@ -23,12 +23,12 @@ namespace {
 
 TitleShaderSet BuiltIn() {
   TitleShaderSet s;
-#define R3VS(n, uc, ucs, blob, bs, skip) TitleShader{n, uc, ucs, {blob, bs}, skip}
+#define R3VS(n, uc, ucs, blob, bs, skip) TitleShader{n, uc, ucs, {blob, bs}, skip, {}}
   s.vs = {
 #include "game_shaders.inc"
   };
 #undef R3VS
-#define R3PS(n, uc, ucs, blob, bs, mask) TitleShader{n, uc, ucs, {blob, bs}, mask}
+#define R3PS(n, uc, ucs, blob, bs, mask, solid, ss) TitleShader{n, uc, ucs, {blob, bs}, mask, {solid, ss}}
   s.ps = {
 #include "game_shaders.inc"
   };
@@ -79,8 +79,9 @@ TitleShaderSet FromPack() {
     if (!name || !ucode || !code || !nameSize || name[nameSize - 1] != 0) return bad();
     const ShaderCode c{codeSize ? code : nullptr, codeSize};
     const auto* n = reinterpret_cast<const char*>(name);
-    if (kind == 0) s.vs.push_back({n, ucode, ucodeSize, c, extra});
-    else if (kind == 1) s.ps.push_back({n, ucode, ucodeSize, c, extra});
+    if (kind == 0) s.vs.push_back({n, ucode, ucodeSize, c, extra, {}});
+    else if (kind == 1) s.ps.push_back({n, ucode, ucodeSize, c, extra, {}});
+    else if (kind == 3 && !s.ps.empty() && !std::strcmp(n, s.ps.back().name)) s.ps.back().solid = c;
     else if (!std::strcmp(n, "r3_shadow_apply")) s.shadowApply = c;
     else if (!std::strcmp(n, "r3_red")) s.red = c;
   }

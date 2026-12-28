@@ -271,6 +271,19 @@ double TestSlowCpu() {
   return ms;
 }
 
+// R3HD_NATIVE_TEST_SWITCH=name, to measure an optimization in one place: it is off for 15 s, on for 15 s and so on. The
+// performance log says which. Without the variable all of them are on.
+enum TestSwitch { kTestNone, kTestSolid, kTestColor };
+std::atomic<bool> g_testOff{false};
+TestSwitch TestSwitchFromEnv() {
+  static const TestSwitch which = [] {
+    const char* v = std::getenv("R3HD_NATIVE_TEST_SWITCH");
+    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : kTestNone;
+  }();
+  return which;
+}
+bool Testing(TestSwitch which) { return TestSwitchFromEnv() == which && g_testOff; }
+
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
 void SetOption(const char* setting, int v) {
   if (!r3port::SetSetting(setting, v)) SetHostOption(setting, v);
@@ -609,6 +622,7 @@ struct Renderer final : FrameResources {
   std::vector<std::vector<uint8_t>> largeMips;
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = TitleShaders().vs (nullptr = none)
   std::vector<std::unique_ptr<RenderShader>> ps;  // 0 = substitute, 1.. = TitleShaders().ps (nullptr = none)
+  std::vector<std::unique_ptr<RenderShader>> psSolid;  // the same without the alpha test (nullptr = none)
   std::unique_ptr<RenderSampler> sampler;
   std::unique_ptr<RenderBuffer> vbuf;  // static arena, then two places for dynamic vertices
   uint32_t arenaTop = 0;  // the arena was written up to here
@@ -1043,11 +1057,17 @@ struct Renderer final : FrameResources {
   // Pipeline for shaders, RB_BLENDCONTROL and RB_DEPTHCONTROL of the title (created at first use). RB_DEPTHCONTROL
   // (device + 10548): bit 0 stencil, 1 depth test, 2 depth write, 4-6 depth function. The stencil is reduced to "mark"
   // (always, replace with 1), because only the shadows need it.
-  RenderPipeline* Pipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind = 0) {
+  // kSolid, in `dc` beside the bits of the title: a pixel shader without the alpha test. Nearly all opaque draws leave the
+  // test off, but with a `clip` in the shader the graphics card writes the depth late and leaves out fewer hidden pixels.
+  static constexpr uint32_t kSolid = 0x80;
+  static bool CanBeSolid(uint32_t bc, uint32_t dc) { return bc == 0x00010001 && (dc & 6) == 6; }
+  uint32_t Solid(uint32_t pixel) const { return pixel < psSolid.size() && psSolid[pixel] ? kSolid : 0; }
+  RenderPipeline* Pipeline(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind = 0, bool solid = false) {
     if (shader >= vs.size() || !vs[shader]) shader = 0;
     if (pixel >= ps.size() || !ps[pixel]) pixel = 0;
     if (kind == kKindShadow) pixel = 0, bc = 0x00010001, dc = 0x36;  // shadow map: depth test LEQUAL + write
     dc &= 0x77;
+    if (solid && CanBeSolid(bc, dc)) dc |= Solid(pixel);
     const uint64_t key = Key(shader, pixel, bc, dc, kind);
     auto it = pipelines.find(key);
     if (it != pipelines.end()) return it->second.get();
@@ -1076,7 +1096,7 @@ struct Renderer final : FrameResources {
   void Remember(uint32_t shader, uint32_t pixel, uint32_t bc, uint32_t dc, uint32_t kind) {
     if (shader == 0 && pixel == 0) return;  // the test pipeline of Init
     if (FILE* f = platform::Open(PipelineListPath(), "a")) {
-      std::fprintf(f, "%u %s %s %08X %02X\n", kind, EntryName(false, shader), EntryName(true, pixel), bc, dc);
+      std::fprintf(f, "%u %s %s %08X %02X\n", kind, EntryName(false, shader), EntryName(true, pixel), bc, dc & ~kSolid);
       std::fclose(f);
     }
   }
@@ -1098,7 +1118,7 @@ struct Renderer final : FrameResources {
   }
   // Graphics card, driver version and table: when one of them changes, the driver has to compile everything again.
   std::string DriverId() const {
-    const size_t table = std::size(kSeenPipelines) + std::size(kLikelyPipelines) + std::size(kBlendModes) + vs.size() * ps.size();
+    const size_t table = std::size(kSeenPipelines) + std::size(kLikelyPipelines) + std::size(kBlendModes) + vs.size() * ps.size() + psSolid.size();
     return gpu->DriverId() + ' ' + std::to_string(table);
   }
 
@@ -1119,8 +1139,14 @@ struct Renderer final : FrameResources {
       if (kind > 1 || a == vsBy.end() || b == psBy.end() || !vs[a->second] || !ps[b->second]) return;
       dc &= 0x77;
       if (!known.emplace(Key(a->second, b->second, bc, dc, kind), true).second) return;
-      items->push_back({a->second, b->second, bc, dc, kind, keep});
-      if (keep && kind == 0) warmSeen.push_back(items->back());
+      const uint32_t solid = kind == 0 && CanBeSolid(bc, dc) ? Solid(b->second) : 0;
+      // Those of the title with and without the alpha test, the others only as they are most likely needed.
+      for (const uint32_t more : {0u, solid}) {
+        if (more != solid && !keep) continue;
+        items->push_back({a->second, b->second, bc, dc | more, kind, keep});
+        if (keep && kind == 0) warmSeen.push_back(items->back());
+        if (!solid) break;
+      }
     };
     for (const PipelineEntry& e : kSeenPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, true);
     if (FILE* f = platform::Open(PipelineListPath(), "r")) {
@@ -1241,7 +1267,7 @@ struct Renderer final : FrameResources {
     RenderGraphicsPipelineDesc desc;
     desc.pipelineLayout = layout.get();
     desc.vertexShader = vs[shader].get();
-    desc.pixelShader = kind == kKindShadow ? nullptr : ps[pixel].get();
+    desc.pixelShader = kind == kKindShadow ? nullptr : (dc & kSolid ? psSolid : ps)[pixel].get();
     desc.renderTargetFormat[0] = kSwapFormat;
     desc.renderTargetBlend[0] = bd;
     desc.renderTargetCount = kind == kKindShadow ? 0 : 1;  // shadow map: depth only
@@ -1816,10 +1842,20 @@ struct Renderer final : FrameResources {
     lateResolves.clear();
   }
 
+  // The scene as it is now, as a texture. With MSAA straight from the target with several samples, not by way of `scene`.
+  void CopyScene(uint64_t key) {
+    if (!onMsaa || !colorChanged || Testing(kTestColor)) {
+      ResolveColor();
+      ResolveInto(key, scene.get(), sceneW, sceneH);
+      return;
+    }
+    const Section time(*this, kMsaa);
+    RenderTexture* dst = ResolveTarget(key, sceneW, sceneH);
+    Average(dst, msaa.color.get());
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(dst, RenderTextureLayout::SHADER_READ));
+  }
   void CopySceneColor() {
-    ResolveColor();
-    const Section time(*this, kCopies);
-    ResolveInto(kSceneColorTexKey, scene.get(), sceneW, sceneH);
+    CopyScene(kSceneColorTexKey);
     list->setFramebuffer(sceneFb.get());
     list->setScissors(RenderRect(0, 0, sceneW, sceneH));
   }
@@ -2228,6 +2264,8 @@ struct Renderer final : FrameResources {
     for (const TitleShader& g : title.vs) vs.push_back(Shader(g.code, "R3VSMain"));
     ps.push_back(Shader(R3_SHADER(r3psGeneric), "PSMain"));
     for (const TitleShader& g : title.ps) ps.push_back(Shader(g.code, "R3PSMain"));
+    psSolid.emplace_back();
+    for (const TitleShader& g : title.ps) psSolid.push_back(Shader(g.solid, "R3PSMain"));
     // Bink movie: right after the shaders of the title (BinkShader).
     vs.push_back(Shader(R3_SHADER(r3BinkVs), "R3VSMain"));
     ps.push_back(Shader(R3_SHADER(r3BinkPs), "PSMain"));
@@ -2627,6 +2665,7 @@ struct Renderer final : FrameResources {
       if (t0 - changed > std::chrono::seconds(15)) changed = t0, g_twoFrames = !g_twoFrames;
       while (MsSince(t0) < slow) {}
     }
+    if (TestSwitchFromEnv()) g_testOff = std::chrono::duration_cast<std::chrono::seconds>(t0.time_since_epoch()).count() / 15 % 2 == 0;
     realPending = false;
     if (generate) {  // a capture gets the real frame, not the intermediate one
       std::lock_guard<std::mutex> l(g_mu);
@@ -2924,19 +2963,14 @@ struct Renderer final : FrameResources {
           // The scene changes its texture at the title's MLAA if SMAA runs (SwapPicture) or the HUD has its own targets.
           const bool aaSwaps = (g_aaOn && SmaaReady()) || (hudTargets.color && scaleSet && gpu->Valid(scalePipe.get()));
           if (!capture && !generate && ResolveLater(fr, bi, aoAt, aaSwaps)) continue;
-          RenderTexture* src = scene.get();
-          uint32_t sw = sceneW, sh = sceneH;
           if (b.resolveSrc) {
             auto it = offs.find(b.resolveSrc);
             if (it == offs.end() || !it->second.color) continue;
-            src = it->second.color.get();
-            sw = it->second.w;
-            sh = it->second.h;
+            ResolveInto(b.resolveKey, it->second.color.get(), it->second.w, it->second.h);
           } else {
-            ResolveColor();
+            CopyScene(b.resolveKey);
+            lastCopy = textures[b.resolveKey].get(), lastCopyAt = bi;
           }
-          ResolveInto(b.resolveKey, src, sw, sh);
-          if (!b.resolveSrc) lastCopy = textures[b.resolveKey].get(), lastCopyAt = bi;
           bindTarget();
           bindScene();
           bound = nullptr;
@@ -3036,7 +3070,7 @@ struct Renderer final : FrameResources {
           boundPipe = nullptr;
           continue;
         }
-        RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl, onMsaa && !curT ? KindOf(samples) : 0);
+        RenderPipeline* pipe = Pipeline(b.shader, b.pixel, b.blend, b.depthCtl, onMsaa && !curT ? KindOf(samples) : 0, !b.alphaTest && !Testing(kTestSolid));
         if (!pipe) continue;
         if (pipe != boundPipe) {
           boundPipe = pipe;
@@ -3490,11 +3524,12 @@ void ThreadMain(void* window) {
       g_stats.gpuMs = g_acc.frames ? g_acc.gpu / g_acc.frames : 0;
       g_stats.gpuBusy = g_acc.gpu / el / 10.0;
       g_stats.skippedPerSec = int(g_acc.skipped / el + 0.5);
-      g_stats.gpuParts.clear();
+      g_stats.gpuParts = TestSwitchFromEnv() ? g_testOff ? "[test: off] " : "[test: on] " : "";
+      const size_t noParts = g_stats.gpuParts.size();
       for (int i = 0; i < kIdle && g_acc.frames; ++i) {
         char text[64];
         if (g_acc.parts[i] <= 0) continue;
-        std::snprintf(text, sizeof text, "%s%s %.3f", g_stats.gpuParts.empty() ? "" : ", ", kGpuPartNames[i], g_acc.parts[i] / g_acc.frames);
+        std::snprintf(text, sizeof text, "%s%s %.3f", g_stats.gpuParts.size() == noParts ? "" : ", ", kGpuPartNames[i], g_acc.parts[i] / g_acc.frames);
         g_stats.gpuParts += text;
       }
       g_acc = StatAcc{};

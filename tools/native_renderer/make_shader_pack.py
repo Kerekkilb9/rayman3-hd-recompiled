@@ -12,7 +12,7 @@ DXC: --dxc, the environment variable R3HD_DXC, dxc/dxc next to this script (Linu
 libdxcompiler.so is found next to it, in ../lib, or in ../../lib/x64 (the layout of renderbag/dxc-bin).
 
 Format, little-endian: "R3SP", version, number of shaders, 0, 16 bytes key of the sources; then for every shader five
-numbers (kind 0 = vertex, 1 = pixel, 2 = pass; extra; sizes of name, microcode, SPIR-V) and the three blocks, each padded
+numbers (kind 0 = vertex, 1 = pixel, 2 = pass, 3 = the pixel shader before it without the alpha test; extra; sizes of name, microcode, SPIR-V) and the three blocks, each padded
 to a multiple of 4.
 """
 import argparse
@@ -32,8 +32,8 @@ import port_game_shaders as port  # noqa: E402
 
 VERSION = 1  # kPackVersion in title_shaders.cpp
 FLAGS = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-Wno-ignored-attributes", f"-I{HERE}"]
-KINDS = {"vs": 0, "ps": 1, "pass": 2}
-ENTRY = {"vs": "R3VSMain", "ps": "R3PSMain", "pass": "PSMain"}
+KINDS = {"vs": 0, "ps": 1, "pass": 2, "solid": 3}
+ENTRY = {"vs": "R3VSMain", "ps": "R3PSMain", "pass": "PSMain", "solid": "R3PSMain"}
 
 
 def fail(text):

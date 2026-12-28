@@ -26,6 +26,7 @@ struct TitleShader {
   size_t ucodeSize;
   ShaderCode code;
   uint32_t extra;  // vertex: 1 = skipped; pixel: mask of samplers
+  ShaderCode solid;  // pixel: the same without the alpha test
 };
 
 struct TitleShaderSet {
