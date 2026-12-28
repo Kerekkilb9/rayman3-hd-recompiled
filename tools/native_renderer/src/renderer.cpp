@@ -2762,7 +2762,8 @@ struct Renderer final : FrameResources {
       };
       // Before a pass that needs the newest depth: soft particles behind it want the older one.
       auto releaseDepth = [&](size_t at) {
-        if (onMsaa && depthChanged && at < depthKept) copyDepth();
+        if (!onMsaa || !depthChanged || at >= depthKept) return;
+        copyDepth();
         depthKept = 0;
       };
       auto useTarget = [&](uint32_t id, uint32_t gw, uint32_t gh) {
