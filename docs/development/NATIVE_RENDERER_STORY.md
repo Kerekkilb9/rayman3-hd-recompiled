@@ -4,7 +4,7 @@ This document tells why the native renderer exists, why it uses the tools it use
 it fast, and what is planned. You do not need to be a programmer to read it. How the renderer works inside and how to
 build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 28 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
+State: 29 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
 
 ## Words used here
 
@@ -30,7 +30,7 @@ State: 28 December 2026, based on version 1.8.0 of the port. The renderer is sti
 
 Two steps:
 
-1. **Be faster than emulating the console's graphics chip.** Reached: six to nine times as fast on an integrated graphics
+1. **Be faster than emulating the console's graphics chip.** Reached: 8.5 to 12.5 times as fast on an integrated graphics
    card, see [Performance](#performance).
 2. **Cost about twice as much as the PC version of 2003, not more.** To match it is not the aim. It was compiled for PC
    processors. This game was compiled for a console with a different kind of processor and then translated, which always
@@ -315,10 +315,12 @@ renderers:
 The difference is largest on the Radeon 780M. This is an integrated graphics chip: it sits inside the processor and has no
 memory of its own. One place in the first level, about 136 draws, screen with 1920x1200 pixels, ambient occlusion off:
 
-| Rendering resolution | Native | Emulated | |
-|---|---|---|---|
-| 720p | 877 FPS | 143 FPS | 6.1 times |
-| 1440p | 374 FPS | 40 FPS | 9.4 times |
+| Rendering resolution | Native, 25 December | Native, 29 December | Emulated | |
+|---|---|---|---|---|
+| 720p | 877 FPS | 1,210 FPS | 143 FPS | 8.5 times |
+| 1440p | 374 FPS | 496 FPS | 40 FPS | 12.5 times |
+
+The emulated renderer was measured again on 29 December and had the same numbers as before.
 
 So on such a chip 1440p with 60 FPS is only possible with the native renderer here. On a fast card most of the difference
 is hidden, because there the processor sets the frame rate.
