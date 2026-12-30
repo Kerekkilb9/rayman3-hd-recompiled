@@ -138,6 +138,7 @@ struct Frame {
   std::vector<PictureUse> pictures;  // textures of this frame that a mod replaces
   uint32_t dynamicBase = kStaticArenaBytes;  // where `verts` go: two places in turn, because the GPU may still read the last frame
   float aspectY = 1.0f;  // 1 = 16:9; 16:10: (window width / height) / (16/9), i.e. 0.9 (R3HDAspectProjectionYScale)
+  float aspectWide = 1.0f;  // 1 = 16:9/16:10; >1 = G6-P232 ultrawide factor (R3HDAspectWide)
   std::chrono::steady_clock::time_point started{};  // when the game started this frame (return of the previous SubmitFrame)
   uint64_t seq = 0;  // number given by SubmitFrame
   char level[32] = {};  // name of the level that the title has loaded

@@ -53,7 +53,7 @@
     }
   },
   "native_renderer": {
-    "note": "optional (R3HD_NATIVE_RENDERER=1); fetched by tools/native_renderer/fetch.py",
+    "note": "optional (R3HD_NATIVE_RENDERER=1 and the Android and Switch builds); plume and smaa are fetched by tools/native_renderer/fetch.py. dxc makes the shader pack on the player's computer (tools/native_renderer/make_shader_pack.py) and is the only one of the three that a setup package carries",
     "plume": {
       "repository": "https://github.com/renderbag/plume",
       "commit": "7b112a685a30fab8534a4d249995514cd9143dab",

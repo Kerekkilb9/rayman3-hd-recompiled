@@ -15,7 +15,7 @@ The first run takes about an hour on two cores; later ones only build what has c
 
   1. fetch the SDK, Plume, SMAA, and two things that the Vulkan patches of the emulated renderer need: glslang (built from
      the SDK) and Xenia's shader sources at their pin
-  2. patch the SDK as tools/build_milestone8.bat does, then sdk_patch.py and r3hd_posix_wait_patch.py; build and install it
+  2. patch the SDK as tools/build_milestone8.bat does, then sdk_patch.py; build and install it
   3. build r3hd against a copy of the generated project, with this repository's current host sources; three times, for the
      instruction sets in CPU_BUILDS. The launcher takes the best one that the player's processor has.
   4. pack it with DXC and the tools that make the shader pack (tools/linux/r3hd_linux_package.py), and the matching LGPL
@@ -117,7 +117,6 @@ def sdk(jobs):
     python(HERE / "sdk_patch.py")
     # The SDK writes the build time into a header of the game: without a fixed time every run would compile everything.
     os.environ["SOURCE_DATE_EPOCH"] = linux.git("log", "-1", "--format=%ct").strip()
-    python("tools/r3hd_posix_wait_patch.py")  # waiting threads sleep; Linux only, so not in the common chain
     result = linux.build_sdk(WORK, jobs)
     if not linux.sdk_passed(result):
         print(json.dumps(result, indent=1))
@@ -149,6 +148,7 @@ def game(project: Path, jobs) -> dict:
         update(path.read_bytes(), tree / name)
     update(b"generated project with the portable guest exceptions\n", tree / "LMA_PORTABLE_M4.txt")
     prefix = SDK / f"out/install/{linux.SDK_PRESET}"
+    older = linux.older_systems(WORK)[1]  # the programs also start on Ubuntu 22.04 and similar systems
     builds = {}
     for name, march in CPU_BUILDS.items():
         build = builds[name] = WORK / f"game-{name}"
@@ -157,7 +157,7 @@ def game(project: Path, jobs) -> dict:
         run("cmake", "-S", ROOT / "tools/linux/game", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", f"-DCMAKE_C_FLAGS={flags}",
             f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_PREFIX_PATH={prefix}", f"-DR3HD_TREE={tree}",
-            "-DR3HD_NATIVE_RENDERER=ON")
+            "-DR3HD_NATIVE_RENDERER=ON", older)
         run("cmake", "--build", build, "--target", "r3hd", "-j", jobs)
         # gamesync writes the stamp that the package tool asks for. With an older stamp it would give the changed inputs
         # new dates, and because the builds share them, each would make the others compile everything again. Every file

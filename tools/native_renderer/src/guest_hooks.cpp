@@ -960,19 +960,25 @@ const char* LevelName() {  // level name (0x82C06221)
 }
 
 // D3D Clear (sub_82325150): r4 = number of rectangles, r6 = flags (bits 0-3 color targets), r7 = ARGB. The renderer
-// clears the scene once per frame, with the color of the first scene clear. The title always asks for black; the HD+
-// correction sky_clear gives the background color in two levels.
+// clears the scene once per frame. The title's own scene clear (sub_821C3538) decides the color; without it (movies,
+// menus) the first clear of the scene surface does. A frame clears that surface more than once: in a level a black clear
+// comes before the scene clear, so "the first one" alone lost the color of the HD+ correction sky_clear (G6-P343).
 bool g_clearSeen = false;
+constexpr uint32_t kSceneClearCall = 0x8210DDC8;  // return address of the title's only call of sub_821C3538, which jumps on into D3D's Clear
 void OnClear(PPCContext& c) {
-  if (g_clearSeen || c.r4.u32 || !(c.r6.u32 & 0xFu)) return;
+  if (r3port::DebugMode()) {
+    static std::set<std::array<uint32_t, 5>> seen;
+    const unsigned char* dev = DevPtr(c.r3.u32);
+    const std::array<uint32_t, 5> k{c.r4.u32, c.r6.u32, c.r7.u32, dev ? Be32(dev + 10372) : 0, dev ? Be32(dev + 10368) : 0};
+    if (seen.size() < 200 && seen.insert(k).second)
+      REXLOG_INFO("R3PLUME clear rects={} flags={:X} color={:08X} target={:08X} surface={:08X} first={} caller={:08X} level={}",
+                  k[0], k[1], k[2], k[3], k[4], g_clearSeen ? 0 : 1, uint32_t(c.lr), LevelName());
+  }
+  if ((g_clearSeen && uint32_t(c.lr) != kSceneClearCall) || c.r4.u32 || !(c.r6.u32 & 0xFu)) return;
   const unsigned char* d = DevPtr(c.r3.u32);
   if (!d || (Be32(d + 10372) & 0xFFFu) || (Be32(d + 10368) & 0x3FFFu) != 1280u) return;  // another target than the scene
   g_clearSeen = true;
   g_frame.clearColor = c.r7.u32;
-  static uint32_t last = 0;
-  if ((c.r7.u32 & 0xFFFFFFu) != (last & 0xFFFFFFu))
-    REXLOG_INFO("R3PLUME scene clear color {:08X} (level {})", c.r7.u32, LevelName());
-  last = c.r7.u32;
 }
 
 // Last pass over the picture in some levels: redcorrection.psh on the whole screen.
@@ -1740,6 +1746,7 @@ void LivePresentImpl() {
   g_plumeOwnsWindow.store(target != nullptr);
   r3plume::Start(target);
   g_frame.aspectY = g_aspectY;
+  g_frame.aspectWide = r3port::AspectWide();
   AspectOnPresent();  // for the next frame
   const auto t0 = std::chrono::steady_clock::now();
   ResolveCtx rc;
@@ -1755,6 +1762,11 @@ void LivePresentImpl() {
   g_perf.reusedBytes += rc.reusedBytes;
   g_perf.resolveSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   if (!Read(kLevelName, rc.frame.level, sizeof(rc.frame.level) - 1)) rc.frame.level[0] = 0;
+  static uint32_t clearLogged = 0;  // what the frame really starts with, after all its clears
+  if (g_clearSeen && (rc.frame.clearColor & 0xFFFFFFu) != clearLogged) {
+    clearLogged = rc.frame.clearColor & 0xFFFFFFu;
+    REXLOG_INFO("R3PLUME scene clear color {:08X} (level {})", rc.frame.clearColor, rc.frame.level);
+  }
   r3plume::SubmitFrame(std::move(rc.frame));
   g_liveDir.clear();
   g_frame = r3plume::TakeFrame();
@@ -2022,13 +2034,17 @@ void HookDrawIndexedUP(PPCContext& ctx) {
 // in 10372) are not used here. Clear, Resolve, the UP draws and Present stay as they are.
 bool SkipXenosDraw() { return g_plumeOwnsWindow.load(std::memory_order_relaxed); }
 
+extern void R3hdUltrawideBefore823266E0(PPCContext& ctx);
+extern void R3hdUltrawideBefore823262C8(PPCContext& ctx);
 REX_EXTERN(__imp__sub_823266E0);
 REX_HOOK_RAW(sub_823266E0) {
+  R3hdUltrawideBefore823266E0(ctx);
   if (g_plumeOn) HookDrawIndexed(ctx);
   if (!SkipXenosDraw()) __imp__sub_823266E0(ctx, base);
 }
 REX_EXTERN(__imp__sub_823262C8);
 REX_HOOK_RAW(sub_823262C8) {
+  R3hdUltrawideBefore823262C8(ctx);
   if (g_plumeOn) HookDrawVertices(ctx);
   if (!SkipXenosDraw()) __imp__sub_823262C8(ctx, base);
 }
@@ -2071,8 +2087,17 @@ REX_HOOK_RAW(sub_82323978) {
   }
   __imp__sub_82323978(ctx, base);
 }
+extern bool R3hdSkipNoSmoothingDraw();
 R3_HOOK_ENTRY(sub_82333010, HookGammaPwl)
 R3_HOOK_ENTRY(sub_82332F20, HookGamma256)
 R3_HOOK_ENTRY(sub_82325CA0, HookDrawUP)
-R3_HOOK_ENTRY(sub_82326228, HookDrawIndexedUP)
+REX_EXTERN(__imp__sub_82326228);
+REX_HOOK_RAW(sub_82326228) {
+  if (g_plumeOn) {
+    HookDrawIndexedUP(ctx);
+    __imp__sub_82326228(ctx, base);
+  } else if (!R3hdSkipNoSmoothingDraw()) {
+    __imp__sub_82326228(ctx, base);
+  }
+}
 R3_HOOK_ENTRY(sub_823283A8, LiveResolve)

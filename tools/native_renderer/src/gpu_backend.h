@@ -38,6 +38,9 @@ class GpuBackend {
   // creates them. A refused change leaves the old number.
   virtual void SetBufferCount(plume::RenderSwapChain* swap, uint32_t count) const = 0;
 
+  // Until nothing of the device is in use, the pictures handed to the window included. Before a swap chain is destroyed.
+  virtual void WaitForPresents() const {}
+
   virtual Memory MemoryUse() const = 0;
   // Graphics card and driver version: with another one the driver compiles every pipeline again.
   virtual std::string DriverId() const = 0;
@@ -47,6 +50,8 @@ class GpuBackend {
   // Format of the shadow map. Direct3D 12 wants a typeless texture for two kinds of views.
   virtual plume::RenderFormat ShadowMapFormat() const = 0;
   virtual plume::RenderFormat ShadowReadFormat() const = 0;
+  // Whether hardware BC1/BC3 texture compression is supported by the device.
+  virtual bool SupportsBC() const { return true; }
 };
 
 bool UseVulkan();

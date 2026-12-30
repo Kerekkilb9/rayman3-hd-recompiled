@@ -158,7 +158,8 @@ void BakedOcclusion::Start(const std::string& level, std::shared_ptr<const Level
   job_->cache = cache_;
   job_->geometry = std::move(geometry);
   job_->moving = std::move(moving);
-  std::thread(Work, job_).detach();
+  static auto* bakeThreads = new std::vector<std::thread>();  // avoid std::thread::detach() (throws on Switch/libnx)
+  bakeThreads->emplace_back(Work, job_);
 }
 
 void BakedOcclusion::TakeGeometry(std::shared_ptr<const LevelGeometry> geometry) {

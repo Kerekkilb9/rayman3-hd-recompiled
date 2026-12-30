@@ -19,6 +19,9 @@ class WindowedAppContext;
 }  // namespace ui
 }  // namespace rex
 
+// In the log and in the mark of a failed start: raise it for every package that goes to somebody.
+#define R3HD_NATIVE_BUILD_REV "v2.0.0"
+
 namespace r3port {
 
 // --- application (UI thread) ---
@@ -39,6 +42,10 @@ void Shutdown();  // OnShutdown, before the window and the overlays are destroye
 
 // --- hooks and renderer (any thread) ---
 extern bool g_plumeOn;
+void ArmPlumeInitLatch();
+void MarkPlumePresented();
+void RecordPlumeFailure(const char* reason);
+void FlushPlumeLog();
 void* GameWindow();  // HWND on Windows; on Linux only a mark that the window exists
 // Linux: the window for the swap chain, its size in pixels (false = the window was destroyed) and the keys held down.
 struct LinuxWindow {
@@ -50,6 +57,15 @@ struct LinuxWindow {
 LinuxWindow NativeWindow();
 bool WindowPixels(uint32_t& width, uint32_t& height);
 float RefreshRate();  // Hz, 0 = unknown
+#ifdef __ANDROID__
+// Android takes the window away while the app is not in front and gives it another one afterwards. AcquireSurface: the
+// ANativeWindow of this moment with a reference of its own (ReleaseSurface), nullptr = there is none now.
+void* AcquireSurface();
+void ReleaseSurface(void* window);
+bool Away();                  // the app is not in front
+void SurfaceGivenBack();      // the renderer has let go of the window: Android's event may go on
+void WaitWhileAway();         // returns when the app is in front again
+#endif
 bool KeyHeld(int key);  // virtual key code of Ctrl, F9 or a letter
 std::filesystem::path GameFolder();  // the extracted game
 // R3HD_NATIVE_DEBUG=1: shortcuts (Ctrl + letter), F9 capture and performance log.
@@ -58,6 +74,7 @@ bool DebugMode();
 // current frame (1 = 16:9 and movies); SurfaceAspectY: for a window size alone.
 void SetSurface(uint32_t width, uint32_t height);
 float AspectY();
+float AspectWide();
 float SurfaceAspectY(uint32_t width, uint32_t height);
 bool SetSetting(const char* name, int value);  // through the cvar, so that the settings overlay shows the same value
 

@@ -28,7 +28,7 @@ set_source_files_properties("${R3NR}/src/texture_replacement.cpp" PROPERTIES  # 
 set_source_files_properties(${R3NR_SOURCES} PROPERTIES
   COMPILE_OPTIONS "-Wno-error;-Wno-unused-function" COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
 if (WIN32)
-  set_property(SOURCE "${R3NR}/src/title_shaders.cpp" APPEND PROPERTY COMPILE_DEFINITIONS R3NR_EMBED_TITLE_SHADERS)
+  set_property(SOURCE "${R3NR}/src/title_shaders.cpp" "${R3NR}/src/app_bridge.cpp" APPEND PROPERTY COMPILE_DEFINITIONS R3NR_EMBED_TITLE_SHADERS)
 else ()
   set(PLUME_NATIVE_SURFACE_ENABLED ON)  # plume.patch: the XCB or Wayland window of the runtime
 endif ()

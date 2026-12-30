@@ -4,7 +4,7 @@ This document tells why the native renderer exists, why it uses the tools it use
 it fast, and what is planned. You do not need to be a programmer to read it. How the renderer works inside and how to
 build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 29 December 2026, based on version 1.8.0 of the port. The renderer is still called experimental.
+State: 30 December 2026, based on version 2.0.0 of the port. The renderer is still called experimental.
 
 ## Words used here
 
@@ -139,6 +139,7 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture. First version for Windows on ARM64, tested on a laptop with a Snapdragon processor |
 | 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
 | 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges. Slow graphics cards no longer wait for the processor when V-Sync is on. The last copies of the picture went away, and the graphics card can leave out hidden parts earlier: without anti-aliasing a frame takes a third less time on the Radeon 780M than at the beginning of the day. MysteriousAeon decided to use this renderer as the normal one on the Nintendo Switch and Android |
+| 30 December | Version 2.0.0 of the port appeared, with this renderer on Android and the Nintendo Switch. Everything new in it was taken over here: the wide view for ultrawide screens also works with this renderer, and both renderers share one row for MSAA |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -229,6 +230,10 @@ These rules come from decisions made on the way:
   ran the game through the scene 45 times faster, but the sound still played at its normal speed. So he got stuck at his
   second sentence, while the rest of the scene went on without him. Now the sound is calculated just as fast, only nobody
   hears it.
+
+- **After the change to version 2.0.0 the Linux package refused its own shaders.** The file with the converted shaders now
+  says how it was made, and the program checks that. One of the four files that this description covers was missing in the
+  package, so the two never agreed and the game went back to the emulated renderer. Now the package takes all of them.
 
 ### Stutter
 
@@ -504,7 +509,6 @@ In this order for now, and nothing here is a promise.
 7. Stronger anti-aliasing. The present one finds the same edges as the console, so in dark places steps remain.
 8. Finer baked ambient occlusion, which keeps smaller details. The graphics card can probably calculate it in time, but the
    saved results would become much larger.
-9. Ultrawide screens. The hardest one, because the game leaves out everything outside a 16:9 picture.
 
 ## Given back
 
@@ -515,9 +519,10 @@ as small, separate changes:
 - waiting parts of the program that kept a processor core busy on Linux: pull request #23,
 - a start error with Python 3.15 on Linux: pull request #24,
 - small textures that no HD mod could replace, and a list of mods that took very long: pull request #27,
-- the black screen of the emulated renderer on graphics chips by Qualcomm: will be part of version 2.0.0,
-- this renderer itself, for the Nintendo Switch and Android: will be part of version 2.0.0,
-- wrong poses for a moment above 60 FPS when an animation changes the skeleton: ready to be sent,
+- the black screen of the emulated renderer on graphics chips by Qualcomm: pull request #32,
+- this renderer itself, for the Nintendo Switch and Android: part of version 2.0.0,
+- wrong poses for a moment above 60 FPS when an animation changes the skeleton: pull request #29,
+- flickering signs and a flickering ring around the target above 60 FPS: pull request #30,
 - jumping water above 60 FPS: first it has to be confirmed with the emulated renderer.
 
 The pictures show Rayman 3 HD, a game by Ubisoft. They are screenshots; no files of the game are part of this repository.

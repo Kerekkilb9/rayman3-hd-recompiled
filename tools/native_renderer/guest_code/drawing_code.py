@@ -223,6 +223,8 @@ def hooked_functions(root: Path, functions) -> set:
         out |= {owner(int(a, 16)) for a in re.findall(r"^address = 0x([0-9A-Fa-f]{8})", text, re.M)}
     # r3hd_swirl.cpp recognizes its caller by the return address and reads the caller's preserved registers
     out.add(owner(0x821E8688))
+    # SubtitleBox in m2_trace.cpp (kMovieBox) reads r29 of the function that draws the subtitle of a movie
+    out.add(owner(0x8222CFEC))
     return out
 
 

@@ -121,7 +121,7 @@ edges are those of the title's MLAA, before the gamma curve, so weak edges in da
 
 ### MSAA
 
-**PC Settings > Graphics > MSAA** (`multisampling`, `plume_msaa`: off, 2x, 4x, 8x; off by default) draws the scene with several
+**PC Settings > Graphics > Multisampling (MSAA)** (`msaa`, `plume_msaa`: off, 2x, 4x, 8x; off by default) draws the scene with several
 samples per pixel. The title draws forward: every draw writes its final color into one target, so MSAA fits in without changes
 to the shaders.
 
@@ -254,6 +254,12 @@ package, and writes `cache/native_renderer_shaders.bin`. That takes a few second
 or the converter have changed. If it fails, the game starts with the emulated renderer. `src/title_shaders.cpp` reads the
 pack, or the built-in shaders.
 
+The pack names the *recipe* it was made with: the converter and the headers in `shaders/`. `src/shader_pack.h` accepts only
+the recipe of its own program. After a change of `port_game_shaders.py`, `make_shader_pack.py` or a `.hlsli` file, run
+`make_shader_pack.py --recipe` and enter the result in the places that `tools/g6p338_shader_pack_regression.py` compares:
+`src/shader_pack.h`, `ShaderPack.java` of the Android app and `config/native_renderer/shader_pack.json`, there also with
+size and hash of the new pack.
+
 ## Vulkan
 
 `src/gpu_backend.h` has the few things that Plume does not cover: device features, memory use, the driver version for the
@@ -335,7 +341,17 @@ does not know the renderer, it gets three functions of `src/app_bridge.cpp` as h
   exist. The emulated renderer scales whole EDRAM tiles and cannot do steps like this, so the row belongs to this
   renderer.
 - **Anti-aliasing** (`antialiasing`, on by default) turns SMAA off. The title always smooths its edges, so on is the original.
-- **MSAA** (`multisampling`, off by default) adds samples before SMAA (see [MSAA](#msaa)).
+- **Multisampling (MSAA)** (`msaa`, off by default) adds samples before SMAA (see [MSAA](#msaa)). It is one row for both
+  renderers. Its value `on` means 4x, because version 2.0.0 of the port has only that choice and its settings files keep
+  their meaning. The emulated renderer uses 4x for 2x and 8x too (`tools/r3hd_msaa.h`). `multisampling`, the row that this
+  renderer had before, is read as `msaa` (`load_settings_file` in `tools/r3hd_settings.py`).
+- Rows that one renderer alone understands name it in `requires` and are locked with the other one. *Texture Filtering* and
+  smooth edges exist twice for that reason: `texture_filter` and `edge_smoothing` belong to the profile (Vanilla or HD+)
+  and correct the emulated picture, `texture_filtering` and `antialiasing` are free choices for this renderer. With this
+  renderer the port does not change the title's filters and its MLAA shaders (`NativePicture` in `m2_trace.cpp`): the MLAA
+  is recognized by its shaders as shipped.
+- On Android and the Nintendo Switch nobody passes those rows on. There `Configure` takes them from the profile
+  (`R3HD_TEXTURE_FILTER`, `R3HD_EDGE_SMOOTHING`).
 - *Auto* follows the size of the window (`AutoResScale`), also when the player switches between window and fullscreen.
 - V-Sync stays on with Frame Generation, which needs it for an even pace.
 

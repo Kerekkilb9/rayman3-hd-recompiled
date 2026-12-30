@@ -43,6 +43,8 @@
 #include <utility>
 #include <vector>
 
+#include <rex/logging.h>
+
 #include "plume_render_interface.h"
 #include "smaa/Textures/AreaTex.h"
 #include "smaa/Textures/SearchTex.h"
@@ -60,6 +62,165 @@ struct FrameCost {
 } g_cost;
 double MsSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+#ifdef __SWITCH__
+extern "C" __attribute__((weak)) void RexSwitchPerfCount(unsigned id);
+extern "C" __attribute__((weak)) void RexSwitchPerfResolution(unsigned ancho, unsigned alto);
+#endif
+
+std::atomic<uint32_t> g_osdFpsX10{0};
+std::atomic<uint32_t> g_osdInternalW{1280};
+std::atomic<uint32_t> g_osdInternalH{720};
+std::atomic<bool> g_lastSoftDepthCopy{false};
+
+bool PlumeOsdEnabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("R3HD_PLUME_OSD");
+    return v && (std::strcmp(v, "1") == 0 || std::strcmp(v, "on") == 0 || std::strcmp(v, "true") == 0);
+  }();
+  return on;
+}
+
+// Lightweight optional built-in FPS + internal-resolution OSD (R3HD_PLUME_OSD=1, disabled by default).
+// Renders crisp 5x7 bitmap digits using imWhite solid quads via RenderHostOverlay (zero textures/shaders).
+r3port::OverlayFrame BuildPlumeOsd(uint32_t outW, uint32_t outH) {
+  r3port::OverlayFrame f;
+  f.width = float(outW);
+  f.height = float(outH);
+  f.pixelW = outW;
+  f.pixelH = outH;
+  if (!outW || !outH) return f;
+  const uint32_t fps10 = g_osdFpsX10.load(std::memory_order_relaxed);
+  const uint32_t iw = g_osdInternalW.load(std::memory_order_relaxed);
+  const uint32_t ih = g_osdInternalH.load(std::memory_order_relaxed);
+  char text[48];
+  std::snprintf(text, sizeof(text), "%u.%u FPS %ux%u", fps10 / 10u, fps10 % 10u, iw, ih);
+  static auto glyph = [](char c, uint8_t rows[7]) {
+    static const uint8_t kDig[10][7] = {
+        {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
+        {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, {0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E},
+        {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+        {0x0E,0x10,0x1E,0x11,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
+        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}};
+    std::memset(rows, 0, 7);
+    if (c >= '0' && c <= '9') { std::memcpy(rows, kDig[c - '0'], 7); return; }
+    if (c == '.') { rows[5] = 0x04; rows[6] = 0x04; return; }
+    if (c == 'F') { const uint8_t g[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}; std::memcpy(rows, g, 7); return; }
+    if (c == 'P') { const uint8_t g[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}; std::memcpy(rows, g, 7); return; }
+    if (c == 'S') { const uint8_t g[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}; std::memcpy(rows, g, 7); return; }
+    if (c == 'x' || c == 'X') { const uint8_t g[7]={0x00,0x11,0x0A,0x04,0x0A,0x11,0x00}; std::memcpy(rows, g, 7); return; }
+  };
+  auto quad = [&](float x0, float y0, float x1, float y1, uint32_t col) {
+    const uint32_t base = uint32_t(f.vertices.size());
+    f.vertices.push_back({x0, y0, 0.f, 0.f, col});
+    f.vertices.push_back({x1, y0, 1.f, 0.f, col});
+    f.vertices.push_back({x1, y1, 1.f, 1.f, col});
+    f.vertices.push_back({x0, y1, 0.f, 1.f, col});
+    f.indices.insert(f.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+  };
+  const float s = std::max(2.0f, std::floor(float(outH) / 360.0f));
+  const size_t len = std::strlen(text);
+  const float pad = 4.0f * s, ox = 10.0f, oy = 10.0f;
+  const float bw = float(len) * 6.0f * s + pad * 2.0f;
+  const float bh = 7.0f * s + pad * 2.0f;
+  quad(ox, oy, ox + bw, oy + bh, 0xB8000000u);  // translucent dark pill
+  float cx = ox + pad;
+  const float cy = oy + pad;
+  for (size_t i = 0; i < len; ++i) {
+    uint8_t rows[7];
+    glyph(text[i], rows);
+    for (int r = 0; r < 7; ++r) {
+      for (int b = 0; b < 5; ++b) {
+        if (rows[r] & (1u << (4 - b))) {
+          quad(cx + b * s, cy + r * s, cx + (b + 1) * s, cy + (r + 1) * s, 0xFFF2F2F2u);
+        }
+      }
+    }
+    cx += 6.0f * s;
+  }
+  r3port::OverlayItem item;
+  item.firstIndex = 0;
+  item.indexCount = uint32_t(f.indices.size());
+  item.clip[0] = 0; item.clip[1] = 0; item.clip[2] = int32_t(outW); item.clip[3] = int32_t(outH);
+  f.items.push_back(item);
+  return f;
+}
+
+void NotePresentedFrame(uint32_t internalW, uint32_t internalH, uint32_t outputW, uint32_t outputH, GpuBackend* gpu, bool presentOk) {
+  using Clock = std::chrono::steady_clock;
+  static uint64_t totalPresented = 0;
+  static uint64_t presentFailures = 0;
+  static Clock::time_point lastPresent{};
+  static Clock::time_point windowStart{};
+  static Clock::time_point osdStart{};
+  static uint32_t osdFrames = 0;
+  static std::array<double, 300> intervals{};
+  static size_t intervalCount = 0;
+
+  if (!presentOk) {
+    ++presentFailures;
+    if (presentFailures == 1 || (presentFailures % 60) == 0) {
+      REXLOG_ERROR("R3PLUME present_failed count={} output={}x{}", presentFailures, outputW, outputH);
+      r3port::FlushPlumeLog();
+    }
+    return;
+  }
+
+  // G6-P336: Source Switch perf/SaltyNX telemetry directly from Plume's actual presented frames
+  // and actual internal rendering resolution (instead of bypassed Xenos presenter).
+  g_osdInternalW.store(internalW, std::memory_order_relaxed);
+  g_osdInternalH.store(internalH, std::memory_order_relaxed);
+#ifdef __SWITCH__
+  if (RexSwitchPerfResolution) RexSwitchPerfResolution(internalW, internalH);
+  if (RexSwitchPerfCount) RexSwitchPerfCount(0);
+#endif
+
+  const auto now = Clock::now();
+  if (totalPresented == 0) {
+    const GpuBackend::Memory mem = gpu ? gpu->MemoryUse() : GpuBackend::Memory{};
+    REXLOG_INFO("R3PLUME first_frame_presented internal={}x{} output={}x{} gpu_mb={:.1f} sys_mb={:.1f} pixel_check=pending",
+                internalW, internalH, outputW, outputH, mem.used, mem.systemUsed);
+    r3port::FlushPlumeLog();
+    lastPresent = now;
+    windowStart = now;
+    osdStart = now;
+    osdFrames = 0;
+    totalPresented = 1;
+    return;
+  }
+
+  const double dtMs = std::chrono::duration<double, std::milli>(now - lastPresent).count();
+  lastPresent = now;
+  ++totalPresented;
+  ++osdFrames;
+  const double osdSec = std::chrono::duration<double>(now - osdStart).count();
+  if (osdSec >= 0.5) {
+    g_osdFpsX10.store(uint32_t((double(osdFrames) / osdSec) * 10.0 + 0.5), std::memory_order_relaxed);
+    osdFrames = 0;
+    osdStart = now;
+  }
+  if (intervalCount < intervals.size()) {
+    intervals[intervalCount++] = dtMs;
+  }
+  const double windowS = std::chrono::duration<double>(now - windowStart).count();
+  if (intervalCount >= intervals.size() || (windowS >= 5.0 && intervalCount >= 30)) {
+    std::array<double, 300> sorted = intervals;
+    std::sort(sorted.begin(), sorted.begin() + intervalCount);
+    auto pct = [&](double p) -> double {
+      const size_t idx = std::min(intervalCount - 1, static_cast<size_t>(p * double(intervalCount - 1) + 0.5));
+      return sorted[idx];
+    };
+    const double fps = windowS > 0.0 ? double(intervalCount) / windowS : 0.0;
+    const GpuBackend::Memory mem = gpu ? gpu->MemoryUse() : GpuBackend::Memory{};
+    REXLOG_INFO("R3PLUME stats frames={} fps={:.1f} p50_ms={:.2f} p95_ms={:.2f} p99_ms={:.2f} "
+                "internal={}x{} output={}x{} gpu_mb={:.1f} sys_mb={:.1f} soft_copy={}",
+                totalPresented, fps, pct(0.50), pct(0.95), pct(0.99),
+                internalW, internalH, outputW, outputH, mem.used, mem.systemUsed,
+                g_lastSoftDepthCopy.load(std::memory_order_relaxed) ? 1 : 0);
+    intervalCount = 0;
+    windowStart = now;
+  }
 }
 
 // Pipelines this player has used that are not in pipelines.h. The list is in cache/ of the game home and can be deleted.
@@ -97,7 +258,11 @@ ShaderId MakeId(bool pixel, int entry) {
 
 constexpr uint32_t kShadowSize = 1024;  // the title's shadow map: 1024x1024, four tiles of 512x512
 
+#if defined(__ANDROID__)
+constexpr RenderFormat kSwapFormat = RenderFormat::R8G8B8A8_UNORM;
+#else
 constexpr RenderFormat kSwapFormat = RenderFormat::B8G8R8A8_UNORM;
+#endif
 constexpr RenderFormat kDepthFormat = RenderFormat::D32_FLOAT;  // shadow map
 // Scene depth with stencil: the title marks the characters in the stencil and the shadow pass leaves them out.
 constexpr RenderFormat kSceneDepthFormat = RenderFormat::D32_FLOAT_S8_UINT;
@@ -120,7 +285,13 @@ constexpr uint32_t kStamps = 64;  // time stamps per frame at most
 // Parts of a frame for the performance log. A time stamp stands where one part ends and the next begins.
 enum GpuPart : uint8_t { kUpload, kShadowMap, kScene, kShadows, kOcclusion, kCopies, kMsaa, kSmaa, kScale, kRed, kHud, kFinal, kIdle, kGpuParts };
 constexpr const char* kGpuPartNames[kGpuParts] = {"upload", "shadow map", "scene", "shadows", "occlusion", "copies", "MSAA resolve", "SMAA", "scaling", "red correction", "HUD", "final pass", ""};
+#if defined(__ANDROID__) || defined(__SWITCH__)
+constexpr bool kGuardedStart = true;
+constexpr double kWarmLimitMs = 2500.0;  // mobile/console: prewarm only kSeenPipelines quickly before the first movie
+#else
+constexpr bool kGuardedStart = false;
 constexpr double kWarmLimitMs = 10000.0;  // the game waits at most this long for its pipelines
+#endif
 
 std::once_flag g_once;
 std::mutex g_mu;
@@ -143,6 +314,7 @@ void RecycleLocked(Frame&& f) {
   f.pictures.clear();
   f.clearColor = 0;
   f.aspectY = 1.0f;
+  f.aspectWide = 1.0f;
   f.submitted = {};
   f.started = {};
   g_framePool.push_back(std::move(f));
@@ -194,6 +366,7 @@ std::atomic<bool> g_texturePictures{true};  // larger textures of mods; Ctrl+P c
 // Without V-Sync: this thread had to wait for the GPU (BeginFrame).
 std::atomic<bool> g_gpuBound{false};
 std::atomic<bool> g_resized{false};
+std::atomic<bool> g_surfaceNew{false};  // Android gave the app another window: show the last picture there at once
 // Scene resolution: 1280x720 times this value, 0 = size of the window.
 std::atomic<int> g_resScale{1};
 std::atomic<bool> g_res15{false};  // PC Settings "1080p (1.5x)": 1920x1080 (only with g_resScale == 1)
@@ -1171,6 +1344,7 @@ struct Renderer final : FrameResources {
       std::fclose(f);
     }
     const bool first = driver != last;
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     if (first) {
       for (const PipelineEntry& e : kLikelyPipelines) add(e.kind, e.vs, e.ps, e.blend, e.depth, false);
       const size_t pairs = items->size();
@@ -1186,13 +1360,19 @@ struct Renderer final : FrameResources {
         for (uint32_t p = 0; p <= psCount; ++p) add(0, EntryName(false, v), EntryName(true, p), 0x00010001, 0x36, false);
       }
     }
+#endif
 
     warmTotal = int(items->size());
     warmLeft = warmTotal;
     auto next = std::make_shared<std::atomic<size_t>>(0);
+#if defined(__ANDROID__) || defined(__SWITCH__)
+    const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 2u);
+#else
     const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+#endif
+    static auto* warmThreads = new std::vector<std::thread>();  // avoid std::thread::detach() (throws on Switch/libnx)
     for (unsigned t = 0; t < n; ++t)
-      std::thread([this, items, next] {  // the Renderer lives until the end of the process (ThreadMain)
+      warmThreads->emplace_back([this, items, next] {  // the Renderer lives until the end of the process (ThreadMain)
         platform::SetThreadPriority(platform::Priority::kBelowNormal);
         for (size_t i; (i = next->fetch_add(1)) < items->size();) {
           const WarmItem& e = (*items)[i];
@@ -1203,9 +1383,11 @@ struct Renderer final : FrameResources {
           }
           --warmLeft;
         }
-      }).detach();
+      });
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     while (warmLeft.load() > 0 && MsSince(start) < kWarmLimitMs) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    const int left = warmLeft.load();  // a very slow PC: the rest continues in the background
+#endif
+    const int left = warmLeft.load();  // mobile/console: warm asynchronously during Ubisoft FMV for faster startup
     TakeReady();
     if (first && left == 0)
       if (FILE* f = platform::Open(WarmedPath(), "w")) {
@@ -2006,6 +2188,31 @@ struct Renderer final : FrameResources {
     const int percent = g_resPercent;
     sceneW = scale > 0 ? uint32_t((ResPixels(1280) * percent + 50) / 100) : swap->getWidth();
     sceneH = scale > 0 ? uint32_t((ResPixels(720) * percent + 50) / 100) : swap->getHeight();
+#ifdef __SWITCH__
+    // G6-P339: Independent handheld & docked internal rendering resolution settings:
+    //   R3HD_PLUME_HANDHELD_RES=720p|900p|1080p (default 720p; 900p/1080p supersample to 1280x720 output)
+    //   R3HD_PLUME_DOCKED_RES=720p|900p|1080p   (default 720p)
+    // Applied strictly on swapchain create/resize (dock/undock); zero mid-gameplay RT rebuilds, zero clock changes.
+    if (scale == 1 && percent == 100) {
+      auto parseMode = [](const char* v) -> int {
+        if (!v || !*v) return 720;
+        if (std::strcmp(v, "900p") == 0 || std::strcmp(v, "900") == 0) return 900;
+        if (std::strcmp(v, "1080p") == 0 || std::strcmp(v, "1080") == 0) return 1080;
+        return 720;
+      };
+      static const int handheldMode = parseMode(std::getenv("R3HD_PLUME_HANDHELD_RES"));
+      static const int dockedMode = parseMode(std::getenv("R3HD_PLUME_DOCKED_RES"));
+      const bool docked = swap->getWidth() >= 1920;
+      const int mode = docked ? dockedMode : handheldMode;
+      if (mode == 900) { sceneW = 1600; sceneH = 900; }
+      else if (mode == 1080) { sceneW = 1920; sceneH = 1080; }
+      else { sceneW = 1280; sceneH = 720; }
+      const bool supersample = !docked && sceneW > swap->getWidth();
+      REXLOG_INFO("R3PLUME switch_res mode={} setting={}p internal={}x{} output={}x{} supersample={}",
+                  docked ? "docked" : "handheld", mode, sceneW, sceneH,
+                  swap->getWidth(), swap->getHeight(), supersample ? 1 : 0);
+    }
+#endif
     r3port::SetSurface(swap->getWidth(), swap->getHeight());
     if (scale > 0)  // 16:10 window: 1280x800 times the scale, with the same pixel width
       sceneH = uint32_t(float(sceneH) / r3port::SurfaceAspectY(swap->getWidth(), swap->getHeight()) + 0.5f);
@@ -2063,13 +2270,7 @@ struct Renderer final : FrameResources {
     }
     CreateMsaaTargets(w, h);
     if (FILE* f = DebugLog(); f && g_msaa > 1) std::fprintf(f, "MSAA %dx: %u samples, scene %ux%u\n", int(g_msaa), samples, w, h), std::fflush(f);
-    for (uint32_t i = 0; i < swap->getTextureCount(); i++) {
-      const RenderTexture* color = swap->getTexture(i);
-      RenderFramebufferDesc desc;
-      desc.colorAttachments = &color;
-      desc.colorAttachmentsCount = 1;
-      framebuffers.push_back(device->createFramebuffer(desc));
-    }
+    CreateWindowFramebuffers();
     benchFb.reset();
     benchTarget.reset();
     if (Bench()) {
@@ -2081,6 +2282,85 @@ struct Renderer final : FrameResources {
       benchFb = device->createFramebuffer(desc);
     }
   }
+
+  void CreateWindowFramebuffers() {
+    framebuffers.clear();
+    for (uint32_t i = 0; i < swap->getTextureCount(); i++) {
+      const RenderTexture* color = swap->getTexture(i);
+      RenderFramebufferDesc desc;
+      desc.colorAttachments = &color;
+      desc.colorAttachmentsCount = 1;
+      framebuffers.push_back(device->createFramebuffer(desc));
+    }
+  }
+
+  bool surfaceBad = false;  // the window refused a picture
+#ifdef __ANDROID__
+  void* surface = nullptr;  // the ANativeWindow of `swap`, with a reference (r3port::AcquireSurface)
+  uint32_t surfaceCount = 0, surfaceW = 0, surfaceH = 0;
+  std::chrono::steady_clock::time_point surfaceChecked{};
+
+  void DropSurface() {
+    if (swap) {
+      WaitIdle();
+      gpu->WaitForPresents();
+      framebuffers.clear();
+      release.clear();
+      if (!swap->isEmpty()) surfaceW = swap->getWidth(), surfaceH = swap->getHeight();
+      swap.reset();
+      // One of these can have been signalled by a picture that was never drawn.
+      acquire = device->createCommandSemaphore();
+      other.acquire = device->createCommandSemaphore();
+    }
+    r3port::ReleaseSurface(surface);
+    surface = nullptr;
+  }
+
+  bool TakeSurface(void* window) {  // owns the reference from here on
+    surface = window;
+    swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, buffers = BufferCount()));
+    if (swap) swap->setVsyncEnabled(vsyncNow);
+    if (!swap || !swap->resize() || swap->isEmpty() || !swap->getTextureCount()) {
+      DropSurface();
+      return false;
+    }
+    // The targets of the scene do not belong to the window: with the same size the last picture and all copies stay.
+    if (swap->getWidth() == surfaceW && swap->getHeight() == surfaceH && scene) CreateWindowFramebuffers();
+    else CreateFramebuffers();
+    surfaceBad = false;
+    REXLOG_INFO("R3PLUME surface_taken count={} size={}x{} images={} scene_kept={}", ++surfaceCount, swap->getWidth(), swap->getHeight(),
+                swap->getTextureCount(), swap->getWidth() == surfaceW && swap->getHeight() == surfaceH ? 1 : 0);
+    r3port::FlushPlumeLog();
+    g_surfaceNew = true;
+    return true;
+  }
+
+  // Before every turn of the renderer thread. False: there is no window now, nothing can be drawn.
+  bool KeepSurface() {
+    if (r3port::Away()) {
+      DropSurface();
+      r3port::SurfaceGivenBack();
+      REXLOG_INFO("R3PLUME surface_given_back");
+      r3port::WaitWhileAway();
+      return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (swap && !surfaceBad && !g_resized && now - surfaceChecked < std::chrono::milliseconds(250)) return true;
+    surfaceChecked = now;
+    void* window = r3port::AcquireSurface();
+    if (swap && window == surface && !surfaceBad) {
+      r3port::ReleaseSurface(window);
+      return true;
+    }
+    if (swap) REXLOG_INFO("R3PLUME surface_replaced other_window={} refused={}", window != surface ? 1 : 0, surfaceBad ? 1 : 0);
+    DropSurface();
+    if (window && TakeSurface(window)) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(window ? 50 : 10));
+    return false;
+  }
+#else
+  bool KeepSurface() { return true; }
+#endif
 
   // Decodes the textures of the list on the worker threads, creates them and records their upload at the start of the
   // command list. The upload buffer is kept, because a new one costs page faults. There is only one:
@@ -2101,7 +2381,14 @@ struct Renderer final : FrameResources {
       const char* v = std::getenv("R3HD_NATIVE_TEXTURES");
       return !v || std::strcmp(v, "rgba") != 0;
     }();
-    if (keep)
+    const bool useBC = keep && gpu->SupportsBC();
+    const bool tightPack = gpu->ShaderFormat() == RenderShaderFormat::SPIRV;
+    static bool loggedTexMode = false;
+    if (!loggedTexMode) {
+      loggedTexMode = true;
+      REXLOG_INFO("R3PLUME tex_mode={} pack={}", useBC ? "bc" : "rgba", tightPack ? "tight_vk" : "d3d12_256");
+    }
+    if (useBC)
       workers.For(ups.size(), [&](size_t i) {
         const TextureUpload& u = ups[i];
         if (!u.raw.empty() && u.mips && KeepsBlocks(u.guest, u.raw))
@@ -2112,10 +2399,17 @@ struct Renderer final : FrameResources {
       uint32_t w = ups[i].width, h = ups[i].height;
       const uint32_t block = RenderFormatBlockWidth(formats[i]), bytes = RenderFormatSize(formats[i]);
       for (;;) {
-        total = (total + 511) & ~uint64_t(511);  // offsets are aligned to 512 bytes (Direct3D 12)
-        const uint32_t rowBytes = ((w + block - 1) / block * bytes + 255) & ~255u;  // and rows to 256
-        levels[i].push_back({w, h, (h + block - 1) / block, rowBytes / bytes * block, rowBytes, total});
-        total += uint64_t(rowBytes) * levels[i].back().rows;
+        if (tightPack) {
+          total = (total + 15) & ~uint64_t(15);  // Vulkan optimalBufferCopyOffsetAlignment (multiple of block bytes <= 16)
+          const uint32_t rowBytes = ((w + block - 1) / block) * bytes;
+          levels[i].push_back({w, h, (h + block - 1) / block, w, rowBytes, total});
+          total += uint64_t(rowBytes) * levels[i].back().rows;
+        } else {
+          total = (total + 511) & ~uint64_t(511);  // offsets are aligned to 512 bytes (Direct3D 12)
+          const uint32_t rowBytes = ((w + block - 1) / block * bytes + 255) & ~255u;  // and rows to 256
+          levels[i].push_back({w, h, (h + block - 1) / block, rowBytes / bytes * block, rowBytes, total});
+          total += uint64_t(rowBytes) * levels[i].back().rows;
+        }
         if (!ups[i].mips || (w == 1 && h == 1)) break;
         w = std::max(w / 2, 1u);
         h = std::max(h / 2, 1u);
@@ -2231,16 +2525,22 @@ struct Renderer final : FrameResources {
   }
 
   bool Init(void* window) {
+    REXLOG_INFO("R3PLUME init_stage=shaders_load");
+    r3port::FlushPlumeLog();
     const TitleShaderSet& title = TitleShaders();
     if (!title.error.empty()) {
       error = title.error;
       return false;
     }
+    REXLOG_INFO("R3PLUME init_stage=interface_create vs={} ps={}", title.vs.size(), title.ps.size());
+    r3port::FlushPlumeLog();
     const std::unique_ptr<Card> card = g_card ? std::move(g_card) : OpenCard();
     gpu = std::move(card->gpu);
     api = std::move(card->api);
     device = std::move(card->device);
     error = card->missing;
+    REXLOG_INFO("R3PLUME init_stage=device_create ok={}", error.empty() ? 1 : 0);
+    r3port::FlushPlumeLog();
     if (!error.empty()) return false;
     if (FILE* f = DebugLog()) {
       std::fprintf(f, "graphics card: %s, out of:", device->getDescription().name.c_str());
@@ -2250,8 +2550,21 @@ struct Renderer final : FrameResources {
     }
     vbuf = device->createBuffer(RenderBufferDesc::UploadBuffer(uint64_t(kStaticArenaBytes) + 2 * uint64_t(kDynamicVertBytes), RenderBufferFlag::STORAGE));
     queue = device->createCommandQueue(RenderCommandListType::DIRECT);
+    REXLOG_INFO("R3PLUME init_stage=swapchain_create fmt={}", static_cast<int>(kSwapFormat));
+    r3port::FlushPlumeLog();
     swap = queue->createSwapChain(RenderSwapChainDesc(platform::SwapChainWindow(window), kSwapFormat, buffers = BufferCount()));
-    swap->resize();
+    if (!swap) {
+      error = "swapchain creation failed (surface or format unsupported)";
+      return false;
+    }
+    const bool resized = swap->resize();
+    REXLOG_INFO("R3PLUME swapchain_created resized={} size={}x{} images={} fmt={}",
+                resized ? 1 : 0, swap->getWidth(), swap->getHeight(), swap->getTextureCount(), static_cast<int>(kSwapFormat));
+    r3port::FlushPlumeLog();
+    if (kGuardedStart && (!resized || swap->getTextureCount() == 0)) {  // on a PC the window may be minimized now
+      error = "swapchain resize failed";
+      return false;
+    }
     CreateFrameResources(*this);
     CreateFrameResources(other);
     {
@@ -2640,9 +2953,13 @@ struct Renderer final : FrameResources {
     list->setGraphicsDescriptorSet(set, 0);
     list->setGraphicsRootDescriptor(RenderBufferReference(lutBuf.get()), 0);
     list->drawInstanced(3, 1, 0, 0);
-    // Overlays of the runtime (settings, console, notifications).
+    // Overlays of the runtime (settings, console, notifications) + optional built-in FPS/res OSD.
     {
       if (const auto overlay = r3port::Overlay()) RenderHostOverlay(*overlay);
+      if (PlumeOsdEnabled()) {
+        const auto osd = BuildPlumeOsd(w, h);
+        RenderHostOverlay(osd);
+      }
     }
   }
 
@@ -2652,7 +2969,11 @@ struct Renderer final : FrameResources {
     realPending = false;
     const auto t0 = std::chrono::steady_clock::now();
     uint32_t image = 0;
-    if (swap->isEmpty() || !swap->acquireTexture(acquire.get(), &image)) return false;
+    if (swap->isEmpty()) return false;
+    if (!swap->acquireTexture(acquire.get(), &image)) {
+      surfaceBad = true;
+      return false;
+    }
     imStaging.clear();
     list->begin();
     BeginStamps(kFinal);
@@ -2670,7 +2991,9 @@ struct Renderer final : FrameResources {
     queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
     busy = true;
     submitted = t1;
-    swap->present(image, &signal, 1);
+    const bool okPresent = swap->present(image, &signal, 1);
+    if (!okPresent) surfaceBad = true;
+    NotePresentedFrame(1280, 720, swap->getWidth(), swap->getHeight(), gpu.get(), okPresent);
     WaitFor(*this);
     g_acc.frames++;
     g_acc.cpu += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -2791,17 +3114,38 @@ struct Renderer final : FrameResources {
     g_cost.uploadMs = MsSince(tu);
     g_cost.uploads = int(fr.uploads.size());
     const uint32_t w = swap->getWidth(), h = swap->getHeight();
-    // The title renders 16:9 (16:10 in a 16:10 window, except for movies); other shapes get black bars instead of a
-    // stretched picture.
-    const float aspect = 16.0f / 9.0f * fr.aspectY;
+    // The title renders 16:9 (16:10 in a 16:10 window, or G6-P232 ultrawide >16:9 when active, except for movies/painted pages);
+    // other shapes get black bars instead of a stretched picture.
+    const uint32_t binkPs = BinkShader(true);
+    bool hasBink = false;
+    for (const Batch& b : fr.batches) {
+      if (b.kind == 0 && b.pixel == binkPs) { hasBink = true; break; }
+    }
+    const float baseAspect = 16.0f / 9.0f * fr.aspectY;
+    const float wide = (!hasBink && fr.aspectWide > 1.0f) ? fr.aspectWide : 1.0f;
+    const float aspect = baseAspect * wide;
     float wvw = float(w), wvh = float(h);
     if (wvw > wvh * aspect) wvw = wvh * aspect; else wvh = wvw / aspect;
     const float wox = (float(w) - wvw) * 0.5f, woy = (float(h) - wvh) * 0.5f;
-    // The picture inside the scene target: all of it at a fixed resolution, as in the window at window size.
+    {
+      static int lastWox = -1, lastWoy = -1, lastWvw = -1, lastWvh = -1, lastBink = -1;
+      static float lastWide = -1.0f;
+      const int iwox = int(std::lround(wox)), iwoy = int(std::lround(woy));
+      const int iwvw = int(std::lround(wvw)), iwvh = int(std::lround(wvh));
+      if (iwox != lastWox || iwoy != lastWoy || iwvw != lastWvw || iwvh != lastWvh ||
+          std::fabs(wide - lastWide) > 0.001f || int(hasBink) != lastBink) {
+        lastWox = iwox; lastWoy = iwoy; lastWvw = iwvw; lastWvh = iwvh;
+        lastWide = wide; lastBink = int(hasBink);
+        REXLOG_INFO("R3PLUME present_rect=({},{},{},{}) out={}x{} scene={}x{} wide={:.4f} aspectY={:.4f} bink={}",
+                    iwox, iwoy, iwvw, iwvh, w, h, sceneW, sceneH, wide, fr.aspectY, hasBink ? 1 : 0);
+      }
+    }
+    // The picture inside the scene target: all of it at a fixed resolution (matching Xenos anamorphic 1280x720 in ultrawide),
+    // or as in the window at window size.
     const bool fixedRes = sceneScale > 0;
     auto pictureIn = [&](uint32_t tw, uint32_t th) -> std::array<float, 4> {
       if (!fixedRes) return {wox, woy, wvw, wvh};
-      const float ph = std::min(float(th), std::round(float(tw) / aspect));
+      const float ph = std::min(float(th), std::round(float(tw) / baseAspect));
       return {0.0f, std::floor((float(th) - ph) * 0.5f), float(tw), ph};
     };
     auto [ox, oy, vw, vh] = pictureIn(sceneW, sceneH);
@@ -3100,7 +3444,20 @@ struct Renderer final : FrameResources {
         }
         uint64_t tex4[4] = {b.tex[0], b.tex[1], b.tex[2], b.tex[3]};
         if (b.softDepth) {
-          if (softDepth == kSceneDepthTexKey && WritesDepth(b) && !onMsaa) {  // cannot read it at the same time
+          static const bool forceDepthCopy = [] {
+            const char* v = std::getenv("R3HD_NATIVE_SOFT_DEPTH_COPY");
+#if defined(__ANDROID__)
+            // G6-P336: Default to R32_FLOAT depth copy on Android (Adreno TBDR/UBWC) to avoid
+            // simultaneous D32_S8 read-only attachment + SRV sampling hazards; allow =0 override.
+            const bool on = !(v && std::strcmp(v, "0") == 0);
+#else
+            const bool on = v && std::strcmp(v, "1") == 0;
+#endif
+            g_lastSoftDepthCopy.store(on, std::memory_order_relaxed);
+            REXLOG_INFO("R3PLUME soft_depth={} env={}", on ? "copy" : "direct", (v && *v) ? v : "default");
+            return on;
+          }();
+          if (softDepth == kSceneDepthTexKey && !onMsaa && (forceDepthCopy || WritesDepth(b))) {  // cannot read it at the same time
             copyDepth();
             boundPipe = pipe;
             list->setPipeline(pipe);
@@ -3117,6 +3474,14 @@ struct Renderer final : FrameResources {
           // Off, or no depth of this size: 0 = far away, particles without softening.
           tex4[1] = g_softOn && !curT && !onHudTargets ? softDepth : 0;
           readDepth(tex4[1] == kSceneDepthTexKey);
+          static std::unordered_set<uint64_t> loggedSoftTex;
+          if (loggedSoftTex.size() < 16 && tex4[0] != 0 && loggedSoftTex.insert(tex4[0]).second) {
+            const auto sz = texSizes.count(tex4[0]) ? texSizes[tex4[0]] : std::pair<uint32_t, uint32_t>{0, 0};
+            const auto lv = texLevels.count(tex4[0]) ? texLevels[tex4[0]] : 0u;
+            REXLOG_INFO("R3PLUME soft_tex key={:016X} size={}x{} mips={} gpu_fmt={} blend={:08X} depth_copy={}",
+                        tex4[0], sz.first, sz.second, lv, int(FormatOf(tex4[0])), b.blend,
+                        tex4[1] == kSceneDepthCopyTexKey ? 1 : 0);
+          }
         }
         RenderDescriptorSet* set = Set(tex4, b.samp, b.hud || afterAa);
         if (set != bound) {
@@ -3240,6 +3605,7 @@ struct Renderer final : FrameResources {
     const auto asked = std::chrono::steady_clock::now();
     if (!hidden && !swap->acquireTexture(acquire.get(), &image)) {
       if (UseVulkan()) g_resized = true;  // the swap chain does not fit the window any more
+      surfaceBad = true;
       realPending = false;
       EndStamps();
       list->end();
@@ -3258,6 +3624,24 @@ struct Renderer final : FrameResources {
     {
       std::lock_guard<std::mutex> l(g_mu);
       if (!hidden) shot.swap(g_shotPath);
+    }
+    // On a phone or a console a start that shows nothing leaves a mark, and the next one takes the emulated renderer.
+    static bool pixelVerified = false;
+    static bool pixelCheckFailed = false;
+    static uint32_t drawnFrames = 0;
+    bool runPixelProbe = false;
+    std::unique_ptr<RenderBuffer> probeReadback;
+    const uint32_t sceneRowPixels = (sceneW + 63) & ~63u;
+    if (kGuardedStart && !hidden && shot.empty() && !pixelVerified && !pixelCheckFailed && !fr.batches.empty() && scene && sceneW && sceneH) {
+      ++drawnFrames;
+      if (drawnFrames == 1 || drawnFrames == 30 || drawnFrames == 60 || drawnFrames == 120) {
+        runPixelProbe = true;
+        probeReadback = device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(sceneRowPixels) * 4 * sceneH));
+        list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));
+        list->copyTextureRegion(RenderTextureCopyLocation::PlacedFootprint(probeReadback.get(), kSwapFormat, sceneW, sceneH, 1, sceneRowPixels),
+                                RenderTextureCopyLocation::Subresource(scene.get()));
+        list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
+      }
     }
     const uint32_t rowPixels = (w + 63) & ~63u;  // rows are aligned to 256 bytes (Direct3D 12)
     if (!shot.empty()) {
@@ -3294,10 +3678,41 @@ struct Renderer final : FrameResources {
     else queue->executeCommandLists(&cmd, 1, &wait, 1, &signal, 1, fence.get());
     busy = true;
     submitted = t1;
-    if (!hidden) swap->present(image, &signal, 1);
-    if (!g_twoFrames || (vsyncNow && !g_behind) || capture || generate || !shot.empty()) {
+    if (!hidden) {
+      const bool okPresent = swap->present(image, &signal, 1);
+      if (!okPresent) surfaceBad = true;
+      NotePresentedFrame(sceneW, sceneH, swap->getWidth(), swap->getHeight(), gpu.get(), okPresent);
+    }
+    if (!g_twoFrames || (vsyncNow && !g_behind) || capture || generate || !shot.empty() || runPixelProbe) {
       WaitFor(*this);
       g_gpuBound = false;
+    }
+    if (runPixelProbe && probeReadback) {
+      if (const auto* p = static_cast<const unsigned char*>(probeReadback->map())) {
+        uint64_t sampled = 0, nonzero = 0;
+        for (uint32_t y = 0; y < sceneH; y += 2) {
+          const unsigned char* row = p + uint64_t(y) * sceneRowPixels * 4;
+          for (uint32_t x = 0; x < sceneW; x += 2) {
+            ++sampled;
+            if (row[x * 4] || row[x * 4 + 1] || row[x * 4 + 2]) ++nonzero;
+          }
+        }
+        const unsigned char* mid = p + (uint64_t(sceneH / 2) * sceneRowPixels + sceneW / 2) * 4;
+        if (nonzero > 0) {
+          pixelVerified = true;
+          r3port::MarkPlumePresented();
+          REXLOG_INFO("R3PLUME first_nonblack_frame drawn_frames={} batches={} nonzero_rgb={}/{} center_px=({},{},{},{})",
+                      drawnFrames, fr.batches.size(), nonzero, sampled, mid[0], mid[1], mid[2], mid[3]);
+          r3port::FlushPlumeLog();
+        } else if (drawnFrames >= 120) {
+          pixelCheckFailed = true;
+          REXLOG_ERROR("R3PLUME render_check_failed reason=\"all_black_scene\" drawn_frames={} batches={} sampled={}",
+                       drawnFrames, fr.batches.size(), sampled);
+          r3port::RecordPlumeFailure("all_black_output");
+        }
+        probeReadback->unmap();
+      }
+      probeReadback.reset();
     }
     const auto t2 = std::chrono::steady_clock::now();
     // Hitch log: a frame that kept this thread busy for longer than one refresh at 60 Hz.
@@ -3446,7 +3861,18 @@ void ThreadMain(void* window) {
   int lastW = 0, lastH = 0;
   platform::WindowSize(window, lastW, lastH);
 
+  r3port::ArmPlumeInitLatch();
+  REXLOG_INFO("R3PLUME init_start build_rev=" R3HD_NATIVE_BUILD_REV " window={} size={}x{}", window != nullptr ? 1 : 0, lastW, lastH);
+  r3port::FlushPlumeLog();
+
   Renderer& r = *new Renderer;  // never destroyed: its threads live until the end of the process
+#ifdef __ANDROID__
+  while (!(window = r3port::AcquireSurface())) {  // left before the first picture
+    if (r3port::Away()) r3port::WaitWhileAway();
+    else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  r.surface = window;
+#endif
   const bool ok = r.Init(window);
   {
     std::lock_guard<std::mutex> l(g_mu);
@@ -3454,6 +3880,12 @@ void ThreadMain(void* window) {
   }
   g_cv.notify_all();
   if (!ok) {
+    const std::string reason = std::string(r.gpu->Name()) + (r.error.empty() ? ": init_failed" : ": " + r.error);
+    r3port::RecordPlumeFailure(reason.c_str());
+#ifdef __ANDROID__
+    r3port::SurfaceGivenBack();
+#endif
+    REXLOG_ERROR("R3PLUME init_failed reason=\"{}\" next_launch_fallback=xenos", reason);
     const std::string text = std::string("The native renderer could not start (") + r.gpu->Name() +
                              (r.error.empty() ? "" : ": " + r.error) + "). Close the game and choose the renderer \"Emulated\" in the Settings app.";
     if (FILE* f = DebugLog()) std::fprintf(f, "%s\n", text.c_str()), std::fflush(f);
@@ -3478,6 +3910,7 @@ void ThreadMain(void* window) {
       g_resized = true;
     }
     PollGameWindowKeys();
+    if (!r.KeepSurface()) continue;
     r.BeginFrame();
     bool fresh = false, waited = false;
     {
@@ -3506,7 +3939,7 @@ void ThreadMain(void* window) {
     // The same frame is drawn again only if the game gives no new one for a while (loading) or the size has changed.
     static auto lastDraw = std::chrono::steady_clock::now();
     const auto nowDraw = std::chrono::steady_clock::now();
-    const bool redraw = g_resized || g_sceneChanged || nowDraw - lastDraw > std::chrono::milliseconds(100);
+    const bool redraw = g_resized || g_sceneChanged || g_surfaceNew.exchange(false) || nowDraw - lastDraw > std::chrono::milliseconds(100);
     if (fresh || redraw) {
       lastDraw = nowDraw;
       const bool fgOn = g_frameGen && r.fg.Ok();
@@ -3610,7 +4043,10 @@ std::string WhyUnusable() {
 }
 
 void Start(void* gameWindow) {
-  std::call_once(g_once, [gameWindow] { std::thread(ThreadMain, gameWindow).detach(); });
+  // Store the persistent renderer thread without calling std::thread::detach(), which throws std::system_error
+  // and triggers std::terminate() on Nintendo Switch (devkitA64/libnx).
+  static std::thread* renderThread = nullptr;
+  std::call_once(g_once, [gameWindow] { renderThread = new std::thread(ThreadMain, gameWindow); });
 }
 
 void SetGammaRamp(bool pwl, const uint16_t* v) {
@@ -3673,6 +4109,9 @@ Frame TakeFrame() {
 }
 
 void SubmitFrame(Frame&& frame) {
+#ifdef __ANDROID__
+  r3port::WaitWhileAway();  // the game stands still here, between two pictures, as with the emulated renderer
+#endif
   {
     std::unique_lock<std::mutex> l(g_mu);
     // The first frame waits for the pipelines (Prewarm), before the title starts its first movie.

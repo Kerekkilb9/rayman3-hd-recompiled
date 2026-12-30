@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <string_view>
 
+#include <rex/logging.h>
+
+#include "app_bridge.h"
 #include "plume_vulkan.h"
 
 namespace plume {
@@ -31,13 +34,29 @@ class VulkanBackend final : public GpuBackend {
     if (!vulkan->isValid()) return WhyNoDevice();
     if (vulkan->physicalDeviceProperties.apiVersion < VK_API_VERSION_1_2) return "Vulkan 1.2";
     device_ = vulkan;
+    VkPhysicalDeviceFeatures feats{};
+    vkGetPhysicalDeviceFeatures(device_->physicalDevice, &feats);
+    supportsBC_ = feats.textureCompressionBC != VK_FALSE;
+    const VkPhysicalDeviceProperties& p = device_->physicalDeviceProperties;
+    const auto& caps = device_->getCapabilities();
+    REXLOG_INFO("R3PLUME vulkan_device=\"{}\" api={}.{}.{} driver={:#010x} vendor={:#06x} device_id={:#06x} "
+                "push_desc={} desc_idx={} scalar_block={} bda={} sample_loc={} bc={} vram_mb={}",
+                p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
+                VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion, p.vendorID, p.deviceID,
+                device_->pushDescriptorSupported ? 1 : 0, caps.descriptorIndexing ? 1 : 0,
+                caps.scalarBlockLayout ? 1 : 0, caps.bufferDeviceAddress ? 1 : 0,
+                caps.sampleLocations ? 1 : 0, supportsBC_ ? 1 : 0,
+                static_cast<unsigned long long>(device_->getDescription().dedicatedVideoMemory / (1024ull * 1024ull)));
+    r3port::FlushPlumeLog();
     if (log) {
-      const VkPhysicalDeviceProperties& p = device_->physicalDeviceProperties;
       std::fprintf(log, "Vulkan: %s, API %u.%u.%u, driver %08x\n", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
                    VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion);
       std::fflush(log);
     }
-    return device_->pushDescriptorSupported ? "" : "VK_KHR_push_descriptor";  // root descriptors of Plume
+    // Root descriptors of Plume. Without the extension it binds ordinary sets, slower and only proven on the Android
+    // emulator, so that needs R3HD_NATIVE_ROOT_SETS=1; otherwise such a card keeps the emulated renderer.
+    const char* rootSets = std::getenv("R3HD_NATIVE_ROOT_SETS");
+    return device_->pushDescriptorSupported || (rootSets && rootSets[0] == '1') ? "" : "VK_KHR_push_descriptor";
   }
 
   std::string WhyNoDevice() const override { return "Vulkan 1.2 with its usual extensions"; }
@@ -52,6 +71,10 @@ class VulkanBackend final : public GpuBackend {
     return texture && static_cast<const VulkanTexture*>(texture)->vk != VK_NULL_HANDLE;
   }
   long ListError(const RenderCommandList*) const override { return 0; }
+
+  void WaitForPresents() const override {
+    if (device_) vkDeviceWaitIdle(device_->vk);
+  }
 
   void SetBufferCount(RenderSwapChain* swap, uint32_t count) const override {
     auto* s = static_cast<VulkanSwapChain*>(swap);
@@ -88,9 +111,11 @@ class VulkanBackend final : public GpuBackend {
 
   RenderFormat ShadowMapFormat() const override { return RenderFormat::D32_FLOAT; }
   RenderFormat ShadowReadFormat() const override { return RenderFormat::D32_FLOAT; }
+  bool SupportsBC() const override { return supportsBC_; }
 
  private:
   VulkanDevice* device_ = nullptr;
+  bool supportsBC_ = true;
 };
 
 }  // namespace

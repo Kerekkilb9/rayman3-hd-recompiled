@@ -9,9 +9,12 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "shader_pack.h"
 
 namespace r3plume {
 
@@ -35,6 +38,8 @@ struct TitleShaderSet {
   std::string error;  // why there are none
 };
 
+void SetPackPath(const std::filesystem::path& path);  // before the first call of the next two
+const ShaderPack& Pack();  // read and checked once; lives as long as the program
 const TitleShaderSet& TitleShaders();  // loaded at the first call, any thread
 
 // The same letters, whatever their case.

@@ -270,6 +270,29 @@ void CopyBlocks(const XenosTextureInfo& t, const std::vector<uint8_t>& raw, uint
   for (uint32_t y = first; y < last; ++y) {
     std::memcpy(row.data(), raw.data() + size_t(y) * l.rowBytes, row.size());
     Swap(row.data(), row.size(), t.endian);
+    if (t.format == kFmtDXT5) {
+      // Normalize BC3 color blocks so c0 > c1 (or c0 == c1 with all index 0).
+      // Bit-exact under the 4-color BC3 spec, and avoids mobile GPU hardware quirks
+      // (e.g. Adreno 740) that decode c0 <= c1 index 3 as black (0,0,0) with BC3 alpha.
+      for (size_t i = 0; i + 16 <= row.size(); i += 16) {
+        uint8_t* cb = &row[i + 8];
+        uint16_t c0, c1;
+        uint32_t bits;
+        std::memcpy(&c0, cb, 2);
+        std::memcpy(&c1, cb + 2, 2);
+        std::memcpy(&bits, cb + 4, 4);
+        if (c0 < c1) {
+          std::swap(c0, c1);
+          bits ^= 0x55555555u;
+          std::memcpy(cb, &c0, 2);
+          std::memcpy(cb + 2, &c1, 2);
+          std::memcpy(cb + 4, &bits, 4);
+        } else if (c0 == c1 && bits != 0) {
+          bits = 0;
+          std::memcpy(cb + 4, &bits, 4);
+        }
+      }
+    }
     std::memcpy(out + y * pitch, row.data(), row.size());
   }
 }

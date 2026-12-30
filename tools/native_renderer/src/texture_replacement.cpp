@@ -123,7 +123,8 @@ void PictureStore::Start(RenderDevice* device, const GpuBackend* gpu, FILE* log)
   const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
   Log("texture mods: %zu pictures, at most %.0f MB, %u threads\n", pictures_.size(),
       double(pack.list.budget_bytes) / 1048576.0, threads);
-  for (unsigned i = 0; i < threads; ++i) std::thread([this] { Work(); }).detach();  // until the end of the process
+  static auto* loaderThreads = new std::vector<std::thread>();  // avoid std::thread::detach() (throws on Switch/libnx)
+  for (unsigned i = 0; i < threads; ++i) loaderThreads->emplace_back([this] { Work(); });  // until the end of the process
 }
 
 void PictureStore::Work() {

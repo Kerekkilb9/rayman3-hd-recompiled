@@ -1,8 +1,12 @@
 // See platform.h.
 #include "platform.h"
 
+#if defined(__SWITCH__)
+#include <switch.h>
+#else
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -10,6 +14,7 @@
 
 #include <SDL3/SDL.h>
 #include <rex/logging.h>
+#include <rex/runtime.h>
 
 #include "app_bridge.h"
 
@@ -18,10 +23,15 @@ namespace r3plume::platform {
 std::FILE* Open(const std::filesystem::path& path, const char* mode) { return std::fopen(path.c_str(), mode); }
 
 std::filesystem::path CacheFolder() {
+#if defined(__ANDROID__) || defined(__SWITCH__)
+  const rex::Runtime* runtime = rex::Runtime::instance();
+  return runtime ? runtime->cache_root() : std::filesystem::path();
+#else
   std::error_code ec;
   const std::filesystem::path dir = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
   const std::filesystem::path cache = dir.parent_path() / "cache";
   return dir.filename() == "bin" && std::filesystem::is_directory(cache, ec) ? cache : dir;
+#endif
 }
 
 std::filesystem::path PathFromEnvironment(const char* name) {
@@ -30,7 +40,11 @@ std::filesystem::path PathFromEnvironment(const char* name) {
 }
 
 void SetThreadPriority(Priority priority) {  // a nice value belongs to a thread on Linux
+#if defined(__SWITCH__)
+  (void)priority;
+#else
   setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), priority == Priority::kLowest ? 15 : 5);
+#endif
 }
 
 void LocalTime(int& hour, int& minute, int& second, int& millisecond) {
@@ -62,7 +76,16 @@ void WaitUntil(std::chrono::steady_clock::time_point due) {
   }
 }
 
-plume::RenderWindow SwapChainWindow(void*) {
+plume::RenderWindow SwapChainWindow(void* window) {
+#if defined(__ANDROID__)
+  return static_cast<ANativeWindow*>(window);
+#elif defined(__SWITCH__)
+  plume::RenderWindow out;
+  out.window = window;
+  out.getSize = [](uint32_t& width, uint32_t& height) { r3port::WindowPixels(width, height); };
+  return out;
+#else
+  (void)window;
   const r3port::LinuxWindow w = r3port::NativeWindow();
   plume::RenderWindow out;
   out.xcbConnection = w.xcbConnection;
@@ -71,6 +94,7 @@ plume::RenderWindow SwapChainWindow(void*) {
   out.waylandSurface = w.waylandSurface;
   out.getSize = [](uint32_t& width, uint32_t& height) { r3port::WindowPixels(width, height); };
   return out;
+#endif
 }
 
 bool WindowSize(void*, int& width, int& height) {

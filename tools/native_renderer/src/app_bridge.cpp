@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -23,12 +25,22 @@
 #include <rex/ui/windowed_app_context.h>
 #ifndef _WIN32
 #include <atomic>
+#if defined(__ANDROID__)
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include <condition_variable>
+#include <SDL3/SDL.h>
+#elif defined(__SWITCH__)
+#include <switch.h>
+#else
 #include <dlfcn.h>
 #include <SDL3/SDL.h>
+#endif
 #endif
 
 #include "platform.h"
 #include "renderer.h"
+#include "title_shaders.h"
 
 REXCVAR_DEFINE_STRING(r3hd_renderer, "xenos", "Plume", "Renderer: xenos = emulated GPU, plume = native renderer")
     .allowed({"xenos", "plume"})
@@ -204,14 +216,42 @@ std::shared_ptr<const OverlayFrame> g_latest;
 
 #ifndef _WIN32
 LinuxWindow g_native;
+#if !defined(__SWITCH__)
 SDL_Window* g_sdlWindow = nullptr;
+#endif
 std::atomic<float> g_refreshRate{0.0f};
 
 void ReadRefreshRate() {  // UI thread
+#if defined(__SWITCH__)
+  g_refreshRate = 60.0f;
+#else
   const SDL_DisplayMode* mode = g_sdlWindow ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_sdlWindow)) : nullptr;
   g_refreshRate = mode ? mode->refresh_rate : 0.0f;
+#endif
 }
 
+#endif
+
+#ifdef __ANDROID__
+std::mutex g_awayMu;
+std::condition_variable g_awayChanged;
+bool g_away = false, g_surfaceHeld = false;
+
+// SDL calls this on its main thread while it handles onPause and onResume. The window goes away right after onPause, so
+// this waits (never long) until the renderer has let go of it.
+bool SDLCALL OnAppEvent(void*, SDL_Event* event) {
+  const bool leave = event->type == SDL_EVENT_WILL_ENTER_BACKGROUND || event->type == SDL_EVENT_WINDOW_MINIMIZED;
+  const bool enter = event->type == SDL_EVENT_DID_ENTER_FOREGROUND || event->type == SDL_EVENT_WINDOW_RESTORED;
+  const bool end = event->type == SDL_EVENT_TERMINATING;
+  if (!leave && !enter && !end) return true;
+  std::unique_lock<std::mutex> l(g_awayMu);
+  if (g_away == leave) return true;
+  g_away = leave;
+  g_awayChanged.notify_all();
+  if (leave && !g_awayChanged.wait_for(l, std::chrono::milliseconds(1000), [] { return !g_surfaceHeld; }))
+    REXLOG_WARN("R3PLUME surface still in use when the app went to the background");
+  return true;
+}
 #endif
 
 void BuildOverlay() {  // UI thread
@@ -249,7 +289,64 @@ void SayRunning(const std::string& renderer) {
 #endif
 }
 
+std::filesystem::path g_latchPath;
+std::atomic<bool> g_firstPresented{false};
+
+std::string g_packId = "built-in";
+
+void WriteLatch(const char* reason) {
+  if (g_latchPath.empty()) return;
+  std::error_code ec;
+  std::filesystem::create_directories(g_latchPath.parent_path(), ec);
+  if (std::FILE* f = std::fopen(g_latchPath.string().c_str(), "wb")) {
+    const std::string mark = r3plume::FailureMark(reason ? reason : "", g_packId, R3HD_NATIVE_BUILD_REV);
+    std::fwrite(mark.data(), 1, mark.size(), f);
+    std::fclose(f);
+  }
+}
+
+bool ReadLatch(std::string& mark) {  // false: there is none
+  if (g_latchPath.empty()) return false;
+  std::FILE* f = std::fopen(g_latchPath.string().c_str(), "rb");
+  if (!f) return false;
+  char buf[1024] = {};
+  const size_t n = std::fread(buf, 1, sizeof(buf), f);
+  std::fclose(f);
+  mark.assign(buf, n);
+  return true;
+}
+
 }  // namespace
+
+#if defined(__SWITCH__)
+extern "C" __attribute__((weak)) void R3hdReportFlush(void);
+#endif
+
+void FlushPlumeLog() {
+  std::fflush(stderr);
+#if defined(__SWITCH__)
+  if (R3hdReportFlush) R3hdReportFlush();
+#endif
+}
+
+void ArmPlumeInitLatch() {
+  if (!g_firstPresented.load(std::memory_order_acquire)) {
+    WriteLatch("init_in_progress");
+  }
+}
+
+void MarkPlumePresented() {
+  if (g_firstPresented.exchange(true, std::memory_order_acq_rel)) return;
+  if (!g_latchPath.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(g_latchPath, ec);
+  }
+}
+
+void RecordPlumeFailure(const char* reason) {
+  WriteLatch(reason);
+  FlushPlumeLog();
+}
 
 void Configure(rex::RuntimeConfig& config) {
   std::string renderer = REXCVAR_GET(r3hd_renderer);
@@ -259,6 +356,43 @@ void Configure(rex::RuntimeConfig& config) {
     REXLOG_INFO("R3PLUME renderer=xenos");
     return;
   }
+  const std::filesystem::path cache_dir(REXCVAR_GET(cache_root));
+#if defined(__ANDROID__) || defined(__SWITCH__)  // no person can look into a start that failed there
+  if (!cache_dir.empty()) g_latchPath = cache_dir / "plume_failed.flag";
+#endif
+#if !defined(R3NR_EMBED_TITLE_SHADERS)
+  {  // The whole file is checked here: after this the emulated renderer is no longer there for this start.
+    const char* env_pack = std::getenv("R3HD_NATIVE_SHADERS");
+    const std::filesystem::path pack_path = env_pack && *env_pack  ? std::filesystem::path(env_pack)
+                                            : !cache_dir.empty()   ? cache_dir / "native_renderer_shaders.bin"
+                                                                   : std::filesystem::path();
+    r3plume::SetPackPath(pack_path);
+    const r3plume::ShaderPack& pack = r3plume::Pack();
+    if (!pack.problem.empty()) {
+      REXLOG_WARN("R3PLUME fallback=xenos reason=\"shader_pack_{}\" path=\"{}\": {}", pack.problem, pack_path.string(),
+                  r3plume::PackAdvice(pack.problem));
+#if defined(__ANDROID__) || defined(__SWITCH__)  // on a PC WhyUnusable below also tells the person
+      REXLOG_INFO("R3PLUME renderer=xenos");
+      return;
+#endif
+    } else {
+      g_packId = pack.id;
+      REXLOG_INFO("R3PLUME shader_pack=ok shaders={} id={}", pack.shaders.size(), pack.id);
+    }
+  }
+#endif
+  const char* retry = std::getenv("R3HD_PLUME_RETRY");
+  if (std::string mark; ReadLatch(mark) && !(retry && retry[0] == '1')) {
+    const std::string why = mark.substr(0, mark.find_first_of("\r\n"));
+    if (r3plume::FailureMarkApplies(mark, g_packId, R3HD_NATIVE_BUILD_REV)) {
+      REXLOG_WARN("R3PLUME fallback=xenos reason=\"previous_failure: {}\" latch=\"{}\" (delete latch or set R3HD_RENDERER=xenos)",
+                  why, g_latchPath.string());
+      REXLOG_INFO("R3PLUME renderer=xenos");
+      return;
+    }
+    REXLOG_INFO("R3PLUME latch=outdated reason=\"{}\": another graphics file or program, one new try", why);
+  }
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
   // The emulated GPU can only be left out before the game starts, so the graphics card is checked here already.
   if (const std::string why = r3plume::WhyUnusable(); !why.empty()) {
     REXLOG_ERROR("R3PLUME renderer=xenos, the native one can not be used: {}", why);
@@ -266,11 +400,14 @@ void Configure(rex::RuntimeConfig& config) {
     if (!std::getenv("R3HD_NONINTRUSIVE")) r3plume::platform::Notice(why.c_str());  // nobody answers in a hidden test run
     return;
   }
+#endif
   config.graphics = rex::system::LoadGpuPlugin("xenos", "null");
   if (!config.graphics) {
-    REXLOG_ERROR("R3PLUME null GPU backend not available, the emulated renderer stays");
+    REXLOG_ERROR("R3PLUME fallback=xenos reason=\"null_gpu_unavailable\"");
+    REXLOG_INFO("R3PLUME renderer=xenos");
     return;
   }
+  WriteLatch("incomplete_startup");
   for (const char* name : kSettings) {
     if (rex::cvar::HasNonDefaultValue(name)) r3plume::SetHostOption(name, CurrentValue(name));
     rex::cvar::RegisterChangeCallback(
@@ -284,13 +421,45 @@ void Configure(rex::RuntimeConfig& config) {
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE"); v && *v) ApplyRenderScale(v);
   else g_renderScale = std::to_string(REXCVAR_GET(plume_resolution_scale));
   if (const char* v = std::getenv("R3HD_NATIVE_SCALE_PERCENT"); v && *v) SetLiveSetting("resolution_percent", v);
-  if (const char* v = std::getenv("R3HD_NATIVE_AA"); v && *v) SetLiveSetting("antialiasing", v);
-  if (const char* v = std::getenv("R3HD_NATIVE_MSAA"); v && *v) SetLiveSetting("multisampling", v);
-  if (const char* v = std::getenv("R3HD_NATIVE_FILTERING"); v && *v) SetLiveSetting("texture_filtering", v);
+  // G6-P336: Map canonical HD+ / Vanilla profile env vars (R3HD_EDGE_SMOOTHING, R3HD_TEXTURE_FILTER)
+  // into Plume renderer settings when explicit R3HD_NATIVE_* overrides are absent, so Switch/Android/PC
+  // profile choices behave consistently across Xenos and Plume.
+  if (const char* v = std::getenv("R3HD_NATIVE_AA"); v && *v) {
+    SetLiveSetting("antialiasing", v);
+  } else if (const char* es = std::getenv("R3HD_EDGE_SMOOTHING"); es && *es) {
+    const bool aa_on = std::strcmp(es, "none") != 0 && std::strcmp(es, "off") != 0;
+    ApplySetting("plume_aa", aa_on ? 1 : 0);
+  }
+  if (const char* v = std::getenv("R3HD_NATIVE_MSAA"); v && *v) SetLiveSetting("msaa", v);
+  if (const char* v = std::getenv("R3HD_NATIVE_FILTERING"); v && *v) {
+    SetLiveSetting("texture_filtering", v);
+  } else if (const char* tf = std::getenv("R3HD_TEXTURE_FILTER"); tf && *tf) {
+    if (std::strcmp(tf, "original") == 0) {
+      ApplySetting("plume_game_filtering", 1);
+      ApplySetting("plume_anisotropy", 1);
+    } else if (std::strcmp(tf, "trilinear") == 0) {
+      ApplySetting("plume_game_filtering", 0);
+      ApplySetting("plume_anisotropy", 1);
+    } else if (std::strcmp(tf, "aniso4") == 0) {
+      ApplySetting("plume_game_filtering", 0);
+      ApplySetting("plume_anisotropy", 4);
+    } else if (std::strcmp(tf, "aniso8") == 0) {
+      ApplySetting("plume_game_filtering", 0);
+      ApplySetting("plume_anisotropy", 8);
+    } else if (std::strcmp(tf, "aniso16") == 0) {
+      ApplySetting("plume_game_filtering", 0);
+      ApplySetting("plume_anisotropy", 16);
+    }
+  }
   if (const char* v = std::getenv("R3HD_NATIVE_AO"); v && *v) ApplyAmbientOcclusion(v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO_STRENGTH"); v && *v) SetLiveSetting("occlusion_strength", v);
   if (const char* v = std::getenv("R3HD_NATIVE_AO_CHARACTERS"); v && *v) SetLiveSetting("occlusion_characters", v);
   g_plumeOn = true;
+  REXLOG_INFO("R3PLUME hdplus_settings aa={} game_filter={} aniso={} scale={} vsync={} edge_env={} filter_env={}",
+              REXCVAR_GET(plume_aa) ? 1 : 0, REXCVAR_GET(plume_game_filtering) ? 1 : 0,
+              REXCVAR_GET(plume_anisotropy), g_renderScale, REXCVAR_GET(plume_vsync) ? 1 : 0,
+              std::getenv("R3HD_EDGE_SMOOTHING") ? std::getenv("R3HD_EDGE_SMOOTHING") : "unset",
+              std::getenv("R3HD_TEXTURE_FILTER") ? std::getenv("R3HD_TEXTURE_FILTER") : "unset");
   REXLOG_WARN("R3PLUME renderer=plume (native, no GPU emulation)");
 }
 
@@ -303,6 +472,18 @@ std::unique_ptr<rex::ui::ImmediateDrawer> CreateDrawer(rex::ui::Window* window, 
   g_drawer = drawer.get();
 #ifdef _WIN32
   g_hwnd = window->GetNativeWindowHandle();
+#elif defined(__ANDROID__)
+  g_sdlWindow = static_cast<SDL_Window*>(window->GetNativeWindowHandle());
+  const SDL_PropertiesID p = g_sdlWindow ? SDL_GetWindowProperties(g_sdlWindow) : 0;
+  g_hwnd = p ? SDL_GetPointerProperty(p, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr) : nullptr;
+  ReadRefreshRate();
+  if (!g_hwnd) REXLOG_ERROR("R3PLUME no ANativeWindow");
+  static const bool watching = SDL_AddEventWatch(OnAppEvent, nullptr);
+  if (!watching) REXLOG_ERROR("R3PLUME no event watch: {}", SDL_GetError());
+#elif defined(__SWITCH__)
+  g_hwnd = nwindowGetDefault();
+  ReadRefreshRate();
+  if (!g_hwnd) REXLOG_ERROR("R3PLUME no Switch NWindow");
 #else
   g_sdlWindow = static_cast<SDL_Window*>(window->GetNativeWindowHandle());  // sdk_patch.py
   const SDL_PropertiesID p = SDL_GetWindowProperties(g_sdlWindow);
@@ -333,7 +514,8 @@ std::map<std::string, std::string> LiveSettings() {
   out["occlusion_strength"] = REXCVAR_GET(plume_ao_strength) >= kAoStrong ? "strong" : "normal";
   out["occlusion_characters"] = REXCVAR_GET(plume_ao_characters) ? "on" : "off";
   out["antialiasing"] = REXCVAR_GET(plume_aa) ? "on" : "off";
-  out["multisampling"] = REXCVAR_GET(plume_msaa) > 1 ? std::to_string(REXCVAR_GET(plume_msaa)) + "x" : "off";
+  const int msaa = REXCVAR_GET(plume_msaa);
+  out["msaa"] = msaa <= 1 ? "off" : msaa == 4 ? "on" : std::to_string(msaa) + "x";  // the registry's "on" is 4x
   out["texture_filtering"] = REXCVAR_GET(plume_game_filtering) ? "original" : "anisotropic";
   out["render_scale"] = g_renderScale;
   out["resolution_percent"] = std::to_string(REXCVAR_GET(plume_resolution_percent));
@@ -345,7 +527,7 @@ void SetLiveSetting(const std::string& key, const std::string& value) {
   else if (key == "occlusion_strength") ApplySetting("plume_ao_strength", value == "strong" ? kAoStrong : kAoNormal);
   else if (key == "occlusion_characters") ApplySetting("plume_ao_characters", value == "on");
   else if (key == "antialiasing") ApplySetting("plume_aa", value != "off");
-  else if (key == "multisampling") ApplySetting("plume_msaa", std::clamp(std::atoi(value.c_str()), 1, 8));  // "off" = 1
+  else if (key == "msaa") ApplySetting("plume_msaa", value == "on" ? 4 : std::clamp(std::atoi(value.c_str()), 1, 8));  // "off" = 1
   else if (key == "texture_filtering") ApplySetting("plume_game_filtering", value == "original");
   else if (key == "render_scale") ApplyRenderScale(value);
   else if (key == "resolution_percent") ApplySetting("plume_resolution_percent", std::clamp(std::atoi(value.c_str()), 50, 200));
@@ -398,7 +580,61 @@ bool WindowPixels(uint32_t& width, uint32_t& height) {
 
 float RefreshRate() { return g_refreshRate; }
 
+#ifdef __ANDROID__
+void* AcquireSurface() {
+  // From Java's Surface, not from SDL's property: that one keeps its old pointer after the window is gone.
+  auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+  auto activity = env ? static_cast<jobject>(SDL_GetAndroidActivity()) : nullptr;
+  if (!activity) return nullptr;
+  ANativeWindow* window = nullptr;
+  jclass type = env->GetObjectClass(activity);
+  static const jmethodID get = env->GetStaticMethodID(type, "getNativeSurface", "()Landroid/view/Surface;");
+  if (get) {
+    if (jobject surface = env->CallStaticObjectMethod(type, get)) {
+      window = ANativeWindow_fromSurface(env, surface);
+      env->DeleteLocalRef(surface);
+    }
+  }
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->DeleteLocalRef(type);
+  env->DeleteLocalRef(activity);
+  if (window) {
+    std::lock_guard<std::mutex> l(g_awayMu);
+    if (g_away) {  // gone again in between
+      ANativeWindow_release(window);
+      return nullptr;
+    }
+    g_surfaceHeld = true;
+  }
+  return window;
+}
+
+void ReleaseSurface(void* window) {
+  if (window) ANativeWindow_release(static_cast<ANativeWindow*>(window));
+}
+
+bool Away() {
+  std::lock_guard<std::mutex> l(g_awayMu);
+  return g_away;
+}
+
+void SurfaceGivenBack() {
+  std::lock_guard<std::mutex> l(g_awayMu);
+  g_surfaceHeld = false;
+  g_awayChanged.notify_all();
+}
+
+void WaitWhileAway() {
+  std::unique_lock<std::mutex> l(g_awayMu);
+  g_awayChanged.wait(l, [] { return !g_away; });
+}
+#endif
+
 bool KeyHeld(int key) {
+#if defined(__SWITCH__)
+  (void)key;
+  return false;
+#else
   std::lock_guard<std::mutex> l(g_mu);
   if (!g_window || !g_window->HasFocus()) return false;
   int count = 0;
@@ -406,12 +642,15 @@ bool KeyHeld(int key) {
   const SDL_Scancode code = key == 0x11 ? SDL_SCANCODE_LCTRL : key == 0x78 ? SDL_SCANCODE_F9
                             : key >= 'A' && key <= 'Z' ? SDL_Scancode(SDL_SCANCODE_A + key - 'A') : SDL_SCANCODE_UNKNOWN;
   return held && code < count && (held[code] || (key == 0x11 && held[SDL_SCANCODE_RCTRL]));
+#endif
 }
 #endif
 
 void SetSurface(uint32_t width, uint32_t height) { R3HDAspectUpdateSurface(width, height); }
 
 float AspectY() { return R3HDAspectProjectionYScale(); }
+
+float AspectWide() { return R3HDAspectWide(); }
 
 float SurfaceAspectY(uint32_t width, uint32_t height) {
   static const g6p210::Mode mode = g6p210::ParseMode(std::getenv("R3HD_ASPECT_RATIO"));

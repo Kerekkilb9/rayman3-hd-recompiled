@@ -16,13 +16,18 @@
 namespace r3plume {
 namespace {
 
+std::filesystem::path g_packPath;
+
 #ifdef R3NR_EMBED_TITLE_SHADERS
 #define R3_UCODE
 #include "game_shaders.inc"
 #undef R3_UCODE
+// tools/r3hd_release_audit.py looks for this text: a program with the title's shaders in it is for its builder alone.
+const volatile char kEmbeddedMark[] = "R3PLUME private build: shaders of the title are built in";
 
 TitleShaderSet BuiltIn() {
   TitleShaderSet s;
+  if (!kEmbeddedMark[0]) return s;  // keeps the text in the program
 #define R3VS(n, uc, ucs, blob, bs, skip) TitleShader{n, uc, ucs, {blob, bs}, skip, {}}
   s.vs = {
 #include "game_shaders.inc"
@@ -39,57 +44,35 @@ TitleShaderSet BuiltIn() {
 }
 #endif
 
-// Layout: see make_shader_pack.py. All numbers are little-endian; every block starts at a multiple of 4.
-constexpr uint32_t kPackVersion = 1;
-
 TitleShaderSet FromPack() {
   TitleShaderSet s;
-  const char* env = std::getenv("R3HD_NATIVE_SHADERS");
-  const std::filesystem::path path = env && *env ? std::filesystem::path(env) : platform::CacheFolder() / "native_renderer_shaders.bin";
-  static std::vector<uint32_t> words;  // lives as long as the program
-  std::error_code ec;
-  const uintmax_t size = std::filesystem::file_size(path, ec);
-  std::FILE* f = ec ? nullptr : platform::Open(path, "rb");
-  if (!f) {
-    s.error = "no shader pack at " + path.string() + " (tools/native_renderer/make_shader_pack.py)";
+  const ShaderPack& pack = Pack();
+  if (!pack.problem.empty()) {
+    s.error = std::string(PackAdvice(pack.problem)) + ": " + g_packPath.string();
     return s;
   }
-  words.resize(size_t(size / 4));
-  const bool read = std::fread(words.data(), 4, words.size(), f) == words.size();
-  std::fclose(f);
-  const auto bad = [&] {
-    s = {};
-    s.error = "the shader pack is damaged or too old: " + path.string();
-    return s;
-  };
-  if (!read || words.size() < 8 || std::memcmp(words.data(), "R3SP", 4) != 0 || words[1] != kPackVersion) return bad();
-  size_t at = 8;  // [2] number of shaders, [3] 0, [4..7] key of the sources (for the launcher)
-  const auto take = [&](uint32_t bytes) -> const uint8_t* {
-    const size_t n = (size_t(bytes) + 3) / 4;
-    if (n > words.size() - at) return nullptr;
-    const auto* p = reinterpret_cast<const uint8_t*>(words.data() + at);
-    at += n;
-    return p;
-  };
-  for (uint32_t i = 0; i < words[2]; ++i) {
-    if (words.size() - at < 5) return bad();
-    const uint32_t kind = words[at], extra = words[at + 1], nameSize = words[at + 2], ucodeSize = words[at + 3], codeSize = words[at + 4];
-    at += 5;
-    const uint8_t *name = take(nameSize), *ucode = take(ucodeSize), *code = take(codeSize);
-    if (!name || !ucode || !code || !nameSize || name[nameSize - 1] != 0) return bad();
-    const ShaderCode c{codeSize ? code : nullptr, codeSize};
-    const auto* n = reinterpret_cast<const char*>(name);
-    if (kind == 0) s.vs.push_back({n, ucode, ucodeSize, c, extra, {}});
-    else if (kind == 1) s.ps.push_back({n, ucode, ucodeSize, c, extra, {}});
-    else if (kind == 3 && !s.ps.empty() && !std::strcmp(n, s.ps.back().name)) s.ps.back().solid = c;
-    else if (!std::strcmp(n, "r3_shadow_apply")) s.shadowApply = c;
-    else if (!std::strcmp(n, "r3_red")) s.red = c;
+  for (const PackShader& p : pack.shaders) {
+    const ShaderCode c{p.code, p.codeSize};
+    if (p.kind == 0) s.vs.push_back({p.name, p.ucode, p.ucodeSize, c, p.extra, {}});
+    else if (p.kind == 1) s.ps.push_back({p.name, p.ucode, p.ucodeSize, c, p.extra, {}});
+    else if (p.kind == 3 && !s.ps.empty() && !std::strcmp(p.name, s.ps.back().name)) s.ps.back().solid = c;
+    else if (!std::strcmp(p.name, "r3_shadow_apply")) s.shadowApply = c;
+    else if (!std::strcmp(p.name, "r3_red")) s.red = c;
   }
-  if (s.vs.empty() || s.ps.empty() || !s.shadowApply.data || !s.red.data) return bad();
   return s;
 }
 
 }  // namespace
+
+void SetPackPath(const std::filesystem::path& path) { g_packPath = path; }
+
+const ShaderPack& Pack() {
+  static const ShaderPack pack = [] {
+    if (g_packPath.empty()) g_packPath = platform::CacheFolder() / "native_renderer_shaders.bin";
+    return ReadShaderPack(platform::Open(g_packPath, "rb"));
+  }();
+  return pack;
+}
 
 const TitleShaderSet& TitleShaders() {
 #ifdef R3NR_EMBED_TITLE_SHADERS

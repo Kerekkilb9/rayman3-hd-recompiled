@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace r3plume {
 
@@ -17,7 +18,10 @@ class WorkerPool {
  public:
   WorkerPool() {
     const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
-    for (unsigned i = 0; i < n; ++i) std::thread([this] { Work(); }).detach();  // lives until the end of the process
+    static auto* poolThreads = new std::vector<std::thread>();  // avoid std::thread::detach() (throws on Switch/libnx)
+    static std::mutex poolMu;
+    std::lock_guard<std::mutex> l(poolMu);
+    for (unsigned i = 0; i < n; ++i) poolThreads->emplace_back([this] { Work(); });  // lives until the end of the process
   }
 
   // Calls fn(0) ... fn(count - 1) and returns when all of them are done. One loop at a time.

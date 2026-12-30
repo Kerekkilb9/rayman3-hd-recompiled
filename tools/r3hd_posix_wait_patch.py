@@ -11,7 +11,8 @@ is read before the objects are looked at, so a signal in between is not lost. No
 asynchronously here, and a cancelled thread must not leave one behind. As a safety net a sleep takes 10 ms at most. With no
 thread in WaitMultiple a signal costs two atomic operations more.
 
-src/core/threading_posix.cpp only; not part of the Windows build. Runs after r3hd_thread_teardown_patch.py.
+src/core/threading_posix.cpp only, which Windows does not compile. Runs after r3hd_thread_teardown_patch.py, last in the
+chain.
 Test: tools/linux/posix_wait_test.py.
 """
 from m3_runtime_patch import SDK
