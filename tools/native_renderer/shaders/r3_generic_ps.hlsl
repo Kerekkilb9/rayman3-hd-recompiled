@@ -13,6 +13,6 @@ float4 PSMain(R3V2P i) : SV_Target {
     float4 c;
     c.rgb = saturate(t.rgb * i.t5.rgb * r3Misc.y);
     c.a = r3Misc.z > 0.5 ? t.a : t.a * i.t5.a;
-    clip(c.a - r3Misc.x);
+    clip(R3Visible(c, r3Misc.x));
     return c;
 }

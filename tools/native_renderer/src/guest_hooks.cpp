@@ -729,6 +729,7 @@ struct PendingDraw {
   unsigned ibAddr = 0, ibSize = 0, base = 0, start = 0, count = 0;
   PendingStream streams[8];
   unsigned mask = 0;
+  bool emptyTest = false;  // pixels that blending would not show can be thrown away (EmptyThreshold)
   int captured = -1;  // draw number in a capture (draw_NNNN), -1 = none
   std::vector<unsigned char> drawTimeVb;  // during a capture: stream 0 as it was at the draw
   std::vector<uint32_t> upVerts;  // DrawPrimitiveUP: vertices copied at the draw (little-endian)
@@ -907,14 +908,46 @@ void FixesOnPresent() {  // the title's thread, between two frames
 }
 constexpr int kFixLitUv = 4, kFixLayers = 8;  // bits in r3Misc.y (FIXES in port_game_shaders.py)
 
-// Smoke, fire and light are squares with a picture that is empty around the edge. The title blends the empty pixels too,
-// and a cloud of smoke has up to 60 squares one behind another. With the factors SRC_ALPHA and either INV_SRC_ALPHA or ONE
-// a pixel with an alpha below half a step of the 8 bits of the target cannot change it, so the alpha test of the shader
-// throws it away before the blending. Not if the draw writes depth or stencil: that also happens for an empty pixel.
-bool EmptyPixelsDoNothing(uint32_t blend, uint32_t depthControl) {
-  const auto scaled = [](uint32_t b) { return b == 0x0706 || b == 0x0106; };  // destination, operation (0 = add), source
-  return scaled(blend & 0x1FFF) && scaled((blend >> 16) & 0x1FFF) && !(depthControl & 1) && (depthControl & 6) != 6;
+// Smoke, fire and light are squares with a picture that is empty around the edge, and the title blends the empty pixels too:
+// a cloud of smoke has up to 60 squares one behind another. The heart in sk8_00 has 18 layers of light, and most of their
+// pixels are black, so they add nothing. A pixel that changes the target by less than half a step of its 8 bits cannot
+// change it at all, and the test in the pixel shader (R3Visible) throws it away before the blending. Not if the draw
+// writes depth or stencil: that also happens for an empty pixel. Returns r3Misc.x, -1 = nothing can be left out.
+// An added black pixel can still change the alpha of the target. If the title reads that, only pixels without alpha count.
+constexpr float kNoTest = -1.0f, kHalfStep = 0.5f / 255.0f;
+float EmptyThreshold(uint32_t blend, uint32_t depthControl, bool alphaIsRead) {
+  const uint32_t color = blend & 0x1FFF;  // factor of the target, operation (0 = add), factor of the pixel
+  if (color != ((blend >> 16) & 0x1FFF) || (depthControl & 1) || (depthControl & 6) == 6) return kNoTest;
+  switch (color) {
+    case 0x0706: return kHalfStep;                       // SRC_ALPHA, INV_SRC_ALPHA
+    case 0x0106: return alphaIsRead ? kHalfStep : -2.0f;  // SRC_ALPHA, ONE
+    case 0x0101: return alphaIsRead ? kNoTest : -3.0f;    // ONE, ONE
+    case 0x0701: return -4.0f;                           // ONE, INV_SRC_ALPHA
+  }
+  return kNoTest;
 }
+
+// Does the title read the alpha of a picture it has drawn? A draw does with the factors of the target's alpha, or if it
+// blends with the alpha of a texture that the title has drawn itself. Kept for some time, because the copy in such a
+// texture can be older than its use.
+class AlphaReads {
+ public:
+  void Note(uint32_t blend, bool drawnTexture) {
+    const auto has = [&](uint32_t factor) {
+      for (uint32_t shift : {0u, 8u, 16u, 24u})
+        if (((blend >> shift) & 31) == factor) return true;
+      return false;
+    };
+    if (has(10) || has(11) || (drawnTexture && (has(6) || has(7)))) left_ = kFrames;
+  }
+  bool Any() const { return left_ > 0; }
+  void NextFrame() { left_ -= left_ > 0; }
+
+ private:
+  static constexpr int kFrames = 600;
+  int left_ = 0;
+};
+AlphaReads g_alphaReads;
 
 int ShaderFixes(int vs, int ps) {
   if (!g_fixLitUv && !g_fixLayers) return 0;
@@ -1465,7 +1498,10 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
       else if (func == 0) t = 2.0f;  // NEVER; no test for the others
     }
     batch.alphaTest = t != -1.0f;
-    if (!batch.alphaTest && EmptyPixelsDoNothing(batch.blend, Be32(d + 10548)) && !r3plume::BlendEmptyPixels()) t = 0.5f / 255.0f;
+    pd.emptyTest = !batch.alphaTest && !r3plume::BlendEmptyPixels();  // the rest at Present, when all draws are known
+    bool drawnTexture = false;
+    for (uint64_t tex : batch.tex) drawnTexture |= tex && r3plume::IsResolvedKey(tex);
+    g_alphaReads.Note(batch.blend, drawnTexture);
     hd.misc[0] = t;
   }
   batch.depthCtl = Be32(d + 10548);
@@ -1574,6 +1610,10 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   if (pd.batch.kind >= 2) {  // shadow pass, place of the anti-aliasing, Resolve: no geometry
     rc.frame.batches.push_back(pd.batch);
     return;
+  }
+  if (pd.emptyTest) {
+    const float t = EmptyThreshold(pd.batch.blend, pd.batch.depthCtl, g_alphaReads.Any());
+    std::memcpy(rc.frame.consts.data() + pd.batch.constOffset + r3plume::kHeaderOffset + offsetof(r3plume::DrawHeader, misc), &t, 4);
   }
   if (!pd.upVerts.empty()) {  // DrawPrimitiveUP: strip of the vertices copied at the draw
     if (rc.frame.verts.size() + pd.upVerts.size() > kMaxVertWords) {
@@ -1972,6 +2012,7 @@ void HookPresent(PPCContext&) {
   LivePresent();
   g_frameFence.store(0, std::memory_order_release);  // everything of this frame has been copied
   ++g_memoFrame;
+  g_alphaReads.NextFrame();
   FixesOnPresent();
   r3host::NextFrame();
 }
@@ -1986,6 +2027,7 @@ void LeaveOutFrame() {
   g_resolveSeq.clear();
   g_frameFence.store(0, std::memory_order_release);
   ++g_memoFrame;
+  g_alphaReads.NextFrame();
   r3host::NextFrame();
 }
 // Four functions of the title for particles (821D3DB8, 821D4098, 821D4808, 821D4AA8: e.g. the falling snow of mount_50)

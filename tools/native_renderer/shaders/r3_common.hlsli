@@ -10,7 +10,7 @@
 //              BLENDWEIGHT0, TANGENT0, BINORMAL0); 0 = none, otherwise bits 0-15 offset in the vertex,
 //              16-19 stream, 20-27 format code
 //   c260-c263  r3Base / r3Stride: start (bytes in r3Verts) and vertex stride of the 8 streams
-//   c264       r3Misc: x = alpha test threshold, y = color factor of the substitute pixel shader; in the
+//   c264       r3Misc: x = alpha test threshold or kind of empty pixel (R3Visible), y = color factor of the substitute pixel shader; in the
 //              title's shaders bits 4 and 8 of y are HD+ corrections (FIXES in port_game_shaders.py),
 //              z = y scale of 2D elements in 16:10, w = mask of point-sampled slots (R3Tex)
 #pragma once
@@ -30,6 +30,17 @@
 #define R3_SLOT_BLENDWEIGHT0 13
 #define R3_SLOT_TANGENT0 14
 #define R3_SLOT_BINORMAL0 15
+
+// Negative: the pixel is thrown away. x = r3Misc.x: a threshold for alpha (-1 = no test), or a kind of blending in which a
+// pixel without effect cannot be told by its alpha alone (EmptyThreshold in guest_hooks.cpp):
+//   -2  color * alpha + target, -3  color + target, -4  color + target * (1 - alpha)
+float R3Visible(float4 c, float x) {
+    if (x > -1.5f) return c.a - x;
+    float most = max(max(c.r, c.g), c.b);
+    if (x > -2.5f) most *= c.a;
+    else if (x < -3.5f) most = max(most, c.a);
+    return most - 0.2f / 255.0f;  // below half a step of the target, also if color and alpha are rounded up first
+}
 
 // Exact clip space position. The board stage is far from the origin of the world (x about 2358, camera -2299). In float32
 // the rounding of mul(pos, MVP) moved overlays by some 10 LSB (24-bit) against the geometry in the same plane, the LEQUAL
