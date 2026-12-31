@@ -482,7 +482,7 @@ to wait while the next frame was prepared.
 
 - One person has played the whole game with the native renderer, with a version of 26 December. Some effects flickered at up
   to 200 FPS: the picture behind "Game Over", light, smoke and fire. It is not known yet which of this the game does itself.
-- Three rare shaders of the game are not translated. They did not appear in the whole game.
+- The bonus games have not been played with the native renderer yet.
 - We have run it on four graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux), Radeon 780M and the Adreno of
   a laptop with a Snapdragon processor. None of them is old. The oldest one so far is that of the Nintendo Switch.
 - The steps of 28 December have only been tried in a few places of the game, and on a real graphics card only with Windows.
