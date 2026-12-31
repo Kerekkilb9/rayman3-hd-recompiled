@@ -217,6 +217,11 @@ These rules come from decisions made on the way:
   Linux, so we suspected the driver, rounding errors and the textures. The real cause is in the game: the waves move on by
   one step with every second drawing of the water, no matter how much time has passed. That is 30 steps per second at 60
   FPS, but 1,000 at 2,000 FPS.
+- **The picture stopped for a moment every five seconds.** Only on the Radeon 780M, a graphics chip inside the processor, and
+  only after a few levels. First we suspected our own log, which writes something every five seconds as well, but the times did
+  not fit. The memory did: in two sessions the stops began when the game used about 480 MB, and this chip has 512 MB of its own.
+  The renderer had reserved 192 MB just in case and needed a small part of it. Now it reserves 80 MB, and the stops are gone.
+  Most likely Windows had been moving the data that no longer fitted, but we have not proven that.
 - **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
   The high frame rate mode of the port separates the two, so the renderer uses that now.
 

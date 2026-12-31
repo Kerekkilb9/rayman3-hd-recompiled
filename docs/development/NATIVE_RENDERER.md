@@ -173,8 +173,10 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
   one buffer; every Vulkan driver has to support storage buffers of up to 128 MB.
 - These buffers and the one for texture uploads were made smaller on 31 December (192 MB before, 80 MB now). On a Radeon 780M,
   which has 512 MB of its own, the picture stopped for 19 to 57 ms about every 5 seconds as soon as Direct3D 12 reported about
-  480 MB in use, in two sessions and not below. The cause is not proven; the guess is that Windows moves memory when it does not
-  fit. Whether the smaller buffers help has not been tested yet.
+  480 MB in use, in two sessions and not below. With the smaller buffers it reports 310 MB
+  instead of 481, and the stops are gone (7 minutes, 228 textures; before, they began at about 180). Why it happens is not
+  proven; the guess is that Windows moves memory when it does not fit. Textures of earlier levels are still kept, so the use grows
+  while playing.
 - Render targets and textures exist once, because the card draws the frames one after another. What a frame replaces is kept
   until the card has finished it. A change of the resolution waits for both frames (`WaitIdle`), and so does a write to a
   part of the static arena that was in use before.
