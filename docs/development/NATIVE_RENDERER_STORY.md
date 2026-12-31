@@ -221,6 +221,7 @@ These rules come from decisions made on the way:
   only after a few levels. First we suspected our own log, which writes something every five seconds as well, but the times did
   not fit. The memory did: in two sessions the stops began when the game used about 480 MB, and this chip has 512 MB of its own.
   The renderer had reserved 192 MB just in case and needed a small part of it. Now it reserves 80 MB, and the stops are gone.
+  Textures of earlier levels are freed now as well; before, they stayed until the end of the game.
   Most likely Windows had been moving the data that no longer fitted, but we have not proven that.
 - **The whole game ran faster instead of smoother.** In the first version every additional frame also moved the game on.
   The high frame rate mode of the port separates the two, so the renderer uses that now.

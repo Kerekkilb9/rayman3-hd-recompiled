@@ -136,6 +136,7 @@ struct Frame {
   FrameVec<uint32_t> indices;  // indices relative to the first vertex of the draw
   FrameVec<uint8_t> consts;  // constant blocks b0 / b1
   std::vector<Batch> batches;
+  std::vector<uint64_t> drops;  // TextureUpload::key of textures to free, before the uploads
   std::vector<TextureUpload> uploads;
   std::vector<PictureUse> pictures;  // textures of this frame that a mod replaces
   uint32_t dynamicBase = kStaticArenaBytes;  // where `verts` go: two places in turn, because the GPU may still read the last frame

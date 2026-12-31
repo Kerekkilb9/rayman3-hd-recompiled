@@ -175,8 +175,10 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
   which has 512 MB of its own, the picture stopped for 19 to 57 ms about every 5 seconds as soon as Direct3D 12 reported about
   480 MB in use, in two sessions and not below. With the smaller buffers it reports 310 MB
   instead of 481, and the stops are gone (7 minutes, 228 textures; before, they began at about 180). Why it happens is not
-  proven; the guess is that Windows moves memory when it does not fit. Textures of earlier levels are still kept, so the use grows
-  while playing.
+  proven; the guess is that Windows moves memory when it does not fit.
+- Textures of the title live as long as their level. Half a minute after the level has changed, `FreeOldTextures`
+  (guest_hooks.cpp) frees what was not drawn since then. Before, all of them stayed: 657 textures with 137 MB after nine levels.
+  Within a level nothing is freed, because decoding a texture again takes time. The log says how many were freed and kept.
 - Render targets and textures exist once, because the card draws the frames one after another. What a frame replaces is kept
   until the card has finished it. A change of the resolution waits for both frames (`WaitIdle`), and so does a write to a
   part of the static arena that was in use before.

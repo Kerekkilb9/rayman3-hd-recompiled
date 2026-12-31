@@ -302,6 +302,7 @@ void RecycleLocked(Frame&& f) {
   f.indices.clear();
   f.consts.clear();
   f.batches.clear();
+  f.drops.clear();
   f.uploads.clear();
   f.pictures.clear();
   f.clearColor = 0;
@@ -320,6 +321,13 @@ void MergeOlderUploads(std::vector<TextureUpload>& newer, std::vector<TextureUpl
     for (const auto& n : newer) dup = dup || n.key == u.key;
     if (!dup) newer.push_back(std::move(u));
   }
+}
+// The same for textures to free. What the older frame wanted to upload and the newer one frees is not needed any more.
+void MergeOlderDrops(Frame& newer, Frame& older) {
+  if (!newer.drops.empty())
+    std::erase_if(older.uploads, [&](const TextureUpload& u) { return std::ranges::find(newer.drops, u.key) != newer.drops.end(); });
+  newer.drops.insert(newer.drops.end(), older.drops.begin(), older.drops.end());
+  older.drops.clear();
 }
 // Arena writes of an older frame that was never drawn have to come before those of the newer one.
 void MergeOlderStatics(Frame& newer, Frame& older) {
@@ -1010,6 +1018,21 @@ struct Renderer final : FrameResources {
     shown.erase(it);
   }
 
+  // Frees textures of the title. The previous frame may still use them (frameTextures).
+  void DropTextures(const std::vector<uint64_t>& keys) {
+    for (const uint64_t key : keys) {
+      HidePicture(key);
+      const auto it = textures.find(key);
+      if (it == textures.end()) continue;
+      DropSetsLater(key);
+      frameTextures.push_back(std::move(it->second));
+      textures.erase(it);
+      texSizes.erase(key);
+      texLevels.erase(key);
+      texFormats.erase(key);
+    }
+  }
+
   void ShowPictures(const std::vector<PictureUse>& uses) {
     pictures.Update(list.get(), frameBuffers, [this](uint32_t picture) {
       std::vector<uint64_t> keys;
@@ -1168,8 +1191,7 @@ struct Renderer final : FrameResources {
     return made;
   }
 
-  // Every 10 s: number and size of the textures and the memory of the graphics card. Textures are not
-  // freed yet.
+  // Every 10 s: number and size of the textures and the memory of the graphics card.
   void LogMemory() {
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
@@ -3132,6 +3154,7 @@ struct Renderer final : FrameResources {
     if (warmTotal) TakeReady();
     g_cost = FrameCost{};
     const auto tu = std::chrono::steady_clock::now();
+    DropTextures(fr.drops);
     Upload(fr.uploads);
     ShowPictures(fr.pictures);
     g_cost.uploadMs = MsSince(tu);
@@ -3952,6 +3975,7 @@ void ThreadMain(void* window) {
           r.copyNow = false;
           l.lock();
         }
+        MergeOlderDrops(g_pending, frame);
         MergeOlderUploads(g_pending.uploads, frame.uploads);  // not uploaded yet
         Frame old = std::move(frame);
         frame = std::move(g_pending);
@@ -3977,7 +4001,10 @@ void ThreadMain(void* window) {
       if (fresh && !generate) ReleaseGame(frame.seq);
       if (broken || !fgOn) r.fg.Reset();
       r.vsyncNow = g_vsync && (!generate || pacer.VsyncOk());
-      if (r.Draw(frame, fgOn && fresh, generate) && fresh) frame.uploads.clear();  // textures are uploaded only once
+      if (r.Draw(frame, fgOn && fresh, generate) && fresh) {  // textures are freed and uploaded only once
+        frame.drops.clear();
+        frame.uploads.clear();
+      }
       if (fresh) ReleaseGame(frame.seq);
       // Minimized: nothing is drawn, so nothing holds the game back, and it ran at 1,800 frames per second for nobody.
       // Not with Bench(): that is the speed of the title alone, without any drawing.
@@ -4149,6 +4176,7 @@ void SubmitFrame(Frame&& frame) {
       g_cv.wait_for(l, std::chrono::milliseconds(100), [] { return !g_hasPending; });
     // If the previous frame was never drawn, keep its uploads.
     if (g_hasPending) {
+      MergeOlderDrops(frame, g_pending);
       MergeOlderUploads(frame.uploads, g_pending.uploads);
       MergeOlderStatics(frame, g_pending);
       g_acc.skipped++;

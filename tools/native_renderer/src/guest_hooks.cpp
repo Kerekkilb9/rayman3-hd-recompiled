@@ -260,7 +260,8 @@ struct DeclInfo {
   std::vector<unsigned char> raw;  // raw bytes of the declaration, to notice that its address was reused
 };
 std::unordered_map<unsigned, DeclInfo> g_declCache;
-std::unordered_set<uint64_t> g_texSent;
+std::unordered_map<uint64_t, uint32_t> g_texSent;  // textures that the renderer has -> g_texFrame of the last use
+uint32_t g_texFrame = 1;  // number of the frame
 std::unordered_set<unsigned> g_badTypes;
 // (pixel?, object) -> (signature, shader). The signature covers the microcode address and the start of the microcode:
 // on a level change the title frees its objects and creates new ones at the same addresses.
@@ -631,7 +632,7 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
     return 0;
   }
   uint64_t key = (uint64_t(ti.base) << 32) | (uint64_t(ti.format) << 26) | (uint64_t(ti.width - 1) << 13) | (ti.height - 1);
-  const bool fresh = g_texSent.insert(key).second;
+  const bool fresh = g_texSent.insert_or_assign(key, g_texFrame).second;
   const bool first = g_texChecked.insert(key).second;
   uint64_t print = 0;
   bool upload = fresh || (dynamic && first);
@@ -687,6 +688,38 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
     std::memcpy(memo.raw, h + 0x1C, 24);
   }
   return key;
+}
+
+// The title loads a level over the last one, and the renderer kept every texture: 137 MB after nine levels. Now, half a
+// minute after the level has changed, it frees what was not drawn since then. Within a level nothing is freed, because
+// decoding a texture again takes time that a player could notice.
+void FreeOldTextures(r3plume::Frame& frame) {
+  static std::string level;
+  static uint32_t since = 0;
+  static bool waiting = false;
+  static std::chrono::steady_clock::time_point at;
+  std::string name = frame.level;
+  for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));  // the title writes fact_40 and then Fact_40
+  if (!name.empty() && name != level) {
+    level = std::move(name);
+    since = g_texFrame;
+    at = std::chrono::steady_clock::now();
+    waiting = true;
+  }
+  ++g_texFrame;
+  if (!waiting || std::chrono::steady_clock::now() - at < std::chrono::seconds(30)) return;
+  waiting = false;
+  for (auto it = g_texSent.begin(); it != g_texSent.end();) {
+    if (it->second >= since) {
+      ++it;
+      continue;
+    }
+    frame.drops.push_back(it->first);
+    g_texPrint.erase(it->first);
+    g_texPicture.erase(it->first);
+    it = g_texSent.erase(it);
+  }
+  REXLOG_INFO("R3PLUME textures of earlier levels freed: {}, kept: {} (level {})", frame.drops.size(), g_texSent.size(), frame.level);
 }
 
 // Physical address as SetStreamSource (sub_8230BC28) computes it for the fetch constant.
@@ -1822,6 +1855,7 @@ void LivePresentImpl() {
   g_perf.reusedBytes += rc.reusedBytes;
   g_perf.resolveSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   if (!Read(kLevelName, rc.frame.level, sizeof(rc.frame.level) - 1)) rc.frame.level[0] = 0;
+  FreeOldTextures(rc.frame);
   static uint32_t clearLogged = 0;  // what the frame really starts with, after all its clears
   if (g_clearSeen && (rc.frame.clearColor & 0xFFFFFFu) != clearLogged) {
     clearLogged = rc.frame.clearColor & 0xFFFFFFu;
