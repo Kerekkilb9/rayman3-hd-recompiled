@@ -812,7 +812,11 @@ struct Renderer final : FrameResources {
       return size_t(h);
     }
   };
-  std::unordered_map<std::array<uint64_t, 8>, std::unique_ptr<RenderDescriptorSet>, SetKeyHash> sets;
+  struct TextureSet {
+    std::unique_ptr<RenderDescriptorSet> set;
+    float size[4][4];  // r3Size of its four textures (DrawHeader::size)
+  };
+  std::unordered_map<std::array<uint64_t, 8>, TextureSet, SetKeyHash> sets;
   std::unordered_map<uint32_t, std::unique_ptr<RenderSampler>> samplers;
 
   // Sampler from the title's state (Batch::samp: addressing, filters, anisotropy from the Xenos fetch constant), or
@@ -981,7 +985,7 @@ struct Renderer final : FrameResources {
     for (auto it = sets.begin(); it != sets.end();) {
       const auto& k = it->first;
       if (k[0] == texKey || k[1] == texKey || k[2] == texKey || k[3] == texKey) {
-        frameSets.push_back(std::move(it->second));
+        frameSets.push_back(std::move(it->second.set));
         it = sets.erase(it);
       } else {
         ++it;
@@ -1117,7 +1121,7 @@ struct Renderer final : FrameResources {
     }
   }
 
-  RenderDescriptorSet* Set(const uint64_t (&tex)[4], const uint16_t (&samp)[4], bool hud = false) {
+  const TextureSet& Set(const uint64_t (&tex)[4], const uint16_t (&samp)[4], bool hud = false) {
     const bool game = g_gameFiltering || hud;
     std::array<uint64_t, 8> key;
     bool slotGame[4];
@@ -1129,7 +1133,7 @@ struct Renderer final : FrameResources {
                    (hud ? 0x8000000000ull : 0);
     }
     auto it = sets.find(key);
-    if (it != sets.end()) return it->second.get();
+    if (it != sets.end()) return it->second;
     if (sets.size() >= kSetLimit) {  // heap nearly full: a wrong set for one draw is better than a crash
       if (!setLimitLogged) {
         setLimitLogged = true;
@@ -1138,19 +1142,30 @@ struct Renderer final : FrameResources {
           std::fflush(f);
         }
       }
-      return sets.begin()->second.get();
+      return sets.begin()->second;
     }
-    auto set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
+    TextureSet& made = sets[key];
+    made.set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
+    RenderDescriptorSet* set = made.set.get();
     for (uint32_t i = 0; i < 4; ++i) {
-      if (key[i] == kSceneDepthTexKey) set->setTexture(i, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
-      else if (auto s = shown.find(key[i]); s != shown.end())
+      PictureStore::Size size;  // 1x1, as the white texture
+      if (key[i] == kSceneDepthTexKey) {
+        set->setTexture(i, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+        size = {sceneW, sceneH, 1};
+      } else if (auto s = shown.find(key[i]); s != shown.end()) {
         set->setTexture(i, s->second.texture, RenderTextureLayout::SHADER_READ, s->second.view.get());
-      else set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
+        size = pictures.SizeOf(s->second.picture);
+      } else {
+        set->setTexture(i, textures[key[i]].get(), RenderTextureLayout::SHADER_READ);
+        if (const auto t = texSizes.find(key[i]); t != texSizes.end()) size = {t->second.first, t->second.second, texLevels[key[i]]};
+      }
       set->setSampler(4 + i, Sampler(samp[i], slotGame[i], hud));
+      made.size[i][0] = float(size.width);
+      made.size[i][1] = float(size.height);
+      made.size[i][2] = float(size.levels);
+      made.size[i][3] = 0.0f;
     }
-    RenderDescriptorSet* raw = set.get();
-    sets[key] = std::move(set);
-    return raw;
+    return made;
   }
 
   // Every 10 s: number and size of the textures and the memory of the graphics card. Textures are not
@@ -3082,6 +3097,13 @@ struct Renderer final : FrameResources {
       fill(ibuf, ibufSize, fr.indices.data(), ibytes, RenderBufferDesc::IndexBuffer(0, RenderHeapType::UPLOAD));
       fill(cbuf, cbufSize, fr.consts.data(), fr.consts.size(), RenderBufferDesc::UploadBuffer(0, RenderBufferFlag::CONSTANT));
     }
+    struct Mapped {  // the constants stay open while the draws are recorded
+      RenderBuffer* buffer;
+      uint8_t* data;
+      explicit Mapped(RenderBuffer* b) : buffer(b), data(b ? static_cast<uint8_t*>(b->map()) : nullptr) {}
+      ~Mapped() { if (data) buffer->unmap(); }
+      Mapped(const Mapped&) = delete;
+    } consts(any ? cbuf.get() : nullptr);
 
     bool hidden = false;
     if (const int shown = Bench(); shown && benchTarget && !capture && !generate) {
@@ -3169,7 +3191,7 @@ struct Renderer final : FrameResources {
         if (!pipe) continue;
         anyShadow = true;
         list->setPipeline(pipe);
-        list->setGraphicsDescriptorSet(Set(b.tex, b.samp), 0);
+        list->setGraphicsDescriptorSet(Set(b.tex, b.samp).set.get(), 0);  // only depth: nothing reads a texture
         list->setViewports(RenderViewport(b.viewport[0], b.viewport[1], b.viewport[2], b.viewport[3]));
         list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.constOffset), 0);
         list->setGraphicsRootDescriptor(RenderBufferReference(cbuf.get(), b.psOffset), 2);
@@ -3479,7 +3501,11 @@ struct Renderer final : FrameResources {
                         tex4[1] == kSceneDepthCopyTexKey ? 1 : 0);
           }
         }
-        RenderDescriptorSet* set = Set(tex4, b.samp, b.hud || afterAa);
+        const TextureSet& textureSet = Set(tex4, b.samp, b.hud || afterAa);
+        // Only here it is known which textures are bound (soft particles, mods). The graphics card has not started yet.
+        if (consts.data)
+          std::memcpy(consts.data + b.constOffset + kHeaderOffset + offsetof(DrawHeader, size), textureSet.size, sizeof(textureSet.size));
+        RenderDescriptorSet* set = textureSet.set.get();
         if (set != bound) {
           bound = set;
           list->setGraphicsDescriptorSet(set, 0);

@@ -178,7 +178,7 @@ def port_ps(path):
     if mask & ~0xF:
         raise PortError('sampler > s3')
     for n, reg in samplers:  # R3Tex: hard pixels close up, anisotropic filter in the distance
-        src = re.sub(r'\btex2D\s*\(\s*' + n + r'\s*,', 'R3Tex(r3Misc.w, %d, %s_r3t, %s_r3s,' % (reg, n, n), src)
+        src = re.sub(r'\btex2D\s*\(\s*' + n + r'\s*,', 'R3Tex(r3Misc.w, r3Size[%d], %d, %s_r3t, %s_r3s,' % (reg, reg, n, n), src)
     if re.search(r'\btex2D\w*\s*\(|\btexCUBE', src):
         raise PortError('unsupported sampling')
     if re.search(r'register\s*\(\s*[cb]', src):
@@ -217,7 +217,7 @@ FIXES = {
                       'srcTexture1_r3t, srcTexture1_r3s, (uint(r3Misc.y) & 8u) ? input.r3Uv2 : input.uv.xy)'),
                      ('    i.uv = r.t0.xyz;', '    i.uv = r.t0.xyz;\n    i.r3Uv2 = r.t1.xy;')],
     # Soft particles: the title puts the depth together from three bytes of a copy, here it is read directly.
-    'r3ps_c_noov_soft': [('R3Tex(r3Misc.w, 1, depthTex_r3t, depthTex_r3s, newUV)', 'R3SceneDepth(depthTex_r3t)'),
+    'r3ps_c_noov_soft': [('R3Tex(r3Misc.w, r3Size[1], 1, depthTex_r3t, depthTex_r3s, newUV)', 'R3SceneDepth(depthTex_r3t, r3Size[1])'),
                          ('dot(depthColor.arg, float3( 65536.0/16777215.0, 256.0/16777215.0, 1.0/16777215.0) * 255.f)',
                           'depthColor.r'),
                          ('    i.uv = r.t0.xyz;', '    r3Pixel = r.pos.xy;\n    i.uv = r.t0.xyz;')],

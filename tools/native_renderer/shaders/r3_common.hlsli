@@ -13,13 +13,16 @@
 //   c264       r3Misc: x = alpha test threshold or kind of empty pixel (R3Visible), y = color factor of the substitute pixel shader; in the
 //              title's shaders bits 4 and 8 of y are HD+ corrections (FIXES in port_game_shaders.py),
 //              z = y scale of 2D elements in 16:10, w = mask of point-sampled slots (R3Tex)
+//   c265-c268  r3Size: for each of the four textures its width, height and number of mip levels. The renderer knows them; to
+//              ask the graphics card (GetDimensions) costs about as much as another texture read, for every pixel
 #pragma once
 
 #define R3_HEADER \
     uint4 r3Slots[4] : packoffset(c256); \
     uint4 r3Base[2] : packoffset(c260); \
     uint4 r3Stride[2] : packoffset(c262); \
-    float4 r3Misc : packoffset(c264);
+    float4 r3Misc : packoffset(c264); \
+    float4 r3Size[4] : packoffset(c265);
 
 #define R3_SLOT_POSITION0 0
 #define R3_SLOT_NORMAL0 1
@@ -103,32 +106,34 @@ float2 R3Snap(float2 uv, float2 size, float2 wpix) {
 // drops the particle (waves and smoke in front of the sky). 0xFFFF00 is about 16000 units away. No depth (a 1x1 texture):
 // far away as well.
 static float2 r3Pixel;
-float4 R3SceneDepth(Texture2D<float4> t) {
+float4 R3SceneDepth(Texture2D<float4> t, float4 size) {
     const float farthest = 16776960.0 / 16777215.0;
-    uint w, h;
-    t.GetDimensions(w, h);
-    return w > 1 ? min(t.Load(int3(int2(r3Pixel), 0)).rrrr, farthest) : farthest;
+    return size.x > 1.5 ? min(t.Load(int3(int2(r3Pixel), 0)).rrrr, farthest) : farthest;
 }
 
-float4 R3Tex(float mask, uint slot, Texture2D<float4> t, SamplerState s, float2 uv) {
-    const float2 dx = ddx(uv), dy = ddy(uv);
+// Three ways to the same picture, the cheapest one that is allowed:
+//   - no snapping: the ordinary read, where the graphics card finds the derivatives itself,
+//   - no axis of the pixel longer than a texel: level 0 without derivatives. The longest axis decides about the level, and
+//     with at most one texel that is always level 0,
+//   - otherwise the derivatives of the coordinate before the snapping (SampleGrad, the slowest one on many chips).
+float4 R3Tex(float mask, float4 info, uint slot, Texture2D<float4> t, SamplerState s, float2 uv) {
     const uint m = uint(mask + 0.5);
-    if ((m >> slot) & 1u) {
-        uint tw, th, levels;
-        t.GetDimensions(0, tw, th, levels);
-        const float2 size = float2(tw, th);
-        const float2 wpix = sqrt(dx * dx + dy * dy);
-        const float scale = float(m >> 4) / 16.0;
-        if (scale > 0.0) {
-            const float side = max(length(dx * size), length(dy * size)) * scale;
-            const float lod = clamp(log2(max(side, 1e-6)), 0.0, float(levels - 1));
-            const float l0 = floor(lod), l1 = min(l0 + 1.0, float(levels - 1));
-            const float4 a = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l0)), 1.0), wpix), l0);
-            const float4 b = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l1)), 1.0), wpix), l1);
-            return lerp(a, b, lod - l0);
-        }
-        uv = R3Snap(uv, size, wpix);
+    if (!((m >> slot) & 1u)) return t.Sample(s, uv);
+    const float2 dx = ddx(uv), dy = ddy(uv);
+    const float2 size = info.xy;
+    const float2 wpix = sqrt(dx * dx + dy * dy);
+    const float2 px = dx * size, py = dy * size;
+    const float side2 = max(dot(px, px), dot(py, py));  // longest axis in texels, squared
+    const float scale = float(m >> 4) / 16.0;
+    if (scale > 0.0) {
+        const float lod = clamp(log2(max(sqrt(side2) * scale, 1e-6)), 0.0, info.z - 1.0);
+        const float l0 = floor(lod), l1 = min(l0 + 1.0, info.z - 1.0);
+        const float4 a = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l0)), 1.0), wpix), l0);
+        const float4 b = t.SampleLevel(s, R3Snap(uv, max(floor(size / exp2(l1)), 1.0), wpix), l1);
+        return lerp(a, b, lod - l0);
     }
+    uv = R3Snap(uv, size, wpix);
+    if (side2 <= 1.0) return t.SampleLevel(s, uv, 0.0);
     return t.SampleGrad(s, uv, dx, dy);
 }
 

@@ -22,7 +22,7 @@ namespace r3plume {
 // Constant blocks of one draw (layout: r3_common.hlsli), multiples of 256 bytes as D3D12 requires.
 //   b0 (kVsConstBytes): c0-c255 of the vertex shader, then our header R3_HEADER from c256
 //   b1 (kPsConstBytes): c0-c255 of the pixel shader; draws with the same constants share it (Batch::psOffset)
-constexpr uint32_t kHeaderOffset = 256 * 16;  // c256: r3Slots, r3Base, r3Stride, r3Misc
+constexpr uint32_t kHeaderOffset = 256 * 16;  // c256: r3Slots, r3Base, r3Stride, r3Misc, r3Size
 constexpr uint32_t kVsConstBytes = 4352;
 constexpr uint32_t kPsConstBytes = 4096;
 
@@ -74,6 +74,7 @@ struct DrawHeader {
   uint32_t base[8];  // start of the stream in Frame::verts (bytes)
   uint32_t stride[8];  // vertex stride of the stream (bytes)
   float misc[4];  // alpha threshold; color factor + HD+ bits; y scale of 2D in 16:10; mask of point-sampled slots
+  float size[4][4];  // of the four textures: width, height, mip levels, 0. Written when the draw is recorded (Renderer::Set)
 };
 
 struct Batch {

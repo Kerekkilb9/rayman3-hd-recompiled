@@ -40,6 +40,8 @@ class PictureStore {
   const plume::RenderTexture* Use(uint32_t picture);
 
   plume::RenderFormat Format(uint32_t picture) const { return pictures_[picture - 1].format; }
+  struct Size { uint32_t width = 1, height = 1, levels = 1; };
+  Size SizeOf(uint32_t picture) const { return pictures_[picture - 1].size; }
   double UsedMb() const { return double(used_) / 1048576.0; }
   size_t Count() const { return count_; }
 
@@ -51,6 +53,7 @@ class PictureStore {
     uint64_t bytes = 0;  // counted in used_
     Clock::time_point lastUse{};
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    Size size;
     std::unique_ptr<plume::RenderTexture> texture;
   };
   struct Level {
@@ -63,6 +66,7 @@ class PictureStore {
     uint64_t bytes = 0;
     double ms = 0;
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    Size size;
     std::vector<Level> levels;
     std::unique_ptr<plume::RenderTexture> texture;
     std::unique_ptr<plume::RenderBuffer> upload;

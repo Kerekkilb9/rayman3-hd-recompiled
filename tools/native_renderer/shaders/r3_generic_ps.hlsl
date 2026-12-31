@@ -9,7 +9,7 @@ cbuffer R3Draw : register(b0, space1) {
 };
 
 float4 PSMain(R3V2P i) : SV_Target {
-    float4 t = R3Tex(r3Misc.w, 0, gTexture, gSampler, i.t0.xy);
+    float4 t = R3Tex(r3Misc.w, r3Size[0], 0, gTexture, gSampler, i.t0.xy);
     float4 c;
     c.rgb = saturate(t.rgb * i.t5.rgb * r3Misc.y);
     c.a = r3Misc.z > 0.5 ? t.a : t.a * i.t5.a;

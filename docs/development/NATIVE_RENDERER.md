@@ -239,7 +239,17 @@ A pixel that changes the target by less than half a step of its 8 bits is thrown
 Added black pixels do change the alpha of the target. One blend mode of the title reads that, and a picture that the title has
 drawn itself can be used as a texture. After such a draw only pixels without alpha are left out for the next 600 frames
 (`AlphaReads`). The picture is the same: no different pixel in five levels (light, smoke, snow, a waterfall) with a stopped
-game. The gain on a graphics card has not been measured yet.
+game. On a Radeon 780M the scene of `wood_11` did not become measurably faster: the shaders of these pixels still run, only their
+blending is left out. A graphics chip with slow memory, as in the Nintendo Switch, may see it differently; not measured.
+
+**Cheaper texture reads.** The pixel shaders asked the graphics card for the size of a texture before every read, and that
+question goes through the same unit as the read itself. Now the size and the number of mip levels stand in the constants of the
+draw (`r3Size`, `Renderer::Set`), written when it is known which textures are really bound (mods, depth of soft particles).
+Reads with derivatives given by the shader (`SampleGrad`) are slow on many chips, so `R3Tex` uses them only where it has to: a
+texture without hard pixels gets the ordinary read, as in the title, and where no axis of the pixel is longer than a texel, level 0
+is read directly. With a stopped game in 1280x720 there was no different pixel in five of six levels. In `moor_00` 147,000 pixels of
+the sky differ, nearly all by 1 of 255 and at most by 8, because the software driver of the test (lavapipe) filters a little
+differently when it finds the derivatives itself. Not measured on a graphics card yet.
 
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
 draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first

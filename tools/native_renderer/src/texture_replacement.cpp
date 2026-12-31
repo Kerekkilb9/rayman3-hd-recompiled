@@ -150,6 +150,7 @@ PictureStore::Loaded PictureStore::Load(uint32_t picture) const {
   if (!Prepare(ThePack().list.entries[picture], image, r.error)) return r;
   r.bytes = image.data.size();
   r.format = FormatOf(image.format);
+  r.size = {image.width, image.height, uint32_t(image.levels.size())};
   const uint32_t block = r3hd_texrepl::BlockSide(image.format), blockBytes = r3hd_texrepl::BlockBytes(image.format);
   uint64_t total = 0;
   for (const auto& level : image.levels) {
@@ -217,6 +218,7 @@ void PictureStore::Update(RenderCommandList* list, std::vector<std::unique_ptr<R
     copied += r.bytes;
     p.texture = std::move(r.texture);
     p.format = r.format;
+    p.size = r.size;
     p.state = State::kReady;
     p.lastUse = now_;
     ++count_;
