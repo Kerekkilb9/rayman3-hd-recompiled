@@ -791,8 +791,8 @@ renderer, choose the emulated one in PC Settings and compare.
   Baked ambient occlusion takes 3 ms of a frame there. The emulated renderer had a black screen on this laptop until
   `tools/r3hd_adreno_patch.py`: the driver reads the 512 MB of the console's memory wrongly through the kind of view it used.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
-  The whole story has been played once, on Linux, without the bonus games (`ballmap`, `commando`, `crush`, `raz_map`,
-  `sentinel`, `ship_map`, `snipe_00`, `ten_map`, `toudi_00`).
+  The whole story has been played once, on Linux. The nine bonus games (`ballmap`, `commando`, `crush`, `raz_map`, `sentinel`,
+  `ship_map`, `snipe_00`, `ten_map`, `toudi_00`) were only started and played for about half a minute each, with a software driver.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
   `shadowblendscene.psh`, `shadowblur.psh`) are loaded by the title and never used. Nothing reads the places where it keeps
