@@ -140,7 +140,7 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
 | 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges. Slow graphics cards no longer wait for the processor when V-Sync is on. The last copies of the picture went away, and the graphics card can leave out hidden parts earlier: without anti-aliasing a frame takes a third less time on the Radeon 780M than at the beginning of the day. MysteriousAeon decided to use this renderer as the normal one on the Nintendo Switch and Android |
 | 30 December | Version 2.0.0 of the port appeared, with this renderer on Android and the Nintendo Switch. Everything new in it was taken over here: the wide view for ultrawide screens also works with this renderer, and both renderers share one row for MSAA. A friend finished the whole game with this renderer on a Radeon RX 9070 XT with Linux: 11 hours in 7 sessions without a crash, with a list of 24 remarks |
-| 31 December | The first of these remarks was solved: falling snow that flickered while the camera turned (see [below](#problems-on-the-way)) |
+| 31 December | The first of these remarks was solved: falling snow that flickered while the camera turned (see [below](#problems-on-the-way)). Then a search for work that the Nintendo Switch does not have to do: pixels of smoke and light that change nothing are not blended any more, a texture is read in a cheaper way, and the depth takes half the memory. The picture stays the same. On the Radeon 780M the first of the three brought nothing that can be measured; what they bring on the Switch is not known yet |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -497,8 +497,8 @@ In this order for now, and nothing here is a promise.
 
 **Speed**
 
-- For the Nintendo Switch, when measurements from it are there: a smaller form of the depth, which takes 8 bytes per pixel on
-  graphics chips by Nvidia now and could take 4.
+- For the Nintendo Switch: measure there what the steps of 28 and 31 December bring. If it is not enough, smoke and water in half
+  of the resolution, or a lower resolution for a moment in heavy places, both as options.
 - Baked ambient occlusion and the shadows of the characters in one step instead of two.
 
 3. Let the screen output of the PC enlarge the picture, as with the PC version, when the game runs below the resolution of

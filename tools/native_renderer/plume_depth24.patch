@@ -1,0 +1,58 @@
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index 02bdbfe..ef457c7 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -125,6 +125,7 @@ namespace plume {
+         R32_TYPELESS,
+         D32_FLOAT,
+         D32_FLOAT_S8_UINT,
++        D24_UNORM_S8_UINT, // Vulkan only, and not on every device
+         R32_FLOAT,
+         R32_UINT,
+         R32_SINT,
+@@ -556,6 +557,7 @@ namespace plume {
+         case RenderFormat::R16G16_SINT:
+         case RenderFormat::R32_TYPELESS:
+         case RenderFormat::D32_FLOAT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+         case RenderFormat::R32_FLOAT:
+         case RenderFormat::R32_UINT:
+         case RenderFormat::R32_SINT:
+@@ -642,6 +644,7 @@ namespace plume {
+         case RenderFormat::R32_TYPELESS:
+         case RenderFormat::D32_FLOAT:
+         case RenderFormat::D32_FLOAT_S8_UINT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+         case RenderFormat::R32_FLOAT:
+         case RenderFormat::R32_UINT:
+         case RenderFormat::R32_SINT:
+@@ -698,6 +701,7 @@ namespace plume {
+         case RenderFormat::D16_UNORM:
+         case RenderFormat::D32_FLOAT:
+         case RenderFormat::D32_FLOAT_S8_UINT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+             return true;
+         default:
+             return false;
+@@ -705,7 +709,7 @@ namespace plume {
+     }
+ 
+     constexpr bool RenderFormatIsStencil(RenderFormat format) {
+-        return format == RenderFormat::D32_FLOAT_S8_UINT;
++        return format == RenderFormat::D32_FLOAT_S8_UINT || format == RenderFormat::D24_UNORM_S8_UINT;
+     }
+ 
+     constexpr RenderTextureViewDimension RenderTextureDimensionToView(const RenderTextureDimension dimension) {
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 6be006c..aa3fa76 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -165,6 +165,8 @@ namespace plume {
+             return VK_FORMAT_D32_SFLOAT;
+         case RenderFormat::D32_FLOAT_S8_UINT:
+             return VK_FORMAT_D32_SFLOAT_S8_UINT;
++        case RenderFormat::D24_UNORM_S8_UINT:
++            return VK_FORMAT_D24_UNORM_S8_UINT;
+         case RenderFormat::R32_FLOAT:
+             return VK_FORMAT_R32_SFLOAT;
+         case RenderFormat::R32_UINT:

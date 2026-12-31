@@ -38,14 +38,15 @@ class VulkanBackend final : public GpuBackend {
     vkGetPhysicalDeviceFeatures(device_->physicalDevice, &feats);
     supportsBC_ = feats.textureCompressionBC != VK_FALSE;
     const VkPhysicalDeviceProperties& p = device_->physicalDeviceProperties;
+    ChooseSceneDepth(p.vendorID);
     const auto& caps = device_->getCapabilities();
     REXLOG_INFO("R3PLUME vulkan_device=\"{}\" api={}.{}.{} driver={:#010x} vendor={:#06x} device_id={:#06x} "
-                "push_desc={} desc_idx={} scalar_block={} bda={} sample_loc={} bc={} vram_mb={}",
+                "push_desc={} desc_idx={} scalar_block={} bda={} sample_loc={} bc={} scene_depth={} vram_mb={}",
                 p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
                 VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion, p.vendorID, p.deviceID,
                 device_->pushDescriptorSupported ? 1 : 0, caps.descriptorIndexing ? 1 : 0,
                 caps.scalarBlockLayout ? 1 : 0, caps.bufferDeviceAddress ? 1 : 0,
-                caps.sampleLocations ? 1 : 0, supportsBC_ ? 1 : 0,
+                caps.sampleLocations ? 1 : 0, supportsBC_ ? 1 : 0, sceneDepth_ == RenderFormat::D24_UNORM_S8_UINT ? 24 : 32,
                 static_cast<unsigned long long>(device_->getDescription().dedicatedVideoMemory / (1024ull * 1024ull)));
     r3port::FlushPlumeLog();
     if (log) {
@@ -111,9 +112,26 @@ class VulkanBackend final : public GpuBackend {
 
   RenderFormat ShadowMapFormat() const override { return RenderFormat::D32_FLOAT; }
   RenderFormat ShadowReadFormat() const override { return RenderFormat::D32_FLOAT; }
+  RenderFormat SceneDepthFormat() const override { return sceneDepth_; }
   bool SupportsBC() const override { return supportsBC_; }
 
  private:
+  // Chips by Nvidia keep depth and stencil together in memory: 8 bytes per pixel with 32 bits of depth, 4 with 24, for every
+  // test and every write. That counts most on the Nintendo Switch, where the memory is the slowest part. The Xbox 360 has 24
+  // bits as well, and between 0.5 and 1, where nearly the whole scene is, a 32-bit float has the same steps. Nothing changes
+  // on other chips: some have no such format, and on none of them was it measured. R3HD_NATIVE_DEPTH=24 or 32 decides
+  // otherwise.
+  void ChooseSceneDepth(uint32_t vendor) {
+    const char* v = std::getenv("R3HD_NATIVE_DEPTH");
+    const std::string_view want = v ? v : "";
+    if (want == "32" || (want != "24" && vendor != 0x10DE)) return;
+    VkFormatProperties can{};
+    vkGetPhysicalDeviceFormatProperties(device_->physicalDevice, VK_FORMAT_D24_UNORM_S8_UINT, &can);
+    constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((can.optimalTilingFeatures & need) == need) sceneDepth_ = RenderFormat::D24_UNORM_S8_UINT;
+  }
+
+  RenderFormat sceneDepth_ = RenderFormat::D32_FLOAT_S8_UINT;
   VulkanDevice* device_ = nullptr;
   bool supportsBC_ = true;
 };

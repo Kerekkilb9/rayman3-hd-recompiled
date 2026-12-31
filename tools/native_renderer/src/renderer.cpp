@@ -257,8 +257,6 @@ constexpr RenderFormat kSwapFormat = RenderFormat::R8G8B8A8_UNORM;
 constexpr RenderFormat kSwapFormat = RenderFormat::B8G8R8A8_UNORM;
 #endif
 constexpr RenderFormat kDepthFormat = RenderFormat::D32_FLOAT;  // shadow map
-// Scene depth with stencil: the title marks the characters in the stencil and the shadow pass leaves them out.
-constexpr RenderFormat kSceneDepthFormat = RenderFormat::D32_FLOAT_S8_UINT;
 constexpr RenderFormat kSmaaMaskFormat = RenderFormat::D16_UNORM;
 
 // Comparison function of the Xenos (0 NEVER, 1 LESS, 2 EQUAL, 3 LEQUAL, 4 GREATER, 5 NOTEQUAL, 6 GEQUAL, 7 ALWAYS).
@@ -1054,7 +1052,7 @@ struct Renderer final : FrameResources {
       if (o.depth) frameTextures.push_back(std::move(o.depth));
       if (o.fb) frameFbs.push_back(std::move(o.fb));
       o.color = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
-      o.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat));
+      o.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, gpu->SceneDepthFormat()));
       const RenderTexture* c = o.color.get();
       RenderFramebufferDesc desc;
       desc.colorAttachments = &c;
@@ -1473,7 +1471,7 @@ struct Renderer final : FrameResources {
     desc.depthEnabled = (dc & 2) != 0;
     desc.depthWriteEnabled = (dc & 4) != 0;
     desc.depthFunction = XenosCompare(dc >> 4);
-    desc.depthTargetFormat = kind == kKindShadow ? kDepthFormat : kSceneDepthFormat;
+    desc.depthTargetFormat = kind == kKindShadow ? kDepthFormat : gpu->SceneDepthFormat();
     if (kind != kKindShadow && (dc & 1)) {
       desc.stencilEnabled = true;
       desc.stencilReadMask = desc.stencilWriteMask = 0xFF;
@@ -1534,7 +1532,7 @@ struct Renderer final : FrameResources {
       t.w = uint32_t(ResPixels(1280));
       t.h = uint32_t(float(ResPixels(720)) / r3port::SurfaceAspectY(swap->getWidth(), swap->getHeight()) + 0.5f);
       t.color = device->createTexture(RenderTextureDesc::ColorTarget(t.w, t.h, kSwapFormat));
-      t.depth = device->createTexture(RenderTextureDesc::DepthTarget(t.w, t.h, kSceneDepthFormat));
+      t.depth = device->createTexture(RenderTextureDesc::DepthTarget(t.w, t.h, gpu->SceneDepthFormat()));
       t.work = device->createTexture(RenderTextureDesc::ColorTarget(t.w, t.h, kSwapFormat));
       const RenderTexture* color = t.color.get();
       RenderFramebufferDesc desc;
@@ -1590,7 +1588,7 @@ struct Renderer final : FrameResources {
   uint32_t SampleCount() const {
     RenderSampleCounts can = device->getSampleCountsSupported(kSwapFormat);
     // Direct3D 12 has no answer for a depth format without type; every card of level 11 can do the same there.
-    if (const RenderSampleCounts depthCan = device->getSampleCountsSupported(kSceneDepthFormat); depthCan > 1) can &= depthCan;
+    if (const RenderSampleCounts depthCan = device->getSampleCountsSupported(gpu->SceneDepthFormat()); depthCan > 1) can &= depthCan;
     uint32_t n = uint32_t(std::clamp(g_msaa.load(), 1, 8));
     while (n > 1 && ((n & (n - 1)) || !(can & n))) --n;
     return n;
@@ -1609,13 +1607,13 @@ struct Renderer final : FrameResources {
     if (samples <= 1) return;
     Multisampled& t = msaa;
     t.color = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat, samples));
-    t.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat, samples));
+    t.depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, gpu->SceneDepthFormat(), samples));
     if (!gpu->Valid(t.color.get()) || !gpu->Valid(t.depth.get())) {  // no memory
       t = {};
       if (FILE* f = DebugLog()) std::fprintf(f, "MSAA %ux: no targets of %ux%u, this size is drawn without\n", samples, w, h), std::fflush(f);
       return;
     }
-    t.depthSrv = t.depth->createTextureView(RenderTextureViewDesc::Texture2D(kSceneDepthFormat));
+    t.depthSrv = t.depth->createTextureView(RenderTextureViewDesc::Texture2D(gpu->SceneDepthFormat()));
     const RenderTexture* color = t.color.get();
     RenderFramebufferDesc desc;
     desc.colorAttachments = &color;
@@ -2230,11 +2228,11 @@ struct Renderer final : FrameResources {
     g_sceneScaleY = std::min(float(sceneW) / 1280.0f, float(sceneH) / 720.0f);
     const uint32_t w = sceneW, h = sceneH;
     // D32_FLOAT_S8_UINT: Plume creates an R32G8X24_TYPELESS resource with depth views to write and to read.
-    depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, kSceneDepthFormat));
+    depth = device->createTexture(RenderTextureDesc::DepthTarget(w, h, gpu->SceneDepthFormat()));
     // The view to read it in a shader has to be explicit. Without one, setTexture makes an SRV with the format of the
     // resource (R32G8X24_TYPELESS), which is invalid: the GPU read from address 0 and lost the device. Plume turns
     // D32S8 into R32_FLOAT_X8X24_TYPELESS.
-    depthSrv = depth->createTextureView(RenderTextureViewDesc::Texture2D(kSceneDepthFormat));
+    depthSrv = depth->createTextureView(RenderTextureViewDesc::Texture2D(gpu->SceneDepthFormat()));
     scene = device->createTexture(RenderTextureDesc::ColorTarget(w, h, kSwapFormat));
     {
       const RenderTexture* color = scene.get();
@@ -2652,7 +2650,7 @@ struct Renderer final : FrameResources {
       depthResolvePs = Shader(R3_SHADER(r3DepthResolvePs), "PSMain");
       pd.pixelShader = depthResolvePs.get();
       pd.renderTargetCount = 0;
-      pd.depthTargetFormat = kSceneDepthFormat;
+      pd.depthTargetFormat = gpu->SceneDepthFormat();
       pd.depthEnabled = pd.depthWriteEnabled = true;
       pd.depthFunction = RenderComparisonFunction::ALWAYS;
       depthResolvePipe = device->createGraphicsPipeline(pd);
@@ -2694,7 +2692,7 @@ struct Renderer final : FrameResources {
       pd.renderTargetFormat[0] = kSwapFormat;
       pd.renderTargetBlend[0] = bd;
       pd.renderTargetCount = 1;
-      pd.depthTargetFormat = kSceneDepthFormat;  // scene depth is bound read-only
+      pd.depthTargetFormat = gpu->SceneDepthFormat();  // scene depth is bound read-only
       // As in the title: shadows only where the stencil is 0 (not on the characters that cast them).
       pd.stencilEnabled = true;
       pd.stencilReadMask = 0xFF;
@@ -2766,7 +2764,7 @@ struct Renderer final : FrameResources {
         pd.renderTargetFormat[0] = kSwapFormat;
         pd.renderTargetBlend[0] = RenderBlendDesc::Copy();
         pd.renderTargetCount = 1;
-        pd.depthTargetFormat = kSceneDepthFormat;
+        pd.depthTargetFormat = gpu->SceneDepthFormat();
         pd.depthEnabled = true;
         pd.depthWriteEnabled = true;
         pd.depthFunction = RenderComparisonFunction::ALWAYS;
@@ -2790,7 +2788,7 @@ struct Renderer final : FrameResources {
                  R3_SHADER(r3GtaoBlur0Cs), R3_SHADER(r3GtaoBlur1Cs), R3_SHADER(r3GtaoBlur2Cs), R3_SHADER(r3GtaoBlur3Cs)},
                 R3_SHADER(r3GtaoApplyVs),
                 R3_SHADER(r3GtaoApplyPs)},
-               kSwapFormat, kSceneDepthFormat, gpu->ShaderFormat(), gpu.get());
+               kSwapFormat, gpu->SceneDepthFormat(), gpu->ShaderFormat(), gpu.get());
       baked.Setup(device.get(), R3_SHADER(r3BakedAoVs), R3_SHADER(r3BakedAoPs), R3_SHADER(r3BakeRaysCs),
                   kSwapFormat, gpu->ShaderFormat(), gpu.get(),
                   [](const char* text) {

@@ -251,6 +251,14 @@ is read directly. With a stopped game in 1280x720 there was no different pixel i
 the sky differ, nearly all by 1 of 255 and at most by 8, because the software driver of the test (lavapipe) filters a little
 differently when it finds the derivatives itself. Not measured on a graphics card yet.
 
+**Scene depth with 24 bits on chips by Nvidia, with Vulkan.** The scene needs depth and stencil. With 32 bits of depth such a chip
+keeps both in 8 bytes per pixel, with 24 bits in 4, and every test and every write moves them. By calculation, without the
+compression that the chip does itself, an opaque pixel then moves 12 instead of 20 bytes and a blended one 12 instead of 16. It is
+made for the Nintendo Switch, where the memory is the slowest part, and not measured there yet. The Xbox 360 has 24 bits too. With a
+stopped game 0 to 7 pixels of 1280x720 differ in five levels. Plume did not know the format (`plume_depth24.patch`, and the same in
+`plume_ports.patch` for the Switch). `VulkanBackend::ChooseSceneDepth` decides, and the log says `scene_depth=24` or `32`. Direct3D
+12 keeps 32 bits.
+
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
 draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first
 Present, before the first movie:
@@ -728,7 +736,7 @@ To start it, follow step 4 of BUILDING.md and add `-Renderer native` to `play.ps
 | `make_shader_pack.py`, `src/title_shaders.*` | the title's shaders as a file made on the player's computer |
 | `port_game_shaders.py` | converts the title's shaders into the ignored build folder |
 | `sdk/`, `sdk_patch.py` | null GPU backend and vblank on request for the SDK |
-| `fetch.py`, `plume_d3d12.patch`, `plume_vulkan.patch` | pinned dependencies in `external/` and our changes to Plume |
+| `fetch.py`, `plume_d3d12.patch`, `plume_vulkan.patch`, `plume_depth24.patch` | pinned dependencies in `external/` and our changes to Plume |
 | `third_party/xegtao`, `third_party/dxc` | XeGTAO, unchanged; licence of the DXC binaries in the Linux package |
 | `src/shadow_area.h` | the part of the screen where character shadows can be |
 | `src/ambient_occlusion.h`, `src/baked_occlusion.*`, `src/frame_generation.h` | the passes of these effects |
@@ -753,6 +761,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 |---|---|
 | `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `M` MSAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `P` larger textures of mods, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
+| `R3HD_NATIVE_DEPTH=24` or `32` | bits of the scene depth with Vulkan. Without it 24 on chips by Nvidia, 32 on all others |
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |

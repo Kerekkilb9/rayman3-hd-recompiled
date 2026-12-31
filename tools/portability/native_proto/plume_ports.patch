@@ -33,7 +33,7 @@ index a7c5018..c46254b 100644
      target_compile_definitions(plume PUBLIC PLUME_SDL2_VULKAN_ENABLED)
      target_include_directories(plume PUBLIC ${SDL2_INCLUDE_DIRS})
 diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
-index 02bdbfe..1b284ac 100644
+index 02bdbfe..5710610 100644
 --- a/plume_render_interface_types.h
 +++ b/plume_render_interface_types.h
 @@ -23,7 +23,7 @@
@@ -76,8 +76,49 @@ index 02bdbfe..1b284ac 100644
  #elif defined(__linux__)
      struct RenderWindow {
          Display* display;
+@@ -125,6 +147,7 @@ namespace plume {
+         R32_TYPELESS,
+         D32_FLOAT,
+         D32_FLOAT_S8_UINT,
++        D24_UNORM_S8_UINT, // Vulkan only, and not on every device
+         R32_FLOAT,
+         R32_UINT,
+         R32_SINT,
+@@ -556,6 +579,7 @@ namespace plume {
+         case RenderFormat::R16G16_SINT:
+         case RenderFormat::R32_TYPELESS:
+         case RenderFormat::D32_FLOAT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+         case RenderFormat::R32_FLOAT:
+         case RenderFormat::R32_UINT:
+         case RenderFormat::R32_SINT:
+@@ -642,6 +666,7 @@ namespace plume {
+         case RenderFormat::R32_TYPELESS:
+         case RenderFormat::D32_FLOAT:
+         case RenderFormat::D32_FLOAT_S8_UINT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+         case RenderFormat::R32_FLOAT:
+         case RenderFormat::R32_UINT:
+         case RenderFormat::R32_SINT:
+@@ -698,6 +723,7 @@ namespace plume {
+         case RenderFormat::D16_UNORM:
+         case RenderFormat::D32_FLOAT:
+         case RenderFormat::D32_FLOAT_S8_UINT:
++        case RenderFormat::D24_UNORM_S8_UINT:
+             return true;
+         default:
+             return false;
+@@ -705,7 +731,7 @@ namespace plume {
+     }
+ 
+     constexpr bool RenderFormatIsStencil(RenderFormat format) {
+-        return format == RenderFormat::D32_FLOAT_S8_UINT;
++        return format == RenderFormat::D32_FLOAT_S8_UINT || format == RenderFormat::D24_UNORM_S8_UINT;
+     }
+ 
+     constexpr RenderTextureViewDimension RenderTextureDimensionToView(const RenderTextureDimension dimension) {
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index 6be006c..cf637b7 100644
+index 6be006c..a7fd42d 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -9,6 +9,9 @@
@@ -133,7 +174,16 @@ index 6be006c..cf637b7 100644
          case RenderFormat::R8G8B8A8_TYPELESS:
              return VK_FORMAT_R8G8B8A8_UNORM;
          case RenderFormat::R8G8B8A8_UNORM:
-@@ -858,16 +873,19 @@ namespace plume {
+@@ -165,6 +180,8 @@ namespace plume {
+             return VK_FORMAT_D32_SFLOAT;
+         case RenderFormat::D32_FLOAT_S8_UINT:
+             return VK_FORMAT_D32_SFLOAT_S8_UINT;
++        case RenderFormat::D24_UNORM_S8_UINT:
++            return VK_FORMAT_D24_UNORM_S8_UINT;
+         case RenderFormat::R32_FLOAT:
+             return VK_FORMAT_R32_SFLOAT;
+         case RenderFormat::R32_UINT:
+@@ -858,16 +875,19 @@ namespace plume {
          case RenderHeapType::UPLOAD:
              bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
              createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
@@ -153,7 +203,7 @@ index 6be006c..cf637b7 100644
              break;
          default:
              assert(false && "Unknown heap type.");
-@@ -912,11 +930,13 @@ namespace plume {
+@@ -912,11 +932,13 @@ namespace plume {
              fprintf(stderr, "vmaMapMemory failed with error code 0x%X.\n", res);
              return nullptr;
          }
@@ -167,7 +217,7 @@ index 6be006c..cf637b7 100644
          vmaUnmapMemory(device->allocator, allocation);
      }
  
-@@ -1264,6 +1284,38 @@ namespace plume {
+@@ -1264,6 +1286,38 @@ namespace plume {
              setLayoutHandles.emplace_back(setLayout->vk);
          }
  
@@ -206,7 +256,7 @@ index 6be006c..cf637b7 100644
          layoutInfo.pSetLayouts = !setLayoutHandles.empty() ? setLayoutHandles.data() : nullptr;
          layoutInfo.setLayoutCount = uint32_t(setLayoutHandles.size());
  
-@@ -1279,6 +1331,10 @@ namespace plume {
+@@ -1279,6 +1333,10 @@ namespace plume {
              vkDestroyPipelineLayout(device->vk, vk, nullptr);
          }
  
@@ -217,7 +267,7 @@ index 6be006c..cf637b7 100644
          for (VulkanDescriptorSetLayout *setLayout : descriptorSetLayouts) {
              delete setLayout;
          }
-@@ -2124,6 +2180,43 @@ namespace plume {
+@@ -2124,6 +2182,43 @@ namespace plume {
              fprintf(stderr, "vkCreateAndroidSurfaceKHR failed with error code 0x%X.\n", res);
              return;
          }
@@ -261,7 +311,7 @@ index 6be006c..cf637b7 100644
  #   elif defined(__linux__)
          assert(desc.renderWindow.display != 0);
          assert(desc.renderWindow.window != 0);
-@@ -2156,6 +2249,11 @@ namespace plume {
+@@ -2156,6 +2251,11 @@ namespace plume {
          }
  #   endif
  
@@ -273,7 +323,7 @@ index 6be006c..cf637b7 100644
          VkBool32 presentSupported = false;
          VkPhysicalDevice physicalDevice = commandQueue->device->physicalDevice;
          res = vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, commandQueue->familyIndex, surface, &presentSupported);
-@@ -2320,6 +2418,10 @@ namespace plume {
+@@ -2320,6 +2420,10 @@ namespace plume {
      }
  
      bool VulkanSwapChain::resize() {
@@ -284,7 +334,7 @@ index 6be006c..cf637b7 100644
          getWindowSize(width, height);
  
          // Don't recreate the swap chain at all if the window doesn't have a valid size.
-@@ -2348,9 +2450,13 @@ namespace plume {
+@@ -2348,9 +2452,13 @@ namespace plume {
          createInfo.imageExtent.width = width;
          createInfo.imageExtent.height = height;
          createInfo.imageArrayLayers = 1;
@@ -300,7 +350,7 @@ index 6be006c..cf637b7 100644
          createInfo.compositeAlpha = pickedAlphaFlag;
          createInfo.presentMode = requiredPresentMode;
          createInfo.clipped = VK_TRUE;
-@@ -2422,6 +2528,10 @@ namespace plume {
+@@ -2422,6 +2530,10 @@ namespace plume {
          if (immediatePresentModeSupported && !vsyncEnabled) {
              requiredPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
          }
@@ -311,7 +361,7 @@ index 6be006c..cf637b7 100644
          // FIFO is guaranteed to be supported.
          else {
              requiredPresentMode = VK_PRESENT_MODE_FIFO_KHR;
-@@ -2429,7 +2539,7 @@ namespace plume {
+@@ -2429,7 +2541,7 @@ namespace plume {
      }
  
      bool VulkanSwapChain::isVsyncEnabled() const {
@@ -320,7 +370,7 @@ index 6be006c..cf637b7 100644
      }
  
      uint32_t VulkanSwapChain::getWidth() const {
-@@ -2473,8 +2583,16 @@ namespace plume {
+@@ -2473,8 +2585,16 @@ namespace plume {
          GetClientRect(desc.renderWindow, &rect);
          dstWidth = rect.right - rect.left;
          dstHeight = rect.bottom - rect.top;
@@ -337,7 +387,7 @@ index 6be006c..cf637b7 100644
  #   elif defined(__ANDROID__)
          dstWidth = ANativeWindow_getWidth(desc.renderWindow);
          dstHeight = ANativeWindow_getHeight(desc.renderWindow);
-@@ -2800,10 +2918,20 @@ namespace plume {
+@@ -2800,10 +2920,20 @@ namespace plume {
          if (commandPool != VK_NULL_HANDLE) {
              vkDestroyCommandPool(queue->device->vk, commandPool, nullptr);
          }
@@ -358,7 +408,7 @@ index 6be006c..cf637b7 100644
  
          VkCommandBufferBeginInfo beginInfo = {};
          beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-@@ -2884,6 +3012,11 @@ namespace plume {
+@@ -2884,6 +3014,11 @@ namespace plume {
              imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->desc.format, interfaceTexture->desc.flags);
              imageMemoryBarriers.emplace_back(imageMemoryBarrier);
              srcStageMask |= toStageFlags(interfaceTexture->barrierStages, geometryEnabled, rtEnabled);
@@ -370,7 +420,7 @@ index 6be006c..cf637b7 100644
              interfaceTexture->textureLayout = textureBarrier.layout;
              interfaceTexture->barrierStages = stages;
          }
-@@ -3012,7 +3145,93 @@ namespace plume {
+@@ -3012,7 +3147,93 @@ namespace plume {
      }
  
      void VulkanCommandList::setGraphicsRootDescriptor(RenderBufferReference bufferReference, uint32_t rootDescriptorIndex) {
@@ -465,7 +515,7 @@ index 6be006c..cf637b7 100644
      }
  
      void VulkanCommandList::setRaytracingPipelineLayout(const RenderPipelineLayout *pipelineLayout) {
-@@ -3225,8 +3444,9 @@ namespace plume {
+@@ -3225,8 +3446,9 @@ namespace plume {
              const uint32_t blockWidth = RenderFormatBlockWidth(dstTexture->desc.format);
              VkBufferImageCopy imageCopy = {};
              imageCopy.bufferOffset = srcLocation.placedFootprint.offset;
@@ -477,7 +527,7 @@ index 6be006c..cf637b7 100644
              imageCopy.imageSubresource.aspectMask = toAspectFlags(dstTexture->desc.format, dstTexture->desc.flags);
              imageCopy.imageSubresource.baseArrayLayer = dstLocation.subresource.arrayIndex;
              imageCopy.imageSubresource.layerCount = 1;
-@@ -3602,7 +3822,11 @@ namespace plume {
+@@ -3602,7 +3824,11 @@ namespace plume {
      }
  
      std::unique_ptr<RenderSwapChain> VulkanCommandQueue::createSwapChain(const RenderSwapChainDesc &desc) {
@@ -490,7 +540,7 @@ index 6be006c..cf637b7 100644
      }
  
      void VulkanCommandQueue::executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) {
-@@ -4174,6 +4398,7 @@ namespace plume {
+@@ -4174,6 +4400,7 @@ namespace plume {
  #   endif
  
          // Fill Vulkan-only capabilities.
@@ -498,7 +548,7 @@ index 6be006c..cf637b7 100644
          loadStoreOpNoneSupported = supportedOptionalExtensions.find(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME) != supportedOptionalExtensions.end();
  
          if (!nullDescriptorSupported) {
-@@ -4489,18 +4714,27 @@ namespace plume {
+@@ -4489,18 +4716,27 @@ namespace plume {
  #else
      VulkanInterface::VulkanInterface() {
  #endif
@@ -527,7 +577,7 @@ index 6be006c..cf637b7 100644
  
          VkInstanceCreateInfo createInfo = {};
          createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-@@ -4512,8 +4746,17 @@ namespace plume {
+@@ -4512,8 +4748,17 @@ namespace plume {
          createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
  #   endif
  

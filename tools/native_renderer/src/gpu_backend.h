@@ -50,6 +50,8 @@ class GpuBackend {
   // Format of the shadow map. Direct3D 12 wants a typeless texture for two kinds of views.
   virtual plume::RenderFormat ShadowMapFormat() const = 0;
   virtual plume::RenderFormat ShadowReadFormat() const = 0;
+  // Scene depth with stencil: the title marks the characters in the stencil and the shadow pass leaves them out.
+  virtual plume::RenderFormat SceneDepthFormat() const { return plume::RenderFormat::D32_FLOAT_S8_UINT; }
   // Whether hardware BC1/BC3 texture compression is supported by the device.
   virtual bool SupportsBC() const { return true; }
 };

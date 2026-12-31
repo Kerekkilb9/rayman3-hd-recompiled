@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetches the two dependencies of the native renderer at the commits pinned in config/build/toolchain.json:
 
-  external/plume  render API (Direct3D 12 and Vulkan), MIT; plume_d3d12.patch and plume_vulkan.patch are applied to it
+  external/plume  render API (Direct3D 12 and Vulkan), MIT; the plume_*.patch files are applied to it
   external/smaa   shader and lookup tables of the anti-aliasing, MIT
 
 An existing checkout is only accepted at its pin; it is never reset or deleted. May run again.
@@ -20,6 +20,7 @@ import r3hd_bootstrap as boot  # noqa: E402  (git helpers and refusals of the SD
 PATCHES = [  # patch, file and text that show that it has been applied
     ("plume_d3d12.patch", "plume_d3d12.h", "lastCloseResult"),
     ("plume_vulkan.patch", "CMakeLists.txt", "PLUME_NATIVE_SURFACE_ENABLED"),
+    ("plume_depth24.patch", "plume_render_interface_types.h", "D24_UNORM_S8_UINT"),
 ]
 
 
