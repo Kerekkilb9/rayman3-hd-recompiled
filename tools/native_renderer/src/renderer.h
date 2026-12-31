@@ -41,8 +41,8 @@ constexpr bool IsResolvedKey(uint64_t key) { return (key >> 28) == 1; }
 // Vertex buffer on the GPU (root SRV t8): [static arena | dynamic vertices of the frame]. The arena keeps guest buffers
 // that do not change (level geometry); they are uploaded once and then only compared by hash.
 // All of it stays within 128 MB, the largest storage buffer that every Vulkan driver has to support.
-constexpr uint32_t kStaticArenaBytes = 96u << 20;
-constexpr uint32_t kDynamicVertBytes = 16u << 20;
+constexpr uint32_t kStaticArenaBytes = 32u << 20;  // a level uses up to 12 MB; when it is full, it starts again
+constexpr uint32_t kDynamicVertBytes = 8u << 20;  // per frame, usually less than 0.5 MB
 
 // Write to the static arena: `words` dwords from Frame::staticData[data] to byte `offset`.
 struct StaticWrite {
@@ -132,6 +132,7 @@ struct Frame {
   FrameVec<uint32_t> verts;  // dynamic vertices (behind the arena), dwords already little-endian
   FrameVec<uint32_t> staticData;  // data of new or changed static buffers
   std::vector<StaticWrite> statics;  // where they go in the arena
+  bool arenaRestart = false;  // the first of `statics` begins the arena anew
   FrameVec<uint32_t> indices;  // indices relative to the first vertex of the draw
   FrameVec<uint8_t> consts;  // constant blocks b0 / b1
   std::vector<Batch> batches;

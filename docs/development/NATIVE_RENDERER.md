@@ -169,8 +169,12 @@ a limit and with the clock of the card locked at about 1,455 MHz (`nvidia-smi -l
 | two frames, three pictures in the swap chain | 353 | 99 % | 47 W | 8.5 ms |
 
 - Everything that the processor writes for a frame exists twice (`FrameResources`): command lists, constants, indices,
-  overlay data. Dynamic vertices have two places of 16 MB behind the static arena of 96 MB (`Frame::dynamicBase`). Together
-  that is 128 MB, the largest storage buffer that every Vulkan driver has to support.
+  overlay data. Dynamic vertices have two places of 8 MB behind the static arena of 32 MB (`Frame::dynamicBase`), in
+  one buffer; every Vulkan driver has to support storage buffers of up to 128 MB.
+- These buffers and the one for texture uploads were made smaller on 31 December (192 MB before, 80 MB now). On a Radeon 780M,
+  which has 512 MB of its own, the picture stopped for 19 to 57 ms about every 5 seconds as soon as Direct3D 12 reported about
+  480 MB in use, in two sessions and not below. The cause is not proven; the guess is that Windows moves memory when it does not
+  fit. Whether the smaller buffers help has not been tested yet.
 - Render targets and textures exist once, because the card draws the frames one after another. What a frame replaces is kept
   until the card has finished it. A change of the resolution waits for both frames (`WaitIdle`), and so does a write to a
   part of the static arena that was in use before.

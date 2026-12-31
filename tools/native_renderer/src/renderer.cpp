@@ -298,6 +298,7 @@ void RecycleLocked(Frame&& f) {
   f.verts.clear();
   f.staticData.clear();
   f.statics.clear();
+  f.arenaRestart = false;
   f.indices.clear();
   f.consts.clear();
   f.batches.clear();
@@ -322,6 +323,7 @@ void MergeOlderUploads(std::vector<TextureUpload>& newer, std::vector<TextureUpl
 }
 // Arena writes of an older frame that was never drawn have to come before those of the newer one.
 void MergeOlderStatics(Frame& newer, Frame& older) {
+  newer.arenaRestart = newer.arenaRestart || older.arenaRestart;
   if (older.statics.empty()) return;
   const uint32_t shift = uint32_t(older.staticData.size());
   for (StaticWrite& w : newer.statics) w.data += shift;
@@ -787,7 +789,7 @@ struct Renderer final : FrameResources {
   WorkerPool workers;
   std::unique_ptr<RenderBuffer> staging;  // texture uploads (Upload)
   uint64_t stagingSize = 0;
-  static constexpr uint64_t kStagingBytes = 64u << 20;  // made at the start; a larger one is dropped after its use
+  static constexpr uint64_t kStagingBytes = 32u << 20;  // made at the start; a larger one is dropped after its use
   std::vector<uint8_t> largeDecoded;                // scratch memory for large textures (Upload)
   std::vector<std::vector<uint8_t>> largeMips;
   std::vector<std::unique_ptr<RenderShader>> vs;  // 0 = substitute, 1.. = TitleShaders().vs (nullptr = none)
@@ -2941,6 +2943,11 @@ struct Renderer final : FrameResources {
       arenaTop = std::max(arenaTop, w.offset + w.words * 4);
     }
     if (used) WaitIdle();
+    if (fr.arenaRestart) {  // nothing of the old contents is in use any more, so later buffers do not have to wait
+      arenaTop = 0;
+      for (const StaticWrite& w : fr.statics) arenaTop = std::max(arenaTop, w.offset + w.words * 4);
+      fr.arenaRestart = false;
+    }
     auto* dst = static_cast<uint8_t*>(vbuf->map());
     for (const StaticWrite& w : fr.statics)
       if (uint64_t(w.offset) + uint64_t(w.words) * 4 <= kStaticArenaBytes)

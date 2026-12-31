@@ -248,7 +248,7 @@ void CaptureOnPresent() {
 // Stream n: buffer object at 12836 + 4n, stride in dwords in the byte 12904 + n, fetch constant (physical address with
 // the offset of SetStreamSource) at 1912 - 8n.
 namespace {
-constexpr size_t kMaxVertWords = r3plume::kDynamicVertBytes / 4;  // dynamic vertices of one frame (16 MB)
+constexpr size_t kMaxVertWords = r3plume::kDynamicVertBytes / 4;  // dynamic vertices of one frame (8 MB)
 
 struct DeclEl {
   unsigned stream, offset, fmt, slot;
@@ -831,6 +831,7 @@ bool StaticStream(ResolveCtx& rc, const PendingStream& st, uint32_t* vertex0, ui
       g_arenaFull = true;  // start again in the next frame; this one uses the dynamic path
       return false;
     }
+    if (g_arenaTop == 0) rc.frame.arenaRestart = true;
     e.offset = g_arenaTop;
     e.bytes = st.size;
     g_arenaTop += (st.size + 255) & ~255u;
