@@ -439,16 +439,19 @@ double TestSlowCpu() {
 
 // R3HD_NATIVE_TEST_SWITCH=name, to measure an optimization in one place: it is off for 15 s, on for 15 s and so on. The
 // performance log says which. Without the variable all of them are on.
-enum TestSwitch { kTestNone, kTestSolid, kTestColor, kTestHud };
+enum TestSwitch { kTestNone, kTestSolid, kTestColor, kTestHud, kTestEmpty };
 std::atomic<bool> g_testOff{false};
 TestSwitch TestSwitchFromEnv() {
   static const TestSwitch which = [] {
     const char* v = std::getenv("R3HD_NATIVE_TEST_SWITCH");
-    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : !std::strcmp(v, "hud") ? kTestHud : kTestNone;
+    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : !std::strcmp(v, "hud") ? kTestHud : !std::strcmp(v, "empty") ? kTestEmpty : kTestNone;
   }();
   return which;
 }
 bool Testing(TestSwitch which) { return TestSwitchFromEnv() == which && g_testOff; }
+}  // namespace
+bool BlendEmptyPixels() { return Testing(kTestEmpty); }
+namespace {
 
 // A shortcut goes through the setting, so that the settings overlay shows the same value.
 void SetOption(const char* setting, int v) {

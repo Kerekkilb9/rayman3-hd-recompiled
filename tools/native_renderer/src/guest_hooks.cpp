@@ -907,6 +907,15 @@ void FixesOnPresent() {  // the title's thread, between two frames
 }
 constexpr int kFixLitUv = 4, kFixLayers = 8;  // bits in r3Misc.y (FIXES in port_game_shaders.py)
 
+// Smoke, fire and light are squares with a picture that is empty around the edge. The title blends the empty pixels too,
+// and a cloud of smoke has up to 60 squares one behind another. With the factors SRC_ALPHA and either INV_SRC_ALPHA or ONE
+// a pixel with an alpha below half a step of the 8 bits of the target cannot change it, so the alpha test of the shader
+// throws it away before the blending. Not if the draw writes depth or stencil: that also happens for an empty pixel.
+bool EmptyPixelsDoNothing(uint32_t blend, uint32_t depthControl) {
+  const auto scaled = [](uint32_t b) { return b == 0x0706 || b == 0x0106; };  // destination, operation (0 = add), source
+  return scaled(blend & 0x1FFF) && scaled((blend >> 16) & 0x1FFF) && !(depthControl & 1) && (depthControl & 6) != 6;
+}
+
 int ShaderFixes(int vs, int ps) {
   if (!g_fixLitUv && !g_fixLayers) return 0;
   const char* v = r3plume::ShaderName(false, vs);
@@ -1455,8 +1464,9 @@ void LiveDrawCommon(unsigned dev, unsigned prim, unsigned base, unsigned start, 
       else if (func == 4) t = ref + 1.0f / 512.0f;     // GREATER
       else if (func == 0) t = 2.0f;  // NEVER; no test for the others
     }
-    hd.misc[0] = t;
     batch.alphaTest = t != -1.0f;
+    if (!batch.alphaTest && EmptyPixelsDoNothing(batch.blend, Be32(d + 10548)) && !r3plume::BlendEmptyPixels()) t = 0.5f / 255.0f;
+    hd.misc[0] = t;
   }
   batch.depthCtl = Be32(d + 10548);
   hd.misc[1] = 2.0f;  // substitute pixel shader: color x 2

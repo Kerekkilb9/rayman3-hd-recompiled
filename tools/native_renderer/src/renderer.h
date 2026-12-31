@@ -196,6 +196,7 @@ struct Stats {
   std::string gpuParts;  // where the time of the GPU goes, ms per frame
 };
 Stats GetStats();
+bool BlendEmptyPixels();  // R3HD_NATIVE_TEST_SWITCH=empty: is it off now? (EmptyPixelsDoNothing in guest_hooks.cpp)
 // Writes the next drawn frame to a BMP file (part of a capture).
 void RequestScreenshot(const std::filesystem::path& bmp);
 

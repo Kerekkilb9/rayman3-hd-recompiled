@@ -228,6 +228,15 @@ only 2 or 3 opaque draws per frame used the test and 26 to 130 did not. So every
 The picture is the same: 13 frames in two levels, each drawn both ways, had no different pixel. On the Radeon 780M in 1920x1200
 the scene takes 0.70 instead of 0.84 ms with MSAA 2x and 0.54 instead of 0.61 ms without MSAA.
 
+**Empty pixels of smoke.** Smoke, fire and light are squares with a picture that is empty around the edge, and the title blends
+the empty pixels too: it never uses the alpha test for a draw with blending. In a cloud of smoke in `intro_15` up to 61
+squares lay on one pixel, and 46 to 50 % of all blended pixels were empty. With `SRC_ALPHA` and `INV_SRC_ALPHA` or `ONE` as
+factors, an alpha below half a step of the 8 bits cannot change the target. So these draws get that value as the threshold of
+the alpha test (`EmptyPixelsDoNothing`), and the pixel never reaches the blending. The shaders have the test anyway, and the
+draws write no depth, so the early depth test stays. The picture is the same: no different pixel in three levels (smoke, snow,
+light) with a stopped game. Away from smoke there is little to gain, 0.1 layers per pixel on average. The time has not been
+measured on a graphics card yet.
+
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
 draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first
 Present, before the first movie:
@@ -735,7 +744,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 | `R3HD_NATIVE_SHADERS=FILE` | another shader pack |
 | `R3HD_NATIVE_BAKE_CPU=1` | the processor traces the rays of the baked ambient occlusion. Delete `cache/native_renderer_ao` first, otherwise the saved result is used |
 | `R3HD_NATIVE_BUFFERS=N` | always 2 or 3 pictures in the swap chain, for comparisons |
-| `R3HD_NATIVE_TEST_SWITCH=solid` | to measure one optimization in one place: it is off for 15 s, on for 15 s and so on, and the performance log says which. `solid`: pixel shaders without the alpha test, `color`: with MSAA, copies of the scene straight into their texture, `hud`: without anti-aliasing, no copy of the picture without the HUD |
+| `R3HD_NATIVE_TEST_SWITCH=solid` | to measure one optimization in one place: it is off for 15 s, on for 15 s and so on, and the performance log says which. `solid`: pixel shaders without the alpha test, `color`: with MSAA, copies of the scene straight into their texture, `hud`: without anti-aliasing, no copy of the picture without the HUD, `empty`: empty pixels of smoke are not blended |
 | `R3HD_NATIVE_BENCH=30` | without V-Sync: shows only 30 frames per second, but draws as many as the graphics card can. For drivers that let the screen limit the frame rate. Minimized, it shows how fast the title runs without any drawing |
 | `R3HD_NATIVE_TEXTURES=rgba` | decompresses all textures, as before; to compare speed and picture |
 | `R3HD_NATIVE_D3D12_DEBUG=1` | Direct3D 12 validation layer and DRED |
