@@ -1553,6 +1553,13 @@ void FindGlass(const PendingDraw& pd, const std::vector<unsigned short>& indices
   glass[2] = float(-n[3] / n[2]);
 }
 
+// Are the five weights for morphing (morphCoeff, c137-c141 of the skinning shaders) all 0?
+bool MorphOff(const unsigned char* vsConsts) {
+  float w[5 * 4];
+  std::memcpy(w, vsConsts + 137 * 16, sizeof(w));
+  return std::all_of(std::begin(w), std::end(w), [](float x) { return x == 0.0f; });
+}
+
 void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   if (pd.batch.kind >= 2) {  // shadow pass, place of the anti-aliasing, Resolve: no geometry
     rc.frame.batches.push_back(pd.batch);
@@ -1667,9 +1674,11 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
     if (!(pd.mask & (1u << s))) continue;
     const PendingStream& st = pd.streams[s];
     if ((last + 1) * st.stride > st.size) {
-      ReportMiss(Miss::VertexRange, int(pd.batch.shader), int(pd.batch.pixel), s, [&] {
-        return Text("stream %u: vertices %u-%u x %u bytes > %u bytes", s, first, last, st.stride, st.size);
-      });
+      // Without a weight for morphing (c137-c141 are 0) the shader does not use this stream: nothing is missing.
+      if (s == 0 || !MorphOff(rc.frame.consts.data() + pd.batch.constOffset))
+        ReportMiss(Miss::VertexRange, int(pd.batch.shader), int(pd.batch.pixel), s, [&] {
+          return Text("stream %u: vertices %u-%u x %u bytes > %u bytes", s, first, last, st.stride, st.size);
+        });
       if (s == 0) return;
       // Additional streams (morphing in chromeSkinning.hlsl) can be left over from an earlier, smaller model. The Xbox
       // 360 GPU draws on; dropping the draw made objects vanish. Missing vertices are zeros, not the memory behind the
@@ -1971,16 +1980,21 @@ void LeaveOutFrame() {
 }
 // Four functions of the title for particles (821D3DB8, 821D4098, 821D4808, 821D4AA8: e.g. the falling snow of mount_50)
 // set no vertex shader and no declaration, unlike their sibling 821D3A50. They draw with what the draw before has left
-// behind. After a character this is skinning.hlsl, which takes the coordinates of the next flakes for bone numbers and
-// weights: dark streaks across the whole picture. Here they get what 821D3A50 sets, for the time of the draw.
+// behind, and which draw that is depends on the camera. After a character it is skinning.hlsl, which takes the coordinates
+// of the next flakes for bone numbers and weights: dark streaks across the whole picture. After a copy of the picture it is
+// copy.vsh, which takes places in the world for places on the screen: no flakes at all. After other objects the shader is
+// the right one, but it still adds the moving texture coordinates of that object. So the snow flickered while the camera
+// turned. Here these draws always get what 821D3A50 sets, for the time of the draw.
 class ParticleShader {
  public:
-  explicit ParticleShader(uint32_t dev) {
+  ParticleShader(uint32_t dev, uint32_t returnAddress) {
     constexpr uint32_t kVs = 0x829A3ED4, kDecl = 0x829A42D4;  // the title's 1t_d.vsh and position, color, uv (24 bytes)
     auto* d = const_cast<unsigned char*>(DevPtr(dev));
     if (!d || d[12904] * 4 != 24) return;
-    const DeclInfo& now = DeclLookup(Be32(d + kOffDecl));
-    if (std::none_of(now.els.begin(), now.els.end(), [](const DeclEl& e) { return e.stream == 0 && e.offset >= 24; })) return;
+    if (!IsParticles(returnAddress)) {  // any other draw: only if the declaration does not fit the vertices at all
+      const DeclInfo& now = DeclLookup(Be32(d + kOffDecl));
+      if (std::none_of(now.els.begin(), now.els.end(), [](const DeclEl& e) { return e.stream == 0 && e.offset >= 24; })) return;
+    }
     const unsigned char *vs = Ptr(kVs, 4), *decl = Ptr(kDecl, 4);
     if (!vs || !decl || !Be32(vs) || !DeclLookup(Be32(decl)).ok) return;
     d_ = d;
@@ -2001,6 +2015,10 @@ class ParticleShader {
   ParticleShader& operator=(const ParticleShader&) = delete;
 
  private:
+  // Is the call of DrawIndexed inside one of the four functions?
+  static bool IsParticles(uint32_t at) {
+    return at > 0x821D3DB8 && at < 0x821D5088;
+  }
   static constexpr unsigned kUvOffset = 1920 + 10 * 16;  // c10 of the vertex shader: added to the coordinates
   unsigned char* d_ = nullptr;
   unsigned char vs_[4], decl_[4], uv_[16];
@@ -2008,7 +2026,7 @@ class ParticleShader {
 
 void HookDrawIndexed(PPCContext& ctx) {
   NoteDrawFence(ctx.r3.u32);
-  const ParticleShader particles(ctx.r3.u32);
+  const ParticleShader particles(ctx.r3.u32, uint32_t(ctx.lr));
   CaptureDraw(ctx, "DrawIndexed");
   LiveDraw(ctx);
 }

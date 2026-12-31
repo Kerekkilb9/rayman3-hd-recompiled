@@ -530,10 +530,12 @@ The renderer draws what the title asks for, also where that is a mistake that wo
 clear cause are corrected. This is always on, also in the Vanilla profile, and the emulated renderer does not have it.
 
 - **Falling snow** (`ParticleShader` in `guest_hooks.cpp`). Four functions of the title for particles (0x821D3DB8, 0x821D4098,
-  0x821D4808, 0x821D4AA8) set no vertex shader and no vertex declaration, so they use those of the draw before. After a
-  character this is `skinning.hlsl`, which takes the coordinates of the next flakes for bone numbers and weights. The result
-  in mount_50 were dark streaks and triangles across the picture. A draw with 24 bytes per vertex and a declaration that needs
-  more now gets `1t_d.vsh` and the declaration that the sibling function 0x821D3A50 sets.
+  0x821D4808, 0x821D4AA8) set no vertex shader and no vertex declaration, so they use those of the draw before, and which one
+  that is depends on the camera. After a character this is `skinning.hlsl`, which takes the coordinates of the next flakes for
+  bone numbers and weights. The result in mount_50 were dark streaks and triangles across the picture. After a copy of the
+  picture it is `copy.vsh`, and after other objects their texture offset (c10) is left, so the snow flickered while the camera
+  turned. The draws of these functions, known by their return address, now always get `1t_d.vsh`, the declaration that the
+  sibling function 0x821D3A50 sets, and no offset.
 - **Frames of the health bars** (`health_bar.h`). The title builds a frame from pieces of one 512x512 texture. The rails of the
   piece with the wooden board are 1.4 texels too high (boss: 0.55 too low), which made a step in both rails. The quads are
   changed so that this piece ends behind its rivets, at the height of the others, and the filling reaches the round end.
@@ -757,8 +759,9 @@ renderer, choose the emulated one in PC Settings and compare.
   Baked ambient occlusion takes 3 ms of a frame there. The emulated renderer had a black screen on this laptop until
   `tools/r3hd_adreno_patch.py`: the driver reads the 512 MB of the console's memory wrongly through the kind of view it used.
 - On Windows tested on one PC with two graphics cards (GeForce RTX 5070 Laptop, Radeon 780M) and not yet through the whole game.
+  The whole game has been played once, on Linux.
 - 14 of the title's 93 shaders are not converted with the others. The MLAA and copy passes are replaced, and
   `shadowmap.psh` and `redcorrection.psh` are converted as passes of the renderer. The remaining ones (`basic.psh`,
-  `shadowblendscene.psh`, `shadowblur.psh`) have not appeared in the levels played so far.
+  `shadowblendscene.psh`, `shadowblur.psh`) did not appear in the log of the whole game.
 - Above 120 FPS with Frame Generation, PC Settings shows V-Sync as off. The native renderer uses it anyway, because it
   needs it for an even pace.

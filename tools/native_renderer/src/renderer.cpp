@@ -155,8 +155,7 @@ void NotePresentedFrame(uint32_t internalW, uint32_t internalH, uint32_t outputW
   static Clock::time_point windowStart{};
   static Clock::time_point osdStart{};
   static uint32_t osdFrames = 0;
-  static std::array<double, 300> intervals{};
-  static size_t intervalCount = 0;
+  static std::vector<double> intervals;  // of the last 5 seconds
 
   if (!presentOk) {
     ++presentFailures;
@@ -200,25 +199,19 @@ void NotePresentedFrame(uint32_t internalW, uint32_t internalH, uint32_t outputW
     osdFrames = 0;
     osdStart = now;
   }
-  if (intervalCount < intervals.size()) {
-    intervals[intervalCount++] = dtMs;
-  }
+  intervals.push_back(dtMs);
   const double windowS = std::chrono::duration<double>(now - windowStart).count();
-  if (intervalCount >= intervals.size() || (windowS >= 5.0 && intervalCount >= 30)) {
-    std::array<double, 300> sorted = intervals;
-    std::sort(sorted.begin(), sorted.begin() + intervalCount);
-    auto pct = [&](double p) -> double {
-      const size_t idx = std::min(intervalCount - 1, static_cast<size_t>(p * double(intervalCount - 1) + 0.5));
-      return sorted[idx];
-    };
-    const double fps = windowS > 0.0 ? double(intervalCount) / windowS : 0.0;
+  if (windowS >= 5.0 && intervals.size() >= 30) {  // by time: at 1,000 FPS 300 frames are only a third of a second
+    std::sort(intervals.begin(), intervals.end());
+    auto pct = [&](double p) { return intervals[static_cast<size_t>(p * double(intervals.size() - 1) + 0.5)]; };
+    const double fps = double(intervals.size()) / windowS;
     const GpuBackend::Memory mem = gpu ? gpu->MemoryUse() : GpuBackend::Memory{};
     REXLOG_INFO("R3PLUME stats frames={} fps={:.1f} p50_ms={:.2f} p95_ms={:.2f} p99_ms={:.2f} "
                 "internal={}x{} output={}x{} gpu_mb={:.1f} sys_mb={:.1f} soft_copy={}",
                 totalPresented, fps, pct(0.50), pct(0.95), pct(0.99),
                 internalW, internalH, outputW, outputH, mem.used, mem.systemUsed,
                 g_lastSoftDepthCopy.load(std::memory_order_relaxed) ? 1 : 0);
-    intervalCount = 0;
+    intervals.clear();
     windowStart = now;
   }
 }

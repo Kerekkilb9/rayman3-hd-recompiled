@@ -4,7 +4,7 @@ This document tells why the native renderer exists, why it uses the tools it use
 it fast, and what is planned. You do not need to be a programmer to read it. How the renderer works inside and how to
 build it is in [NATIVE_RENDERER.md](NATIVE_RENDERER.md).
 
-State: 30 December 2026, based on version 2.0.0 of the port. The renderer is still called experimental.
+State: 31 December 2026, based on version 2.0.0 of the port. The renderer is still called experimental.
 
 ## Words used here
 
@@ -139,7 +139,8 @@ The game helped as well: it contains the readable source text of its shaders, no
 | 26 December | Scenes of the game can be skipped. The game cannot do that by itself, so it now runs through them very fast behind a dark picture. First version for Windows on ARM64, tested on a laptop with a Snapdragon processor |
 | 27 December | A look for mistakes in a snow level (`mount_50`): the snow, the snowmen and the health bars were corrected. A new option moves the score and the health bars to the edges of a 16:10 screen |
 | 28 December | The black screen of the emulated renderer on the ARM laptop was solved (see [below](#problems-on-the-way)). MSAA was added as a second, more exact way to smooth edges. Slow graphics cards no longer wait for the processor when V-Sync is on. The last copies of the picture went away, and the graphics card can leave out hidden parts earlier: without anti-aliasing a frame takes a third less time on the Radeon 780M than at the beginning of the day. MysteriousAeon decided to use this renderer as the normal one on the Nintendo Switch and Android |
-| 30 December | Version 2.0.0 of the port appeared, with this renderer on Android and the Nintendo Switch. Everything new in it was taken over here: the wide view for ultrawide screens also works with this renderer, and both renderers share one row for MSAA |
+| 30 December | Version 2.0.0 of the port appeared, with this renderer on Android and the Nintendo Switch. Everything new in it was taken over here: the wide view for ultrawide screens also works with this renderer, and both renderers share one row for MSAA. A friend finished the whole game with this renderer on a Radeon RX 9070 XT with Linux: 11 hours in 7 sessions without a crash, with a list of 24 remarks |
+| 31 December | The first of these remarks was solved: falling snow that flickered while the camera turned (see [below](#problems-on-the-way)) |
 
 ![Six pictures: a frame as lines, filled triangles, first textures, animated characters, the game window, the port on Linux](native_renderer/timeline.jpg)
 
@@ -183,6 +184,7 @@ These rules come from decisions made on the way:
 | Snowmen were almost black, and a black spot stayed on the ground after Rayman had destroyed one | The level file contains a snowman several times in the same place: whole, damaged, and as a heap of remains. The game shows one of them. The baked shadows were calculated with all of them at once, so the snowman stood inside of his own remains. Things that Rayman can break are now left out |
 | Baked shadows were missing in levels far away from the middle of the world | The shadows are stored in small boxes, numbered from the point 0, 0, 0 of the world. There were 1,024 numbers in each direction, and some levels lie partly or completely outside of them. A log of a player showed it: "0 bricks" in a music level. Now the numbers start in the middle of each level. The music levels do not need shadows, so they are left out on purpose now, but `ship_map` gets all of its shadows |
 | In a level with falling snow, dark lines and triangles flew across the picture | A mistake of the game itself. The part that draws the snowflakes does not say which shader it needs, so it gets the one that was used last. If a character was drawn before, this is the shader that bends arms and legs, and it pulled the snowflakes apart. The game has a second, very similar part that does it right, so the snowflakes now get the shader from there |
+| The snow became weak or bright again while the camera turned | The same mistake of the game, in cases that the first correction had left out. The snowflakes also took the shader of a copy of the whole picture, or the moving texture of another object. Which object comes before them depends on where the camera looks. They now always get their own shader. The log of a friend who played the whole game showed it: it names every draw without a known shader |
 | The frame of the health bar had a step | Also in the original game. The frame is put together from pieces of one picture: the wooden board with a short piece of the two rails, a long middle, and the round end. In the picture the rails next to the board are about one and a half pixels too high. Now the first piece ends right behind its rivets and is moved to the height of the others. The red filling also reaches the round end now. The bar of the bosses had the same mistake in the other direction. The rails were also so thin that the upper one almost disappeared, because the red filling covers a part of it. They are now half as thick again |
 | The game was visible twice, once small in a corner | The game draws its glow effect into a separate, smaller picture. We drew it into the main one |
 | A room with a mirror was full of purple shapes | The game first draws the reflection, then deletes the depth and draws the room. We had missed the deletion, so parts of the room counted as hidden |
@@ -478,8 +480,9 @@ to wait while the next frame was prepared.
 
 ## What is still missing
 
-- Nobody has played the whole game with the native renderer. Three rare shaders of the game have never been seen in use,
-  so nobody knows whether they work.
+- One person has played the whole game with the native renderer, with a version of 26 December. Some effects flickered at up
+  to 200 FPS: the picture behind "Game Over", light, smoke and fire. It is not known yet which of this the game does itself.
+- Three rare shaders of the game are not translated. They did not appear in the whole game.
 - We have run it on four graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux), Radeon 780M and the Adreno of
   a laptop with a Snapdragon processor. None of them is old. The oldest one so far is that of the Nintendo Switch.
 - The steps of 28 December have only been tried in a few places of the game, and on a real graphics card only with Windows.
