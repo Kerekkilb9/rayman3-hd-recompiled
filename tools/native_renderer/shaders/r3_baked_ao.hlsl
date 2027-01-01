@@ -39,15 +39,10 @@ float3 R3FromEye(int2 p, float w) {
 }
 float3 R3Shorter(float3 a, float3 b) { return dot(a, a) < dot(b, b) ? a : b; }
 
-float R3Open(int2 p) {
-    const float3 at = R3FromEye(p, R3ViewDepth(p));
-    // Normal from the neighbors that continue the surface.
-    const float3 dx = R3Shorter(at - R3FromEye(p - int2(1, 0), R3ViewDepth(p - int2(1, 0))), R3FromEye(p + int2(1, 0), R3ViewDepth(p + int2(1, 0))) - at);
-    const float3 dy = R3Shorter(at - R3FromEye(p - int2(0, 1), R3ViewDepth(p - int2(0, 1))), R3FromEye(p + int2(0, 1), R3ViewDepth(p + int2(0, 1))) - at);
-    float3 n = cross(dx, dy);
-    n = dot(n, at) > 0 ? -n : n;  // towards the camera
-    n /= max(length(n), 1e-20);
-
+// Openness of the surface under the pixel, whose view depth is `w`. Most pixels of an open level are not near anything that
+// casts a shadow. The grid tells that from the position alone, so the normal, which needs four more depths, comes after it.
+float R3Open(int2 p, float w) {
+    const float3 at = R3FromEye(p, w);
     const float3 g = (r3Eye.xyz + at) / kVoxel;
     const int3 brick = int3(floor(g / kCells));
     const uint3 b = uint3(brick + int3(1024, 1024, 512));  // AoBrickKey
@@ -65,6 +60,14 @@ float R3Open(int2 p) {
         if (e.x == 0xFFFFFFFF) return 1.0;  // no occlusion near here
     }
     if (slot == 0xFFFFFFFF) return 1.0;
+
+    // Normal from the neighbors that continue the surface.
+    const float3 dx = R3Shorter(at - R3FromEye(p - int2(1, 0), R3ViewDepth(p - int2(1, 0))), R3FromEye(p + int2(1, 0), R3ViewDepth(p + int2(1, 0))) - at);
+    const float3 dy = R3Shorter(at - R3FromEye(p - int2(0, 1), R3ViewDepth(p - int2(0, 1))), R3FromEye(p + int2(0, 1), R3ViewDepth(p + int2(0, 1))) - at);
+    float3 n = cross(dx, dy);
+    n = dot(n, at) > 0 ? -n : n;  // towards the camera
+    n /= max(length(n), 1e-20);
+
     const float3 local = g - float3(brick) * kCells + 0.5;  // 0.5 ... 7.5: filtering stays inside of the brick
     const float3 corner = float3(slot % kPerRow, (slot / kPerRow) % kPerRow, slot / (kPerRow * kPerRow)) * float3(8, 8, 16);
     const float3 positive = r3Atlas.SampleLevel(r3Linear, (corner + local) * r3Atlas1.xyz, 0).rgb;
@@ -79,6 +82,11 @@ float4 ApplyVS(uint vid : SV_VertexID) : SV_Position {
 
 float4 ApplyPS(float4 pos : SV_Position) : SV_Target {
     const int2 p = int2(pos.xy);
-    const float fog = r3DepthFog.w > 0 ? saturate((r3DepthFog.z - R3ViewDepth(p)) * r3DepthFog.w) : 1.0;
-    return float4(lerp(1.0, pow(saturate(R3Open(p)), r3Atlas1.w), fog).xxx, 1.0);
+    const float w = R3ViewDepth(p);
+    const float fog = r3DepthFog.w > 0 ? saturate((r3DepthFog.z - w) * r3DepthFog.w) : 1.0;
+    float open = 1.0;
+    [branch] if (fog > 0.0) open = lerp(1.0, pow(saturate(R3Open(p, w)), r3Atlas1.w), fog);
+    // The result is multiplied onto the picture. From here on no value of 8 bits would change, so the pixel is left out.
+    if (open > 1.0 - 0.25 / 255.0) discard;
+    return float4(open.xxx, 1.0);
 }
