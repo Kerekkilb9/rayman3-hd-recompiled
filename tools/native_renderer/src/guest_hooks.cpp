@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <rex/r3hd_live.h>
+#include <rex/r3hd_live_textures.h>
 
 #include "app_bridge.h"
 #include "guest_access.h"
@@ -571,6 +572,15 @@ std::unordered_set<uint64_t> g_texChecked;
 // picture stayed.
 std::unordered_map<uint64_t, uint64_t> g_texPrint;
 int g_texChangedLogs = 0;
+// PC Settings can change pictures while the game runs, for example the button pictures in the font (r3hd_live_textures.h). Such a
+// change is small, and the 8 samples miss it. So after every new choice each texture is compared as a whole once, when it
+// is drawn next: a hash of all its bytes, and the choice (r3hd_live::Generation) at which they were compared last.
+struct WholeTexture {
+  uint64_t hash = 0;
+  uint32_t choice = 0;
+};
+std::unordered_map<uint64_t, WholeTexture> g_texWhole;
+uint32_t g_texChoice = 0;
 std::unordered_map<uint64_t, uint32_t> g_texPicture;  // key -> picture of a mod (texture_replacement.h)
 
 uint64_t TexturePrint(const r3plume::XenosTextureInfo& ti) {
@@ -636,6 +646,12 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
   const bool first = g_texChecked.insert(key).second;
   uint64_t print = 0;
   bool upload = fresh || (dynamic && first);
+  auto rd = [](uint32_t a, void* d, size_t n) {
+    const unsigned char* p = Ptr(a, n);
+    if (!p) return false;
+    std::memcpy(d, p, n);
+    return true;
+  };
   if (!upload && first && !dynamic) {
     print = TexturePrint(ti);
     upload = print != g_texPrint[key];
@@ -644,6 +660,12 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
       REXLOG_INFO("R3PLUME texture {:08X} {}x{} f{} changed, uploading it again", ti.base, ti.width, ti.height,
                   ti.format);
     }
+    if (auto& whole = g_texWhole[key]; !upload && whole.choice != g_texChoice) {
+      static std::vector<uint8_t> now;
+      whole.choice = g_texChoice;
+      upload = r3plume::ReadTexture(ti, rd, now) && r3hd_live_tex::Hash(now.data(), now.size()) != whole.hash;
+      if (upload) REXLOG_INFO("R3PLUME texture {:08X} {}x{} f{} changed by a setting, uploading it again", ti.base, ti.width, ti.height, ti.format);
+    }
   }
   if (upload) {
     r3plume::TextureUpload up;
@@ -651,12 +673,6 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
     up.width = ti.width;
     up.height = ti.height;
     up.mips = !dynamic;  // movie frames: no mipmaps (new every frame, drawn 1:1)
-    auto rd = [](uint32_t a, void* d, size_t n) {
-      const unsigned char* p = Ptr(a, n);
-      if (!p) return false;
-      std::memcpy(d, p, n);
-      return true;
-    };
     up.guest = ti;
     if (!r3plume::ReadTexture(ti, rd, up.raw)) {
       if (fresh) {
@@ -665,6 +681,7 @@ uint64_t TextureFor(unsigned texObj, bool dynamic = false) {
       }
       return key;  // keep the previous version
     }
+    if (!dynamic) g_texWhole[key] = {r3hd_live_tex::Hash(up.raw.data(), up.raw.size()), g_texChoice};
     if (g_textureOfHud && ti.width == 512 && ti.height == 512 && r3plume::IsDXT5(ti)) {  // the health bars, health_bar.h
       std::vector<uint8_t> rgba;
       r3plume::DecodeTexture(ti, up.raw, rgba);
@@ -716,6 +733,7 @@ void FreeOldTextures(r3plume::Frame& frame) {
     }
     frame.drops.push_back(it->first);
     g_texPrint.erase(it->first);
+    g_texWhole.erase(it->first);
     g_texPicture.erase(it->first);
     it = g_texSent.erase(it);
   }
@@ -933,6 +951,8 @@ bool g_hudEdges = false;   // setting hud_position: see HudElement
 void FixesOnPresent() {  // the title's thread, between two frames
   static uint32_t seen = 0;
   const uint32_t generation = r3hd_live::Generation();
+  // The runtime writes the new pictures when the title shows its next picture, after this. So they are compared one frame later.
+  g_texChoice = seen;
   if (generation == seen) return;
   seen = generation;
   g_fixRed = FixOn("R3HD_RED_CORRECTION", "bypass");

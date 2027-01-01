@@ -242,6 +242,11 @@ These rules come from decisions made on the way:
 - **After the change to version 2.0.0 the Linux package refused its own shaders.** The file with the converted shaders now
   says how it was made, and the program checks that. One of the four files that this description covers was missing in the
   package, so the two never agreed and the game went back to the emulated renderer. Now the package takes all of them.
+- **The tips kept the old buttons.** The button pictures can be changed between Xbox and PlayStation while the game runs. The menu
+  showed the new ones, but "To jump, press ..." did not. The port had written the new pictures into the memory of the game, and
+  the renderer did not see it. To save time it only looks at 8 places of a picture to find out whether it has changed. The
+  buttons in a text are a small part of the picture with all letters, and no such place was in them. Now every picture is
+  compared as a whole once after a setting was changed.
 
 ### Stutter
 
@@ -488,6 +493,8 @@ to wait while the next frame was prepared.
 
 - One person has played the whole game with the native renderer, with a version of 26 December. Some effects flickered at up
   to 200 FPS: the picture behind "Game Over", light, smoke and fire. It is not known yet which of this the game does itself.
+- In some levels every hoodlum wears the clothes of another kind for a moment. That is a mistake of the game itself, also seen on
+  an Xbox Series S: both kinds share one material with two pictures, and it only remembers one of them for all. It could be corrected.
 - The bonus games were only tried for a short time with the native renderer.
 - We have run it on four graphics cards: GeForce RTX 5070 Laptop, Radeon RX 9070 XT (Linux), Radeon 780M and the Adreno of
   a laptop with a Snapdragon processor. None of them is old. The oldest one so far is that of the Nintendo Switch.

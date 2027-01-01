@@ -673,7 +673,7 @@ already move. Other scenes have not been compared yet.
 | SMAA instead of the title's MLAA | better successor by the same author, made for newer GPUs, open source |
 | Exact positions from pairs of floats (`R3MulMVP`) | far from the world origin, overlays flickered against the geometry below them |
 | Textures decoded on worker threads | the game thread only copies the bytes; a level load decodes many at once |
-| Textures compared by a fingerprint | the title loads new textures over old ones at the same address |
+| Textures compared by a fingerprint of 8 places, and as a whole once after a choice in PC Settings | the title loads new textures over old ones at the same address; the button pictures of the font can change while the game runs |
 | XeGTAO for ambient occlusion | works from depth alone, open source, and its compute passes fit Plume; the older ASSAO by Intel is its predecessor |
 | Frame generation as pixel shader passes | same algorithm as `tools/g6p184_framegen_shaders_src.py`; it needs only what Plume offers |
 | Substitute shaders and a log line for everything unknown | a missing part is visible in the log instead of only on the screen |
