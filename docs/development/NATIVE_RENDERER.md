@@ -118,7 +118,7 @@ Nothing is drawn into the scene between the copy and its use, so the draw can re
 target beside the scene. A mirror replaces every pixel (`Batch::wholePicture`), so it is drawn into the other texture, which then
 becomes the scene. If a later frame asks for the copy, for example because a menu opens, this frame is drawn once more with its copies, as
 above. With MSAA the picture has to be averaged anyway, so nothing changes there. On a Radeon 780M such a copy took 0.10 to 0.12 ms of 0.8 ms
-in 1280x800. `R3HD_NATIVE_TEST_SWITCH=direct` compares both ways. In a frozen game 14 places, 10 of them with a mirror or the glow, had no different pixel.
+in 1280x800. `R3HD_NATIVE_TEST_SWITCH=direct` compares both ways. In a frozen game 19 places, 10 of them with a mirror or the glow, had no different pixel.
 
 ### SMAA
 
