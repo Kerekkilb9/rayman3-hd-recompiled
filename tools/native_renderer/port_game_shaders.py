@@ -216,8 +216,15 @@ FIXES = {
                      ('srcTexture1_r3t, srcTexture1_r3s, input.uv)',
                       'srcTexture1_r3t, srcTexture1_r3s, (uint(r3Misc.y) & 8u) ? input.r3Uv2 : input.uv.xy)'),
                      ('    i.uv = r.t0.xyz;', '    i.uv = r.t0.xyz;\n    i.r3Uv2 = r.t1.xy;')],
-    # Soft particles: the title puts the depth together from three bytes of a copy, here it is read directly.
-    'r3ps_c_noov_soft': [('R3Tex(r3Misc.w, r3Size[1], 1, depthTex_r3t, depthTex_r3s, newUV)', 'R3SceneDepth(depthTex_r3t, r3Size[1])'),
+    # Soft particles: the title puts the depth together from three bytes of a copy, here it is read directly. The depth only
+    # makes a particle weaker, so a pixel that is empty without it stays empty: then it is not read at all. In an explosion on
+    # the ship of sea_10 that were nine of ten pixels.
+    'r3ps_c_noov_soft': [('\tfloat2 depthUV = input', '\tfloat4 r3Full = R3Tex(r3Misc.w, r3Size[0], 0, srcTex_r3t, srcTex_r3s, input.uv.xy) * input.diffuse;\n'
+                          '\tif (R3Visible(float4(lerp(fogColor.rgb, r3Full.rgb, input.uv.z), r3Full.a), r3Misc.x) < 0.0) {\n'
+                          '\t\tdiscard;\n\t\treturn 0.0;\n\t}\n\tfloat2 depthUV = input'),
+                         ('\tfloat4 color = R3Tex(r3Misc.w, r3Size[0], 0, srcTex_r3t, srcTex_r3s, input.uv.xy) * input.diffuse;\n'
+                          '\tcolor.a *= factor;', '\tfloat4 color = r3Full;\n\tcolor.a *= factor;'),
+                         ('R3Tex(r3Misc.w, r3Size[1], 1, depthTex_r3t, depthTex_r3s, newUV)', 'R3SceneDepth(depthTex_r3t, r3Size[1])'),
                          ('dot(depthColor.arg, float3( 65536.0/16777215.0, 256.0/16777215.0, 1.0/16777215.0) * 255.f)',
                           'depthColor.r'),
                          ('    i.uv = r.t0.xyz;', '    r3Pixel = r.pos.xy;\n    i.uv = r.t0.xyz;')],

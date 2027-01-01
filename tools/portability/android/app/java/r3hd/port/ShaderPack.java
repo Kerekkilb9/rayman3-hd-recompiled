@@ -18,7 +18,7 @@ import java.util.zip.CRC32;
  */
 final class ShaderPack {
     static final String NAME = "native_renderer_shaders.bin";
-    static final String RECIPE = "0ca060561a61cdee571b1c84ad34e088";   // make_shader_pack.py --recipe
+    static final String RECIPE = "0145322fce40100761ddda6b3bb05f2e";   // make_shader_pack.py --recipe
     private static final int VERSION = 2, HEAD = 64, MOST = 64 << 20;
 
     private ShaderPack() {}

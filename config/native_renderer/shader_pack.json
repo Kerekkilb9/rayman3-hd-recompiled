@@ -1,11 +1,11 @@
 {
  "schema": 1,
  "note": "G6-P338: how the graphics file (shader pack) of the native renderer is made on the player's computer. recipe: make_shader_pack.py --recipe. packs: what must come out for each release of config/intake/known_releases.json; hashes and sizes only, a pack itself holds parts of the game and is never published. dxc: the only program that a setup package carries for it. dxil.dll is not needed for SPIR-V and stays away (it has other licence terms).",
- "recipe": "0ca060561a61cdee571b1c84ad34e088",
+ "recipe": "0145322fce40100761ddda6b3bb05f2e",
  "packs": {
   "x360-xbla-5841123F-v1": {
-   "size": 1594900,
-   "sha256": "1d1ba53ae573837f5f53ed32db5c4356d1fdbd705b7a4b7c48797f3153027dc0"
+   "size": 1596136,
+   "sha256": "401f88bba13ecd8aa30fc3a2063d365b506e675f12ed0f9c2540849039a29197"
   }
  },
  "dxc": {
