@@ -107,6 +107,8 @@ struct Batch {
   // A flat surface that is blended but writes depth, as the reflecting floors of the title. Its depth is
   // glass[0] * x + glass[1] * y + glass[2], x and y in clip space (-1..1). All 0 = none.
   float glass[3] = {};
+  // Glow.vsh over the whole viewport, without blending, depth or stencil: nothing of the old picture is left.
+  bool wholePicture = false;
   uint64_t mesh = 0;  // static vertex buffer: MeshKey of its first triangle (level_geometry.h), 0 = none
   float viewport[4] = {0, 0, 1280, 720};  // viewport of the title (x, y, width, height), device + 13024-13036
 };

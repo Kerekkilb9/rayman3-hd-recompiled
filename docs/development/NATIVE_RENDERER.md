@@ -112,6 +112,14 @@ the renderer draws the last frame once more before it, this time with its copies
 when a menu opens. For the next 600 frames that copy is made at once again. To keep only the pixels under the HUD was tried
 first, but on a Radeon 780M it took 0.27 ms per frame, more than the copy of the whole picture with 0.22 ms.
 
+Two more copies were needed because the title reads them at once: the **mirrors** of `flash_20`, `flash_30` and `menu_30` (the
+mirrored level is drawn first, then copied, and the copy is drawn back over the whole picture) and the **glow of the heat** in `knaar_70`.
+Nothing is drawn into the scene between the copy and its use, so the draw can read the scene itself (`ReadDirectly`). The glow goes to a small
+target beside the scene. A mirror replaces every pixel (`Batch::wholePicture`), so it is drawn into the other texture, which then
+becomes the scene. If a later frame asks for the copy, for example because a menu opens, this frame is drawn once more with its copies, as
+above. With MSAA the picture has to be averaged anyway, so nothing changes there. On a Radeon 780M such a copy took 0.10 to 0.12 ms of 0.8 ms
+in 1280x800. `R3HD_NATIVE_TEST_SWITCH=direct` compares both ways. In a frozen game 14 places, 10 of them with a mirror or the glow, had no different pixel.
+
 ### SMAA
 
 The edge pass writes the depth of a separate 16-bit target where it finds an edge, and the depth test then keeps the weight
@@ -153,6 +161,10 @@ to the shaders.
 The title darkens the whole picture with its shadow map. Shadows are only possible in the boxes of the four slices of the
 view depth and behind them in the direction of the light. The renderer calculates the rectangle around them from the title's
 matrices (`FindShadowArea`) and draws only there, and pixels without a shadow are not blended.
+
+**Soft particles** (`C_NOOV_SOFT.psh`) become weaker where they touch the level. That needs the depth, but it can only make a pixel
+weaker. So a pixel that is empty without it is left out before the depth is read. In an explosion in `sea_10` these were about nine of
+ten pixels. 15 places in `sea_10` and `swamp_60` had no different pixel.
 
 Resolution Scale takes the depth along only if a later draw tests it (`NeedsDepth`). The HUD of the title does not, and
 without the depth the scaling to 2560x1600 takes 0.28 ms instead of 0.64 ms on a Radeon 780M.
@@ -484,7 +496,10 @@ while playing.
    `cache/native_renderer_ao` and is made again when the level file or the method changes. **Private data, never share it.**
    Until it is there, the picture is without shadows. The grid is counted from the middle of the level (`BakedAo::origin`) and
    has room for 7168 x 7168 x 3584 units, because `ship_map` does not fit when it is counted from the origin of the world.
-4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass.
+4. `r3_baked_ao.hlsl` takes the position in the world from the scene depth and reads the grid, in one pass. The grid is asked first
+   whether anything near the pixel casts a shadow. Only then it reads four more depths for the normal, and the grid itself. Pixels
+   that would not change are not blended. With a software driver the pass took half of the time in the open level `mount_50` and 6 %
+   less in `intro_20`; the picture is the same in every pixel. Not measured on a graphics card yet.
 
 Why a grid and not a light map: the title's meshes have no second set of texture coordinates, and its triangles are too
 large for values per vertex (in typical scenes half of the area is in triangles with edges above 11 units). A grid needs no

@@ -1633,6 +1633,32 @@ void FindGlass(const PendingDraw& pd, const std::vector<unsigned short>& indices
   glass[2] = float(-n[3] / n[2]);
 }
 
+// Batch::wholePicture: a rectangle from corner to corner that replaces every pixel, as the title's mirrors (Mirrors.psh).
+bool CoversPicture(const PendingDraw& pd, const std::vector<unsigned short>& indices, uint32_t positionSlot) {
+  const PendingStream& st = pd.streams[0];
+  if (!(pd.mask & 1u) || st.stride < 16 || positionSlot != (0x80000000u | (4u << 20))) return false;  // FLOAT4 at offset 0 of stream 0
+  if (!r3plume::SameName(r3plume::ShaderName(false, pd.batch.shader), "Glow.vsh")) return false;
+  float corner[6][2];
+  for (int i = 0; i < 6; ++i) {
+    const unsigned addr = st.addr + (pd.base + indices[i]) * st.stride;
+    const unsigned char* v = pd.Frozen(addr, 16);
+    if (!v && !(v = Ptr(addr, 16))) return false;
+    for (int c = 0; c < 2; ++c) corner[i][c] = std::bit_cast<float>(Be32(v + 4 * c));
+    if (std::abs(corner[i][0]) != 1.0f || std::abs(corner[i][1]) != 1.0f || std::bit_cast<float>(Be32(v + 12)) != 1.0f) return false;
+  }
+  // Two triangles with the same long side and different third corners. The corner of a triangle that is not on a diagonal
+  // has the sign product of its own diagonal, which the other two do not share.
+  float third[2][2];
+  for (int t = 0; t < 2; ++t) {
+    const auto* c = corner + 3 * t;
+    const float s[3] = {c[0][0] * c[0][1], c[1][0] * c[1][1], c[2][0] * c[2][1]};
+    const int odd = s[0] == s[1] ? 2 : s[0] == s[2] ? 1 : 0;
+    if (s[odd] == s[(odd + 1) % 3] || (c[(odd + 1) % 3][0] == c[(odd + 2) % 3][0])) return false;
+    third[t][0] = c[odd][0], third[t][1] = c[odd][1];
+  }
+  return third[0][0] == -third[1][0] && third[0][1] == -third[1][1];
+}
+
 // Are the five weights for morphing (morphCoeff, c137-c141 of the skinning shaders) all 0?
 bool MorphOff(const unsigned char* vsConsts) {
   float w[5 * 4];
@@ -1821,6 +1847,11 @@ void ResolveDraw(ResolveCtx& rc, const PendingDraw& pd) {
   r3plume::Batch batch = pd.batch;
   if (ind.size() == 6 && batch.kind == 0 && !batch.hud && batch.blend != 0x00010001u && (batch.depthCtl & 6) == 6)
     FindGlass(pd, ind, cb, batch.glass);
+  if (ind.size() == 6 && batch.kind == 0 && !batch.hud && batch.blend == 0x00010001u && !(batch.depthCtl & 7) && !batch.alphaTest) {
+    r3plume::DrawHeader head;
+    std::memcpy(&head, cb + r3plume::kHeaderOffset, sizeof(head));
+    batch.wholePicture = CoversPicture(pd, ind, head.slots[0]);
+  }
   batch.firstIndex = uint32_t(rc.frame.indices.size());
   batch.indexCount = uint32_t(ind.size());
   batch.mesh = pd.base == 0 ? meshKey : 0;

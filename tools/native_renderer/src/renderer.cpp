@@ -447,12 +447,12 @@ double TestSlowCpu() {
 
 // R3HD_NATIVE_TEST_SWITCH=name, to measure an optimization in one place: it is off for 15 s, on for 15 s and so on. The
 // performance log says which. Without the variable all of them are on.
-enum TestSwitch { kTestNone, kTestSolid, kTestColor, kTestHud, kTestEmpty };
+enum TestSwitch { kTestNone, kTestSolid, kTestColor, kTestHud, kTestEmpty, kTestDirect };
 std::atomic<bool> g_testOff{false};
 TestSwitch TestSwitchFromEnv() {
   static const TestSwitch which = [] {
     const char* v = std::getenv("R3HD_NATIVE_TEST_SWITCH");
-    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : !std::strcmp(v, "hud") ? kTestHud : !std::strcmp(v, "empty") ? kTestEmpty : kTestNone;
+    return !v ? kTestNone : !std::strcmp(v, "solid") ? kTestSolid : !std::strcmp(v, "color") ? kTestColor : !std::strcmp(v, "hud") ? kTestHud : !std::strcmp(v, "empty") ? kTestEmpty : !std::strcmp(v, "direct") ? kTestDirect : kTestNone;
   }();
   return which;
 }
@@ -808,6 +808,11 @@ struct Renderer final : FrameResources {
   RenderTexture* lastCopy = nullptr;  // the last copy of the scene made in this frame, and the place in the frame
   size_t lastCopyAt = 0;
   bool copyNow = false;  // this frame is drawn again for a copy that was left out
+  // A copy of the title that is not made, because its readers can take the picture itself (ReadDirectly): its key, the
+  // texture with the picture, and the last batch that reads it.
+  uint64_t directKey = 0;
+  RenderTexture* directTex = nullptr;
+  size_t directLast = 0;
   std::unordered_map<uint64_t, uint64_t> wanted;  // copies for which that happened -> value of drawFrame
 
   // Copy of the scene depth for soft particles (r3_depth_copy.hlsl): in `textures` under kSceneDepthCopyTexKey, with the
@@ -860,6 +865,7 @@ struct Renderer final : FrameResources {
     float size[4][4];  // r3Size of its four textures (DrawHeader::size)
   };
   std::unordered_map<std::array<uint64_t, 8>, TextureSet, SetKeyHash> sets;
+  TextureSet directSet;  // for a draw that reads directTex
   std::unordered_map<uint32_t, std::unique_ptr<RenderSampler>> samplers;
 
   // Sampler from the title's state (Batch::samp: addressing, filters, anisotropy from the Xenos fetch constant), or
@@ -1180,18 +1186,20 @@ struct Renderer final : FrameResources {
 
   const TextureSet& Set(const uint64_t (&tex)[4], const uint16_t (&samp)[4], bool hud = false) {
     const bool game = g_gameFiltering || hud;
+    const auto direct = [&](uint64_t t) { return directTex && t == directKey; };
     std::array<uint64_t, 8> key;
     bool slotGame[4];
     for (int i = 0; i < 4; ++i) {
-      key[i] = tex[i] == kSceneDepthTexKey || textures.count(tex[i]) ? tex[i] : 0;
+      key[i] = tex[i] == kSceneDepthTexKey || direct(tex[i]) || textures.count(tex[i]) ? tex[i] : 0;
       // Depth is not filtered; EDRAM copies (Resolve) are sampled as in the title, without anisotropy.
       slotGame[i] = game || key[i] == kSceneDepthTexKey || key[i] == kSceneDepthCopyTexKey || IsResolvedKey(key[i]);
       key[4 + i] = uint64_t(samp[i]) | (slotGame[i] ? 0 : (0x10000 | (uint64_t(g_aniso.load()) << 20))) |
                    (hud ? 0x8000000000ull : 0);
     }
+    const bool once = std::any_of(tex, tex + 4, direct);  // the texture behind this key is another one in the next frame
     auto it = sets.find(key);
-    if (it != sets.end()) return it->second;
-    if (sets.size() >= kSetLimit) {  // heap nearly full: a wrong set for one draw is better than a crash
+    if (!once && it != sets.end()) return it->second;
+    if (!once && sets.size() >= kSetLimit) {  // heap nearly full: a wrong set for one draw is better than a crash
       if (!setLimitLogged) {
         setLimitLogged = true;
         if (FILE* f = DebugLog()) {
@@ -1201,13 +1209,17 @@ struct Renderer final : FrameResources {
       }
       return sets.begin()->second;
     }
-    TextureSet& made = sets[key];
+    if (once && directSet.set) frameSets.push_back(std::move(directSet.set));
+    TextureSet& made = once ? directSet : sets[key];
     made.set = device->createDescriptorSet(RenderDescriptorSetDesc(ranges, 8));
     RenderDescriptorSet* set = made.set.get();
     for (uint32_t i = 0; i < 4; ++i) {
       PictureStore::Size size;  // 1x1, as the white texture
       if (key[i] == kSceneDepthTexKey) {
         set->setTexture(i, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+        size = {sceneW, sceneH, 1};
+      } else if (direct(key[i])) {
+        set->setTexture(i, directTex, RenderTextureLayout::SHADER_READ);
         size = {sceneW, sceneH, 1};
       } else if (auto s = shown.find(key[i]); s != shown.end()) {
         set->setTexture(i, s->second.texture, RenderTextureLayout::SHADER_READ, s->second.view.get());
@@ -2031,6 +2043,51 @@ struct Renderer final : FrameResources {
     lateResolves[b.resolveKey] = {empty ? nullptr : scene.get(), sceneW, sceneH, ClearColor(fr)};
     return true;
   }
+  // A copy that is read soon after it was made, before anything else is drawn into the scene. Then nobody can tell it from the
+  // picture itself, and the copy of the whole picture is left out. Two effects of the title are like that:
+  //   - the glow of the heat reads the scene and draws into a small target beside it,
+  //   - a mirror replaces the whole scene by a changed version of it (Batch::wholePicture). It is drawn into the other
+  //     texture, which becomes the scene, as with SMAA.
+  // If a later frame needs the copy after all, this one is drawn once more (lateResolves, `lost`). False: make the copy.
+  bool ReadDirectly(const Frame& fr, size_t at, size_t occlusionAt, bool coversScene) {
+    const Batch& b = fr.batches[at];
+    if (b.resolveSrc || copyNow || onMsaa || onHudTargets || Testing(kTestDirect)) return false;
+    if (const auto it = wanted.find(b.resolveKey); it != wanted.end() && drawFrame - it->second <= 600) return false;
+    bool swap = false, drawn = false;
+    size_t last = 0;
+    for (size_t i = at + 1; i < fr.batches.size(); ++i) {
+      const Batch& c = fr.batches[i];
+      if (c.kind == 4 && c.resolveKey == b.resolveKey) break;  // replaced
+      if (i == occlusionAt) drawn = true;
+      if (Reads(c, b.resolveKey)) {
+        if (c.kind != 0 || drawn) return false;
+        if (!c.offscreen) {
+          const auto& v = c.viewport;
+          if (last || !c.wholePicture || !coversScene || v[0] != 0 || v[1] != 0 || v[2] != 1280 || v[3] != 720) return false;
+          if (!smaaOut || !otherSceneFb) return false;
+          for (const auto& [key, late] : lateResolves)
+            if (late.src == smaaOut.get()) return false;  // it keeps a picture for the next frame
+          const RenderPipeline* pipe = Pipeline(c.shader, c.pixel, c.blend, c.depthCtl, 0, !c.alphaTest && !Testing(kTestSolid));
+          if (!pipe || !gpu->Valid(pipe)) return false;
+          swap = drawn = true;
+        }
+        last = i;
+      } else if ((c.kind == 0 && !c.offscreen) || c.kind == 2 || c.kind == 3 || c.kind == 5) {
+        drawn = true;
+      }
+    }
+    if (!last) return false;
+    if (swap) {
+      SwapPicture();
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(smaaOut.get(), RenderTextureLayout::SHADER_READ));
+      list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+    }
+    directKey = b.resolveKey;
+    directTex = swap ? smaaOut.get() : scene.get();
+    directLast = last;
+    lateResolves[b.resolveKey] = {nullptr, sceneW, sceneH, {}, false, false, false, true};
+    return true;
+  }
   // Does a draw from `at` on test the depth or stencil that is there now?
   static bool NeedsDepth(const Frame& fr, size_t at) {
     for (size_t i = at; i < fr.batches.size(); ++i) {
@@ -2196,6 +2253,8 @@ struct Renderer final : FrameResources {
     if (onMsaa) SwapMsaa();
     msaa = {};
     lateResolves.clear();
+    directTex = nullptr;
+    directSet.set.reset();
     otherSceneFb.reset();
     otherSceneFbRO.reset();
     otherEdgeSet.reset();
@@ -3165,6 +3224,7 @@ struct Renderer final : FrameResources {
     TrimSets();
     list->begin();
     BeginStamps(kUpload);
+    directTex = nullptr;
     UpdateGamma();
     MakeLateResolves(fr);
     lastCopy = nullptr;
@@ -3284,6 +3344,8 @@ struct Renderer final : FrameResources {
           list->setFramebuffer(curT->fb.get());
           list->setScissors(RenderRect(0, 0, curT->w, curT->h));
         } else {
+          if (directTex == scene.get())  // it was read as a texture
+            list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
           list->setFramebuffer(sceneFb.get());
           list->setScissors(RenderRect(0, 0, sceneW, sceneH));
         }
@@ -3381,6 +3443,11 @@ struct Renderer final : FrameResources {
       for (size_t bi = from; bi < fr.batches.size(); ++bi) {
         const Batch& b = fr.batches[bi];
         if (b.kind != 0 || !b.softDepth || (aoAt && bi == aoAt)) readDepth(false);
+        if (directTex && bi > directLast) {
+          if (directTex == scene.get())
+            list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::COLOR_WRITE));
+          directTex = nullptr;
+        }
         if (aoAt && bi == aoAt && !hudOnly) {
           releaseDepth(bi);
           applyOcclusion();
@@ -3396,6 +3463,8 @@ struct Renderer final : FrameResources {
             auto it = offs.find(b.resolveSrc);
             if (it == offs.end() || !it->second.color) continue;
             ResolveInto(b.resolveKey, it->second.color.get(), it->second.w, it->second.h);
+          } else if (!capture && !generate && !directTex && ReadDirectly(fr, bi, aoAt, ox <= 0 && oy <= 0 && ox + vw >= sceneW && oy + vh >= sceneH)) {
+            lastCopy = nullptr;
           } else {
             CopyScene(b.resolveKey);
             lastCopy = textures[b.resolveKey].get(), lastCopyAt = bi;
@@ -3545,6 +3614,11 @@ struct Renderer final : FrameResources {
                         tex4[0], sz.first, sz.second, lv, int(FormatOf(tex4[0])), b.blend,
                         tex4[1] == kSceneDepthCopyTexKey ? 1 : 0);
           }
+        }
+        if (directTex && Reads(b, directKey)) {
+          if (directTex == scene.get())  // the target is another one now
+            list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(directTex, RenderTextureLayout::SHADER_READ));
+          bound = nullptr;
         }
         const TextureSet& textureSet = Set(tex4, b.samp, b.hud || afterAa);
         // Only here it is known which textures are bound (soft particles, mods). The graphics card has not started yet.
