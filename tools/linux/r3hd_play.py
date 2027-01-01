@@ -47,7 +47,7 @@ SETTING_PARAMS = {
     "ResolutionPercent": "resolution_percent", "LayerCoords": "layer_coords", "TextureOrient": "texture_orient",
     "RedCorrection": "red_correction", "SkyClear": "sky_clear", "LitUvScroll": "lit_uv_scroll",
     "PowerSwirl": "power_swirl", "BeamColor": "beam_color", "LockonColor": "lockon_far_color",
-    "CrownCutout": "crown_cutout", "SeamlessLoops": "seamless_loops", "TextureFilter": "texture_filter",
+    "CrownCutout": "crown_cutout", "EnemyOutfits": "enemy_outfits", "SeamlessLoops": "seamless_loops", "TextureFilter": "texture_filter",
     "EdgeSmoothing": "edge_smoothing", "SavingBox": "saving_box", "VSync": "display_vsync", "FrameGen": "frame_gen",
     "FrameRateLimit": "frame_rate_limit", "WindowSize": "window_size", "ComboClose": "combo_close",
     "Diagnostics": "diagnostics", "GameplaySubtitles": "gameplay_subtitles",
@@ -74,7 +74,7 @@ ENV_FROM_PARAM = {
     "R3HD_DS_TRIGGER_STRENGTH": "DualSenseTriggerStrength", "R3HD_DS_SPEAKER": "DualSenseSpeaker",
     "R3HD_DS_SPEAKER_VOLUME": "DualSenseSpeakerVolume", "R3HD_REVISIT": "Revisit", "R3HD_LAYER_COORDS": "LayerCoords",
     "R3HD_TEXTURE_ORIENT": "TextureOrient", "R3HD_RED_CORRECTION": "RedCorrection", "R3HD_SKY_CLEAR": "SkyClear",
-    "R3HD_LIT_UV_SCROLL": "LitUvScroll", "R3HD_POWER_SWIRL": "PowerSwirl", "R3HD_BEAM_COLOR": "BeamColor", "R3HD_LOCKON_COLOR": "LockonColor", "R3HD_CROWN_CUTOUT": "CrownCutout", "R3HD_SEAMLESS_LOOPS": "SeamlessLoops", "R3HD_TEXTURE_FILTER": "TextureFilter", "R3HD_EDGE_SMOOTHING": "EdgeSmoothing", "R3HD_SAVING_BOX": "SavingBox", "R3HD_ULTRAWIDE": "Ultrawide", "R3HD_FIELD_OF_VIEW": "FieldOfView", "R3HD_MSAA": "Msaa", "R3HD_DISPLAY_VSYNC": "VSync", "R3HD_COMBO_CLOSE": "ComboClose",
+    "R3HD_LIT_UV_SCROLL": "LitUvScroll", "R3HD_POWER_SWIRL": "PowerSwirl", "R3HD_BEAM_COLOR": "BeamColor", "R3HD_LOCKON_COLOR": "LockonColor", "R3HD_CROWN_CUTOUT": "CrownCutout", "R3HD_ENEMY_OUTFITS": "EnemyOutfits", "R3HD_SEAMLESS_LOOPS": "SeamlessLoops", "R3HD_TEXTURE_FILTER": "TextureFilter", "R3HD_EDGE_SMOOTHING": "EdgeSmoothing", "R3HD_SAVING_BOX": "SavingBox", "R3HD_ULTRAWIDE": "Ultrawide", "R3HD_FIELD_OF_VIEW": "FieldOfView", "R3HD_MSAA": "Msaa", "R3HD_DISPLAY_VSYNC": "VSync", "R3HD_COMBO_CLOSE": "ComboClose",
     "R3HD_GAMEPLAY_SUBTITLES": "GameplaySubtitles", "R3HD_SUBTITLE_BACKGROUND": "SubtitleBackground", "R3HD_SUBTITLE_SIZE": "SubtitleSize", "R3HD_CUTSCENE_SKIP": "CutsceneSkip", "R3HD_HUD_POSITION": "HudPosition", "R3HD_HUD_TOGGLE": "HudToggle",
     "R3HD_BUTTON_PROMPTS": "ButtonPrompts",
     "R3HD_PAD_LEFT_DEADZONE": "ControllerLeftDeadzone", "R3HD_PAD_RIGHT_DEADZONE": "ControllerRightDeadzone",  # G6-P205
