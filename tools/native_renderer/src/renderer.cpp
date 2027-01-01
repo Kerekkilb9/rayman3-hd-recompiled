@@ -574,7 +574,7 @@ struct FrameResources {
   uint32_t stampCount = 0;
   std::chrono::steady_clock::time_point submitted;
   std::chrono::steady_clock::time_point gameFrame{};  // Frame::started, if the latency log still waits for this frame
-  std::unique_ptr<RenderBuffer> lutBuf, applyBuf, scaleBuf, smaaBuf;  // constants of single passes
+  std::unique_ptr<RenderBuffer> presentBuf, applyBuf, scaleBuf, smaaBuf;  // constants of single passes
   std::unique_ptr<RenderBuffer> ibuf, cbuf;
   size_t ibufSize = 0, cbufSize = 0;
   uint32_t dynamicBase = 0;  // Frame::dynamicBase of the vertices in use, 0 = none
@@ -687,11 +687,46 @@ struct Renderer final : FrameResources {
     const auto it = texFormats.find(key);
     return it == texFormats.end() ? RenderFormat::R8G8B8A8_UNORM : it->second;
   }
-  // Final pass: texture t0, and s4 as a fixed part of the layout, so that the sets need no place in the sampler heap.
+  // Passes that read one picture (t0). t1 = gamma curve for the final pass. s4 is a fixed part of the layout, so that the
+  // sets need no place in the sampler heap.
   std::unique_ptr<RenderSampler> sceneLinear;
   const RenderSampler* sceneSampler = nullptr;
-  RenderDescriptorRange sceneRanges[2] = {{RenderDescriptorRangeType::TEXTURE, 0, 1},
+  RenderDescriptorRange sceneRanges[3] = {{RenderDescriptorRangeType::TEXTURE, 0, 1},
+                                          {RenderDescriptorRangeType::TEXTURE, 1, 1},
                                           {RenderDescriptorRangeType::SAMPLER, 4, 1, &sceneSampler}};
+  // The gamma curve as a texture of 256x1 pixels (UpdateGamma). It was a table in a constant buffer before; such reads with
+  // an index from the pixel are slow on some graphics chips.
+  std::unique_ptr<RenderTexture> gammaTex;
+  std::array<uint8_t, 256 * 4> gammaBytes{};
+  bool gammaReady = false;
+  std::unique_ptr<RenderDescriptorSet> PictureSet(const RenderTexture* picture, RenderTextureLayout at = RenderTextureLayout::SHADER_READ,
+                                                  const RenderTextureView* view = nullptr) {
+    if (!gammaTex) gammaTex = device->createTexture(RenderTextureDesc::Texture2D(256, 1, 1, RenderFormat::R8G8B8A8_UNORM));
+    auto set = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 3));
+    set->setTexture(0, picture, at, view);
+    set->setTexture(1, gammaTex.get(), RenderTextureLayout::SHADER_READ);
+    return set;
+  }
+  // At the beginning of a frame: the curve of the title, if it has changed. The window has 8 bits per channel, so the table
+  // can be rounded to 8 bits here.
+  void UpdateGamma() {
+    std::array<uint8_t, 256 * 4> now;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      for (size_t i = 0; i < now.size(); ++i) now[i] = g_gammaKind ? uint8_t(g_gammaLut[i / 4][i % 4] * 255.0f + 0.5f) : uint8_t(i / 4);
+    }
+    if (!gammaTex || (gammaReady && now == gammaBytes)) return;
+    auto upload = device->createBuffer(RenderBufferDesc::UploadBuffer(now.size()));
+    std::memcpy(upload->map(), now.data(), now.size());
+    upload->unmap();
+    list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(gammaTex.get(), RenderTextureLayout::COPY_DEST));
+    list->copyTextureRegion(RenderTextureCopyLocation::Subresource(gammaTex.get()),
+                            RenderTextureCopyLocation::PlacedFootprint(upload.get(), RenderFormat::R8G8B8A8_UNORM, 256, 1, 1, 256, 0));
+    list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(gammaTex.get(), RenderTextureLayout::SHADER_READ));
+    frameBuffers.push_back(std::move(upload));
+    gammaBytes = now;
+    gammaReady = true;
+  }
 
   // SMAA: textures t0-t2, samplers s4 (linear) and s5 (nearest), root CBV b0 = metrics of the target.
   static constexpr uint64_t kAreaTexKey = 1, kSearchTexKey = 2;  // keys in `textures` (those of the title are address << 32)
@@ -883,8 +918,7 @@ struct Renderer final : FrameResources {
     f.list2 = queue->createCommandList();
     f.fence = device->createCommandFence();
     f.acquire = device->createCommandSemaphore();
-    f.lutBuf = constants(256 * 16 + 256);
-    for (auto* b : {&f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.imCbuf}) *b = constants(256);
+    for (auto* b : {&f.presentBuf, &f.applyBuf, &f.scaleBuf, &f.smaaBuf, &f.imCbuf}) *b = constants(256);
     f.stamps = device->createQueryPool(stampLimit);
   }
 
@@ -1537,8 +1571,7 @@ struct Renderer final : FrameResources {
     set(smaaEdgeSet, {scene.get()});
     set(smaaWeightSet, {smaaEdges.get(), textures[kAreaTexKey].get(), textures[kSearchTexKey].get()});
     set(smaaBlendSet, {scene.get(), smaaWeights.get()});
-    smaaPresentSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-    smaaPresentSet->setTexture(0, smaaOut.get(), RenderTextureLayout::SHADER_READ);
+    smaaPresentSet = PictureSet(smaaOut.get());
     {
       const RenderTexture* color = smaaOut.get();
       RenderFramebufferDesc desc;
@@ -1569,8 +1602,7 @@ struct Renderer final : FrameResources {
       desc.colorAttachments = &work;
       desc.depthAttachment = nullptr;
       t.workFb = device->createFramebuffer(desc);
-      t.set = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-      t.set->setTexture(0, t.color.get(), RenderTextureLayout::SHADER_READ);
+      t.set = PictureSet(t.color.get());
       set(t.workSet, {t.color.get()});
       set(scaleSet, {scene.get()});
       scaleSet->setTexture(1, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
@@ -1650,8 +1682,7 @@ struct Renderer final : FrameResources {
     RenderFramebufferDesc out;
     out.depthAttachment = depth.get();
     t.depthOut = device->createFramebuffer(out);
-    t.depthSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-    t.depthSet->setTexture(0, t.depth.get(), RenderTextureLayout::DEPTH_READ, t.depthSrv.get());
+    t.depthSet = PictureSet(t.depth.get(), RenderTextureLayout::DEPTH_READ, t.depthSrv.get());
   }
 
   void SwapMsaa() {
@@ -2268,8 +2299,7 @@ struct Renderer final : FrameResources {
       desc.depthAttachmentReadOnly = true;  // the shadow pass reads the scene depth
       sceneFbRO = device->createFramebuffer(desc);
     }
-    sceneSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-    sceneSet->setTexture(0, scene.get(), RenderTextureLayout::SHADER_READ);
+    sceneSet = PictureSet(scene.get());
     {
       const RenderTexture* color = scene.get();
       RenderFramebufferDesc desc;
@@ -2284,8 +2314,7 @@ struct Renderer final : FrameResources {
       desc.colorAttachments = &color;
       desc.colorAttachmentsCount = 1;
       depthCopyFb = device->createFramebuffer(desc);
-      depthCopySet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-      depthCopySet->setTexture(0, depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
+      depthCopySet = PictureSet(depth.get(), RenderTextureLayout::DEPTH_READ, depthSrv.get());
       textures[kSceneDepthCopyTexKey] = std::move(dc);
       texSizes[kSceneDepthCopyTexKey] = {w, h};
       texLevels[kSceneDepthCopyTexKey] = 1;
@@ -2640,9 +2669,9 @@ struct Renderer final : FrameResources {
     if (!Pipeline(0, 0, 0x00010001, 0x36)) return false;
     Prewarm();
 
-    // Final pass: scene -> window through the gamma curve (t0 = scene, b0 = table).
+    // Final pass: scene -> window through the gamma curve (t0 = scene, t1 = curve, b0 = scaling).
     {
-      RenderDescriptorSetDesc presentSet(sceneRanges, 2);
+      RenderDescriptorSetDesc presentSet(sceneRanges, 3);
       RenderRootDescriptorDesc lutRoot(0, 1, RenderRootDescriptorType::CONSTANT_BUFFER);
       RenderPipelineLayoutDesc ld;
       ld.descriptorSetDescs = &presentSet;
@@ -2663,7 +2692,7 @@ struct Renderer final : FrameResources {
       pd.cullMode = RenderCullMode::NONE;
       presentPipe = device->createGraphicsPipeline(pd);
       if (!Valid(presentPipe, "final pass")) return false;
-      // Depth copy for soft particles: the same layout (t0; b0 is not used).
+      // Depth copy for soft particles: the same layout (t0; t1 and b0 are not used).
       depthCopyVs = Shader(R3_SHADER(r3DepthCopyVs), "VSMain");
       depthCopyPs = Shader(R3_SHADER(r3DepthCopyPs), "PSMain");
       pd.vertexShader = depthCopyVs.get();
@@ -2979,8 +3008,8 @@ struct Renderer final : FrameResources {
     fr.staticData.clear();
   }
 
-  // A picture (the scene or a kept frame) through the gamma curve into the window, with the overlays on top. Table and
-  // scaling: lutBuf.
+  // A picture (the scene or a kept frame) through the gamma curve into the window, with the overlays on top. Scaling:
+  // presentBuf.
   void PresentPass(RenderTexture* tex, const RenderFramebuffer* fb, uint32_t w, uint32_t h, RenderDescriptorSet* set) {
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(tex, RenderTextureLayout::COLOR_WRITE));
     list->setFramebuffer(fb);
@@ -2989,7 +3018,7 @@ struct Renderer final : FrameResources {
     list->setPipeline(presentPipe.get());
     list->setGraphicsPipelineLayout(presentLayout.get());
     list->setGraphicsDescriptorSet(set, 0);
-    list->setGraphicsRootDescriptor(RenderBufferReference(lutBuf.get()), 0);
+    list->setGraphicsRootDescriptor(RenderBufferReference(presentBuf.get()), 0);
     list->drawInstanced(3, 1, 0, 0);
     // Overlays of the runtime (settings, console, notifications) + optional built-in FPS/res OSD.
     {
@@ -3083,19 +3112,6 @@ struct Renderer final : FrameResources {
     if (flat && hudTargets.color) SwapTargets();
     if (swap->isEmpty() || !depth || !scene) return false;  // minimized window
 
-    // Table of the gamma curve for the final pass.
-    {
-      auto* lut = static_cast<float*>(lutBuf->map());
-      std::lock_guard<std::mutex> l(g_mu);
-      if (g_gammaKind) {
-        std::memcpy(lut, g_gammaLut, sizeof(g_gammaLut));
-      } else {
-        for (int i = 0; i < 256; ++i) lut[4 * i] = lut[4 * i + 1] = lut[4 * i + 2] = lut[4 * i + 3] = i / 255.0f;
-      }
-      lut[1024] = (g_gammaOn && g_gammaKind) ? 1.0f : 0.0f;
-      lut[1025] = lut[1026] = lut[1027] = 0.0f;
-      lutBuf->unmap();
-    }
     // Scaling of the scene to the window (r3_present.hlsl): r3Map and r3Rect, filled in below when the window size is
     // known.
 
@@ -3149,6 +3165,7 @@ struct Renderer final : FrameResources {
     TrimSets();
     list->begin();
     BeginStamps(kUpload);
+    UpdateGamma();
     MakeLateResolves(fr);
     lastCopy = nullptr;
     if (warmTotal) TakeReady();
@@ -3576,8 +3593,7 @@ struct Renderer final : FrameResources {
         // top.
         if (!real) {
           real = device->createTexture(RenderTextureDesc::ColorTarget(sceneW, sceneH, kSwapFormat));
-          realSet = device->createDescriptorSet(RenderDescriptorSetDesc(sceneRanges, 2));
-          realSet->setTexture(0, real.get(), RenderTextureLayout::SHADER_READ);
+          realSet = PictureSet(real.get());
         }
         list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(scene.get(), RenderTextureLayout::COPY_SOURCE));
         list->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(real.get(), RenderTextureLayout::COPY_DEST));
@@ -3599,22 +3615,29 @@ struct Renderer final : FrameResources {
     LeaveMsaa(false);  // a scene without the title's MLAA
     // Final pass: the scene through the gamma curve to the window (scaled to the picture area).
     {
-      auto* lut = static_cast<float*>(lutBuf->map());
+      auto* p = static_cast<float*>(presentBuf->map());
       const float sx = vw / wvw, sy = vh / wvh;
-      lut[1028] = sx;
-      lut[1029] = sy;
-      lut[1030] = ox - wox * sx;
-      lut[1031] = oy - woy * sy;
-      lut[1032] = wox;
-      lut[1033] = woy;
-      lut[1034] = wox + wvw;
-      lut[1035] = woy + wvh;
+      {
+        std::lock_guard<std::mutex> l(g_mu);
+        p[0] = g_gammaOn && g_gammaKind ? 1.0f : 0.0f;
+      }
+      p[1] = float(sceneW);
+      p[2] = float(sceneH);
+      p[3] = 0.0f;
+      p[4] = sx;
+      p[5] = sy;
+      p[6] = ox - wox * sx;
+      p[7] = oy - woy * sy;
+      p[8] = wox;
+      p[9] = woy;
+      p[10] = wox + wvw;
+      p[11] = woy + wvh;
       const scene_skip::Look skip = scene_skip::Current();
-      lut[1036] = skip.hint;
-      lut[1037] = skip.progress;
-      lut[1038] = skip.dark;
-      lut[1039] = skip.playstation ? 1.0f : 0.0f;
-      lutBuf->unmap();
+      p[12] = skip.hint;
+      p[13] = skip.progress;
+      p[14] = skip.dark;
+      p[15] = skip.playstation ? 1.0f : 0.0f;
+      presentBuf->unmap();
     }
     list->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(scene.get(), RenderTextureLayout::SHADER_READ));
     Mark(kIdle);

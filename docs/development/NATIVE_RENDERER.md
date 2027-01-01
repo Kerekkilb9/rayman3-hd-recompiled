@@ -157,6 +157,18 @@ matrices (`FindShadowArea`) and draws only there, and pixels without a shadow ar
 Resolution Scale takes the depth along only if a later draw tests it (`NeedsDepth`). The HUD of the title does not, and
 without the depth the scaling to 2560x1600 takes 0.28 ms instead of 0.64 ms on a Radeon 780M.
 
+### Final pass
+
+`r3_present.hlsl` brings the scene to the window: it scales the picture and applies the gamma curve of the title. The Xbox 360 does
+that in its display output, so the title draws everything brighter than it should look.
+
+The curve is a texture of 256x1 pixels with 8 bits per channel, like the window, so the result is the same as with the exact
+values. `UpdateGamma` writes it at the beginning of a frame when the title has changed the curve. Until 1 January 2027 it was a table
+in a constant buffer. Every pixel read it three times, with its own color as the index, and some graphics chips are slow at that.
+On a laptop with an Adreno X1-45 the final pass took 2.3 ms in 2560x1600 at every Resolution Scale, and a copy of a picture of
+that size 0.53 ms. What the texture brings there has not been measured yet. On a Radeon 780M (0.21 ms in 1920x1200) the memory is the
+limit, so little was expected there. Compared in `moor_00`, `knaar_70` and `sk8_00` with a software driver: no pixel differs.
+
 ### Two frames in work
 
 The renderer records a frame while the graphics card still draws the previous one. With only one frame in work the card had
