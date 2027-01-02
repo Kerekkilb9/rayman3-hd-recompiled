@@ -291,6 +291,16 @@ stopped game 0 to 7 pixels of 1280x720 differ in five levels. Plume did not know
 `plume_ports.patch` for the Switch). `VulkanBackend::ChooseSceneDepth` decides, and the log says `scene_depth=24` or `32`. Direct3D
 12 keeps 32 bits.
 
+**ZCULL on the Nintendo Switch.** The chip can compare whole blocks of pixels with the depth and leave out hidden ones before it
+reads the depth of each pixel. NVK, the driver there, uses this only if nothing can be copied into the depth target or if the pass
+begins with a clear. Plume allowed copies into every texture and always loads the depth, so it was never used. The renderer copies
+into no depth target, so on the Switch these no longer allow it (`plume_ports.patch`). Checked with the sources of the driver that
+the port uses (`d4a00ea`, Mesa 26.2.3), built for Linux with its stand-in for the chip (GM20B, `NOUVEAU_CHIPSET=12b`), which takes
+the commands and draws nothing: in `fact_50` 0 of 130,000 passes with depth used ZCULL before and all of 126,000 after. A third of
+them only reads the depth (`LOAD_OP_NONE`); there the driver begins with an empty ZCULL and little can be left out. No validation
+error with the same change on Linux, with SMAA, MSAA 4x and both kinds of ambient occlusion. How much faster it is, and that the
+picture is right, still has to be seen on a console. `R3HD_NATIVE_ZCULL=off` in `settings.txt` is the way back.
+
 The driver compiles a pipeline for the graphics card, which took 30-60 ms each and up to 270 ms for a group. At their first
 draw that is a visible stutter. So the renderer creates its pipelines at startup, and the title waits for it at its first
 Present, before the first movie:
@@ -796,6 +806,7 @@ captures or an `r3hd.exe` with the native renderer: they contain data or shaders
 |---|---|
 | `R3HD_NATIVE_DEBUG=1` | performance log every 5 s, with the time of the graphics card for every part of a frame (with the emulated renderer only the frame rate); F9 captures a frame to `r3capture/`; Ctrl + letter switches parts: `A` SMAA, `M` MSAA, `C` shadows, `F` the title's texture filtering, `G` gamma, `K` frame generation, `L` short queue, `O` ambient occlusion, `B` baked or real-time, `P` larger textures of mods, `R` resolution, `S` soft particles, `T` two frames in work, `V` V-Sync |
 | `R3HD_NATIVE_API=vulkan` | Vulkan on Windows |
+| `R3HD_NATIVE_ZCULL=off` | Nintendo Switch only: without ZCULL, to compare |
 | `R3HD_NATIVE_DEPTH=24` or `32` | bits of the scene depth with Vulkan. Without it 24 on chips by Nvidia, 32 on all others |
 | `R3HD_NATIVE_GPU=NAME` | another graphics card: a part of its name is enough, for example `780M`. The log lists all of them |
 | `R3HD_CPU=NAME` | another program for the processor: `standard`, `avx2` or `avx512` |

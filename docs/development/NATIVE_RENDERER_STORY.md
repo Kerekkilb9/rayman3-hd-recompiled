@@ -484,6 +484,11 @@ in version 2.0.0 of the port, with the emulated one as a reserve. On Windows and
 What limits the Switch is the graphics chip together with its memory: with a higher clock for these two alone it came close to 60 FPS.
 That is where the steps of 28 December help. How much they bring there has not been measured yet.
 
+On 2 January it turned out that one ability of this chip was never used: it can leave out whole blocks of hidden pixels at once. The
+library Plume described the depth picture in a way that made the driver switch this off. That is corrected, for the Switch only. I
+have no Switch, so I built its driver on a computer, with a stand-in for the chip that accepts all commands but draws nothing. It
+shows that the ability is now used in every pass. How much it brings has to be measured on a console.
+
 ### Where the time goes now
 
 On a fast card most of a frame is the game's own code on the processor. With expensive effects, like real-time ambient
